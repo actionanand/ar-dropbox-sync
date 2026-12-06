@@ -1,0 +1,75 @@
+package com.actionanand.ar.dropboxsync.sample
+
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.actionanand.ar.dropboxsync.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class DemoSyncTest {
+    @Test fun workManagerUsesTheRegisteredAdapter() = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as NotesApplication
+        val notes = NotesAdapter(app, "worker-test-notes")
+        val sync = DropboxSync.initialize(app, DropboxSyncConfig("Worker test", storageNamespace = "worker-test",
+            managedDirectory = "/sample-notes"), notes, demonstrationRemote = SampleRemote(app, "worker-test-files"))
+        ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
+            lateinit var activity: NotesActivity
+            scenario.onActivity { activity = it }
+            success(sync.connect(activity))
+            withContext(Dispatchers.IO) { notes.add("Durable worker note") }
+            success(sync.enqueueSync())
+            success(sync.enqueueSync())
+            withTimeout(45000) { sync.state.first { it.lastSuccessAt != null && !it.busy } }
+            assertEquals(1, success(sync.listBackups()).size)
+            success(sync.disconnect())
+        }
+    }
+
+    @Test fun encryptedBackupRestoreAndRotation() = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as NotesApplication
+        val sync = app.sync
+        val old = "Demo encrypted passphrase 1".toCharArray()
+        val next = "Demo encrypted passphrase 2".toCharArray()
+        ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
+            try {
+                lateinit var activity: NotesActivity
+                scenario.onActivity { activity = it }
+                val connected = sync.connect(activity)
+                assertTrue(connected is SyncResult.Success)
+                assertEquals(ConnectionStatus.VERIFIED, sync.state.value.connection.status)
+                withContext(Dispatchers.IO) { app.notes.add("Synthetic instrumentation note") }
+                success(sync.setBackupPassword(old, old))
+                val backup = requireNotNull(success(sync.manualBackup()).uploaded)
+                assertEquals(SyncResult.Failure(SyncError.PASSWORD_REQUIRED), sync.previewRestore(backup))
+                assertEquals(SyncResult.Failure(SyncError.INCORRECT_PASSWORD_OR_TAMPERED), sync.previewRestore(backup, next))
+                withContext(Dispatchers.IO) { app.notes.clear() }
+                val preview = success(sync.previewRestore(backup, old))
+                assertTrue(success(sync.restore(preview, RestoreMode.REPLACE)).changed)
+                assertEquals(listOf("Synthetic instrumentation note"), app.notes.notes.value)
+                val rotated = requireNotNull(success(sync.changeBackupPassword(old, next, next)).uploaded)
+                assertNotEquals(backup.id, rotated.id)
+                assertEquals(SyncResult.Failure(SyncError.INCORRECT_PASSWORD_OR_TAMPERED), sync.previewRestore(rotated, old))
+                success(sync.previewRestore(rotated, next))
+                success(sync.previewRestore(backup, old))
+                success(sync.setEnabled(false))
+                assertEquals(SyncResult.Failure(SyncError.DISABLED), sync.syncNow())
+            } finally {
+                old.fill('\u0000')
+                next.fill('\u0000')
+            }
+        }
+    }
+
+    private fun <T> success(result: SyncResult<T>): T = when (result) {
+        is SyncResult.Success -> result.value
+        is SyncResult.Failure -> throw AssertionError(result.error)
+    }
+}

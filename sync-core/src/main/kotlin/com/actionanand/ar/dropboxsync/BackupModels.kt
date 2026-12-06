@@ -1,0 +1,122 @@
+package com.actionanand.ar.dropboxsync
+
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import java.time.DayOfWeek
+import java.time.LocalTime
+
+data class DropboxSyncConfig(
+    val appName: String,
+    val appKey: String = "",
+    val applicationId: String? = null,
+    val enabled: Boolean = true,
+    val managedDirectory: String = "/ar-backups",
+    val backupFilePrefix: String = "Backup",
+    val backupFileExtension: String = "backup",
+    val retentionCount: Int? = null,
+    val retentionEnabled: Boolean = true,
+    val maxBackupBytes: Long? = null,
+    val passwordProtectionEnabled: Boolean = false,
+    val initialSchedule: BackupSchedule = BackupSchedule(),
+    val storageNamespace: String = "default",
+) {
+    init {
+        require(appName.isNotBlank())
+        require(appKey.isEmpty() || appKey.matches(Regex("[a-z0-9]{15}"))) { "Invalid Dropbox App Key" }
+        require(applicationId == null || applicationId.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")))
+        require(storageNamespace.matches(Regex("[A-Za-z0-9_-]{1,64}")))
+        require(managedDirectory.length <= 240 && managedDirectory.startsWith("/") &&
+            managedDirectory.drop(1).split('/').all { it.matches(Regex("[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}")) &&
+                !it.endsWith('.') }) { "Invalid Dropbox managed directory" }
+        require(backupFilePrefix.matches(Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,63}")))
+        require(backupFileExtension.matches(Regex("[A-Za-z0-9]{1,16}")))
+        require(retentionCount == null || retentionCount in 1..1000)
+        require(maxBackupBytes == null || maxBackupBytes in 1024L..MAX_BYTES)
+    }
+
+    val effectiveMaxBackupBytes: Long get() = maxBackupBytes ?: 20L * 1024 * 1024
+    val effectiveRetentionCount: Int? get() = if (retentionEnabled) retentionCount ?: 3 else null
+    val callbackScheme: String? get() = appKey.takeIf(String::isNotEmpty)?.let { "db-" + it }
+
+    companion object {
+        const val MAX_BYTES = 64L * 1024 * 1024
+    }
+}
+
+enum class BackupFrequency { OFF, MANUAL, DAILY, WEEKLY }
+enum class BackupNetwork { CONNECTED, UNMETERED, WIFI }
+
+data class BackupSchedule(
+    val frequency: BackupFrequency = BackupFrequency.MANUAL,
+    val time: LocalTime = LocalTime.of(3, 0),
+    val weekday: DayOfWeek = DayOfWeek.SUNDAY,
+    val network: BackupNetwork = BackupNetwork.CONNECTED,
+)
+
+interface BackupDataAdapter<T : Any> {
+    val changes: Flow<Unit> get() = emptyFlow()
+    suspend fun snapshot(): T
+    fun encode(data: T): ByteArray
+    fun decode(bytes: ByteArray): T
+    fun validate(data: T)
+    fun fingerprint(data: T): String
+    fun isEmpty(data: T): Boolean
+    suspend fun previewRestore(current: T, incoming: T): RestorePreview
+    suspend fun applyRestore(incoming: T, mode: RestoreMode, guard: RestoreGuard): RestoreReport
+}
+
+fun interface RestoreGuard {
+    /** Call inside the host's transaction with a fingerprint computed from its current data. */
+    fun check(currentFingerprint: String)
+}
+
+data class RestorePreview(val summary: String, val details: List<String> = emptyList(), val canMerge: Boolean = false)
+data class RestoreReport(val changed: Boolean, val summary: String, val syncBaselineRecorded: Boolean? = null)
+enum class RestoreMode { REPLACE, MERGE }
+enum class SyncDecision { CURRENT, UPLOAD, RESTORE_AVAILABLE, CONFLICT }
+enum class SyncStage { IDLE, LISTING, DOWNLOADING, UPLOADING, VERIFYING, RESTORING, RETENTION }
+enum class SyncError {
+    DISABLED, DISCONNECTED, MISSING_APP_KEY, CALLBACK_CONFIGURATION, AUTHORIZATION_REQUIRED,
+    AUTHORIZATION_CANCELLED, STORAGE, NETWORK, RATE_LIMITED, QUOTA, PERMISSION, PROVIDER,
+    REMOTE_CHANGED, LOCAL_CHANGED, INVALID_BACKUP, TOO_LARGE, PASSWORD_REQUIRED,
+    INCORRECT_PASSWORD_OR_TAMPERED, UNSUPPORTED_ENCRYPTION, PASSWORD_POLICY, SETUP_REQUIRED,
+    PENDING_UPLOAD, INVALID_SELECTION, CAPACITY_OR_ADAPTER, SESSION_CHANGED, BUSY
+}
+
+sealed interface SyncResult<out T> {
+    data class Success<T>(val value: T) : SyncResult<T>
+    data class Failure(val error: SyncError, val retryAfterMillis: Long? = null) : SyncResult<Nothing>
+}
+
+class SyncException(val error: SyncError, val retryAfterMillis: Long? = null) : Exception(error.name)
+
+data class BackupFile(
+    val id: String,
+    val revision: String,
+    val path: String,
+    val size: Long,
+    val contentHash: String,
+    val modifiedAtMillis: Long,
+)
+
+data class ChangeCheck(
+    val decision: SyncDecision,
+    val remote: BackupFile?,
+    val conflictDetails: RestorePreview? = null,
+    val conflict: ConflictTicket? = null,
+)
+class ConflictTicket internal constructor(
+    val remote: BackupFile,
+    internal val localFingerprint: String,
+    internal val remoteToken: String,
+)
+data class BackupOutcome(val check: ChangeCheck, val uploaded: BackupFile? = null, val cleanupWarning: SyncError? = null)
+class RestoreTicket internal constructor(val id: String, val file: BackupFile, val preview: RestorePreview)
+
+/** Provider boundary for deterministic tests and host-provided demonstration transports. */
+interface BackupRemote {
+    suspend fun list(): List<BackupFile>
+    suspend fun download(file: BackupFile, limit: Long): ByteArray
+    suspend fun uploadNew(path: String, bytes: ByteArray): BackupFile
+    suspend fun deleteIfCurrent(file: BackupFile)
+}

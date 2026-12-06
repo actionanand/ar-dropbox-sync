@@ -1,0 +1,233 @@
+package com.actionanand.ar.dropboxsync
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.AtomicFile
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.CharBuffer
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.time.DayOfWeek
+import java.time.LocalTime
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+data class LegacyCredentialMapping(
+    val preferenceName: String,
+    val valueKey: String,
+    val keystoreAlias: String,
+)
+
+internal class Credential(val access: String, val refresh: String, val expires: Long?) {
+    fun json() = JSONObject().put("access", access).put("refresh", refresh)
+        .put("expires", expires ?: JSONObject.NULL)
+
+    companion object {
+        fun parse(json: JSONObject) = Credential(
+            json.getString("access"), json.getString("refresh"),
+            if (json.isNull("expires")) null else json.getLong("expires"),
+        )
+    }
+}
+
+internal class Binding(val credential: Credential?, val account: String, val name: String, val generation: String)
+
+internal class DeviceStore(private val context: Context, private val scope: String) {
+    private val root = File(context.noBackupFilesDir, "ar-dropbox-sync/" + scope)
+    private val alias = "ar.dropboxsync." + scope
+
+    fun read(name: String): JSONObject? = guarded {
+        readBytes(name)?.let { JSONObject(it.toString(Charsets.UTF_8)) }
+    }
+
+    fun write(name: String, value: JSONObject) = guarded { writeBytes(name, value.toString().toByteArray()) }
+
+    fun binding(): Binding? = readSecret("session")?.let { bytes ->
+        guarded {
+            try {
+                val json = JSONObject(bytes.toString(Charsets.UTF_8))
+                if (json.optBoolean("disconnected")) null else Binding(
+                    json.optJSONObject("credential")?.let(Credential::parse),
+                    json.getString("account"), json.getString("name"), json.getString("generation"),
+                )
+            } finally {
+                bytes.fill(0)
+            }
+        }
+    }
+
+    fun saveBinding(binding: Binding?) {
+        val json = if (binding == null) JSONObject().put("disconnected", true)
+        else JSONObject().put("credential", binding.credential?.json() ?: JSONObject.NULL)
+            .put("account", binding.account).put("name", binding.name).put("generation", binding.generation)
+        val bytes = json.toString().toByteArray()
+        try {
+            writeSecret("session", bytes)
+        } finally {
+            bytes.fill(0)
+        }
+    }
+
+    fun wasBound(): Boolean = guarded { readBytes("session") != null }
+
+    fun legacyCredential(mapping: LegacyCredentialMapping): Credential? = guarded {
+        val encoded = context.getSharedPreferences(mapping.preferenceName, Context.MODE_PRIVATE)
+            .getString(mapping.valueKey, null) ?: return@guarded null
+        val ciphertext = Base64.decode(encoded, Base64.NO_WRAP)
+        require(ciphertext.size in 29..65536)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, keyStore().getKey(mapping.keystoreAlias, null),
+            GCMParameterSpec(128, ciphertext, 0, 12))
+        val bytes = cipher.doFinal(ciphertext, 12, ciphertext.size - 12)
+        try {
+            val json = JSONObject(bytes.toString(Charsets.UTF_8))
+            Credential(json.getString("accessToken"), json.getString("refreshToken"),
+                if (json.isNull("expiresAt")) null else json.getLong("expiresAt"))
+        } finally {
+            bytes.fill(0)
+        }
+    }
+
+    fun password(account: String): CharArray? = readSecret("password-" + account)?.let { bytes ->
+        try {
+            val decoded = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes))
+            CharArray(decoded.remaining()).also(decoded::get).also {
+                if (decoded.hasArray()) decoded.array().fill('\u0000')
+            }
+        } finally {
+            bytes.fill(0)
+        }
+    }
+
+    fun savePassword(account: String, password: CharArray) {
+        val encoded = Charsets.UTF_8.newEncoder().encode(CharBuffer.wrap(password))
+        val bytes = ByteArray(encoded.remaining()).also(encoded::get)
+        try {
+            writeSecret("password-" + account, bytes)
+        } finally {
+            bytes.fill(0)
+            if (encoded.hasArray()) encoded.array().fill(0)
+        }
+    }
+
+    fun journal(account: String): SyncJournal = object : SyncJournal {
+        private val name = "journal-" + account
+        override fun read(): JournalState = guarded {
+            val json = read(name) ?: return@guarded JournalState()
+            require(json.getInt("version") == 1)
+            JournalState(
+                baseline = if (json.isNull("baseline")) null else json.getString("baseline"),
+                lastSuccessAt = if (json.isNull("lastSuccess")) null else json.getLong("lastSuccess"),
+                owned = json.getJSONArray("owned").files(),
+                pending = json.optJSONObject("pending")?.let {
+                    PendingBackup(it.getString("path"), it.getString("hash"), it.getLong("size"),
+                        it.getString("fingerprint"), it.getJSONArray("previous").files(),
+                        it.optJSONObject("receipt")?.file())
+                },
+                remoteToken = if (json.isNull("remoteToken")) null else json.getString("remoteToken"),
+            )
+        }
+
+        override fun write(state: JournalState) {
+            val pending = state.pending?.let {
+                JSONObject().put("path", it.path).put("hash", it.hash).put("size", it.size)
+                    .put("fingerprint", it.fingerprint).put("previous", it.previous.json())
+                    .put("receipt", it.receipt?.json())
+            }
+            write(name, JSONObject().put("version", 1).put("baseline", state.baseline ?: JSONObject.NULL)
+                .put("lastSuccess", state.lastSuccessAt ?: JSONObject.NULL).put("owned", state.owned.json())
+                .put("pending", pending ?: JSONObject.NULL).put("remoteToken", state.remoteToken ?: JSONObject.NULL))
+        }
+    }
+
+    private fun readSecret(name: String): ByteArray? = guarded {
+        val bytes = readBytes(name) ?: return@guarded null
+        require(bytes.size in 29..65536 && bytes[0] == 1.toByte())
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        val key = keyStore().getKey(alias, null) ?: error("Missing vault key")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes, 1, 12))
+        cipher.updateAAD((scope + "/" + name).toByteArray())
+        cipher.doFinal(bytes, 13, bytes.size - 13)
+    }
+
+    private fun writeSecret(name: String, bytes: ByteArray) = guarded {
+        val store = keyStore()
+        val key = store.getKey(alias, null) as? SecretKey ?: KeyGenerator
+            .getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+                init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                    .setKeySize(256).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
+            }.generateKey()
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        cipher.updateAAD((scope + "/" + name).toByteArray())
+        require(cipher.iv.size == 12)
+        writeBytes(name, byteArrayOf(1) + cipher.iv + cipher.doFinal(bytes))
+    }
+
+    private fun keyStore(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+
+    private fun file(name: String): AtomicFile {
+        require(name.matches(Regex("[A-Za-z0-9_-]{1,120}")))
+        return AtomicFile(File(root, name))
+    }
+
+    private fun readBytes(name: String): ByteArray? = try {
+        file(name).openRead().use {
+            val size = it.channel.size()
+            require(size in 1..MAX_RECORD.toLong())
+            it.readBytes()
+        }
+    } catch (error: java.io.FileNotFoundException) {
+        if (file(name).baseFile.exists()) throw error
+        null
+    }
+
+    private fun writeBytes(name: String, bytes: ByteArray) {
+        require(bytes.size <= MAX_RECORD)
+        check(root.isDirectory || root.mkdirs())
+        val atomic = file(name)
+        val output = atomic.startWrite()
+        try {
+            output.write(bytes)
+            output.fd.sync()
+            atomic.finishWrite(output)
+        } catch (error: Exception) {
+            atomic.failWrite(output)
+            throw error
+        }
+    }
+
+    private inline fun <T> guarded(action: () -> T): T = try {
+        action()
+    } catch (_: Exception) {
+        throw SyncException(SyncError.STORAGE)
+    }
+
+    private companion object { const val MAX_RECORD = 8 * 1024 * 1024 }
+}
+
+internal fun sha256(text: String): String = MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
+    .joinToString("") { "%02x".format(it.toInt() and 255) }
+
+internal fun BackupSchedule.json(): JSONObject = JSONObject().put("frequency", frequency.name)
+    .put("time", time.toString()).put("weekday", weekday.name).put("network", network.name)
+
+internal fun JSONObject.schedule(): BackupSchedule = BackupSchedule(BackupFrequency.valueOf(getString("frequency")),
+    LocalTime.parse(getString("time")), DayOfWeek.valueOf(getString("weekday")), BackupNetwork.valueOf(getString("network")))
+
+private fun BackupFile.json() = JSONObject().put("id", id).put("rev", revision).put("path", path)
+    .put("size", size).put("hash", contentHash).put("modified", modifiedAtMillis)
+
+private fun JSONObject.file() = BackupFile(getString("id"), getString("rev"), getString("path"), getLong("size"),
+    getString("hash"), getLong("modified"))
+
+private fun List<BackupFile>.json() = JSONArray().also { values -> forEach { values.put(it.json()) } }
+private fun JSONArray.files() = List(length()) { getJSONObject(it).file() }

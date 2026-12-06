@@ -1,0 +1,24 @@
+name: Verify public JitPack artifacts
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  consume:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Verify version
+        run: |
+          version="$(sed -n 's/^arVersion=//p' gradle.properties | tr -d '\r')"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$GITHUB_REF_NAME" == "$version" ]]
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v5
+      - run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+      - run: bash gradlew :sample-app:assembleDebug :sample-app:assembleRelease -PconsumeJitPack

@@ -1,0 +1,512 @@
+package com.actionanand.ar.dropboxsync
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import com.actionanand.ar.dropboxsync.crypto.PasswordEnvelope
+import com.dropbox.core.DbxRequestConfig
+import com.dropbox.core.android.Auth
+import com.dropbox.core.v2.DbxClientV2
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+
+/** Initialize one instance per namespace in Application.onCreate in the default Android process. */
+class DropboxSync<T : Any> private constructor(
+    private val context: Context,
+    val config: DropboxSyncConfig,
+    private val adapter: BackupDataAdapter<T>,
+    private val legacy: LegacyStorageMapping?,
+    private val demonstration: BackupRemote?,
+    private val workId: String,
+) {
+    private val appId = context.packageName
+    private val store = DeviceStore(context, workId)
+    private val oauthStore = DeviceStore(context, sha256(appId + "/oauth"))
+    private val scheduler = SyncWork(context, workId)
+    private val lock = Mutex()
+    private val epoch = AtomicLong()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mutable = MutableStateFlow(DropboxSyncState(config.enabled, config.initialSchedule))
+    val state = mutable.asStateFlow()
+
+    private var prepared: BackupEngine.PreparedRestore<T>? = null
+    private var preparedGeneration: String? = null
+
+    init {
+        scope.launch { adapter.changes.collect { mutable.update { it.copy(localDirty = true) } } }
+    }
+
+    suspend fun refreshConnection(): SyncResult<ConnectionState> = operation { active ->
+        var settings = settings()
+        if (!settings.enabled) {
+            scheduler.cancelAll()
+            return@operation state.value.connection
+        }
+        var binding = store.binding()
+        if (binding == null && legacy != null && config.appKey.isNotEmpty() && !store.wasBound()) {
+            store.legacyCredential(legacy.credentials)?.let { credential ->
+                val imported = verify(credential)
+                active()
+                settings = migrateLegacyState(context, store, config, imported, legacy, settings)
+                active()
+                writeSettings(settings)
+                store.saveBinding(imported)
+                binding = imported
+            }
+        }
+        val current = binding
+        if (current == null) {
+            scheduler.cancelAll()
+        } else {
+            verifiedClient(current)
+            active()
+            scheduler.configure(settings.schedule, current.generation, nextAttemptAt = catchUpAt(settings))
+        }
+        publishConnection(current)
+        state.value.connection
+    }
+
+    suspend fun connect(activity: Activity): SyncResult<Unit> = operation { active ->
+        requireEnabled()
+        if (demonstration != null) {
+            activate(Binding(null, sha256("demonstration"), "Local demonstration", generation()))
+            return@operation
+        }
+        val scheme = config.callbackScheme ?: fail(SyncError.MISSING_APP_KEY)
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(scheme + "://1/connect"))
+            .addCategory(Intent.CATEGORY_BROWSABLE).setPackage(appId)
+        val callback = context.packageManager.resolveActivity(intent, 0)?.activityInfo
+        if (activity.packageName != appId || callback?.name != "com.dropbox.core.android.AuthActivity" ||
+            !callback.exported) fail(SyncError.CALLBACK_CONFIGURATION)
+        oauthLock.withLock {
+            val pending = oauthStore.read("pending")
+            val age = System.currentTimeMillis() - (pending?.optLong("started") ?: 0)
+            if (pending?.optString("owner") != workId && age in 0L..OAuthPolicy.callbackTimeoutMillis) fail(SyncError.BUSY)
+            try {
+                oauthStore.write("pending", JSONObject().put("owner", workId).put("started", System.currentTimeMillis()))
+                active()
+                mutable.update { it.copy(connection = ConnectionState(ConnectionStatus.AUTHORIZING)) }
+                withContext(Dispatchers.Main.immediate) {
+                    Auth.startOAuth2PKCE(activity, config.appKey, DbxRequestConfig(appId), OAuthPolicy.requiredScopes.toList())
+                }
+            } catch (error: Exception) {
+                oauthStore.write("pending", JSONObject())
+                publishConnection(store.binding())
+                if (error is CancellationException || error is SyncException) throw error
+                fail(SyncError.CALLBACK_CONFIGURATION)
+            }
+        }
+    }
+
+    /** Call from the launching Activity when it resumes after Dropbox authorization. */
+    suspend fun finishAuthorization(): SyncResult<Unit> = operation { active ->
+        val result = oauthLock.withLock {
+            val marker = oauthStore.read("pending")
+            if (marker?.optString("owner") != workId) return@operation
+            val age = System.currentTimeMillis() - marker.getLong("started")
+            oauthStore.write("pending", JSONObject())
+            Triple(Auth.getDbxCredential(), Auth.getScope()?.split(' ')?.toSet().orEmpty(), age)
+        }
+        val (returned, scopes, age) = result
+        try {
+            requireEnabled()
+            val returnedKey = returned?.let { it.appKey ?: "" }
+            OAuthPolicy.check(config.appKey, returnedKey, !returned?.refreshToken.isNullOrBlank(), scopes, age)?.let(::fail)
+            val credential = requireNotNull(returned)
+            val binding = verify(Credential(credential.accessToken, credential.refreshToken, credential.expiresAt))
+            active()
+            activate(binding)
+        } catch (error: SyncException) {
+            publishConnection(store.binding())
+            throw error
+        }
+    }
+
+    /** Invalidates the current operation and clears the local session before remote revocation. */
+    suspend fun disconnect(): SyncResult<Unit> {
+        epoch.incrementAndGet()
+        return operation {
+            val binding = store.binding()
+            store.saveBinding(null)
+            clearAuthorization()
+            scheduler.cancelAll()
+            publishConnection(null)
+            binding?.credential?.let {
+                provider { sdkClient(appId, config.appKey, it).auth().tokenRevoke() }
+            }
+            Unit
+        }
+    }
+
+    suspend fun setEnabled(enabled: Boolean): SyncResult<Unit> {
+        epoch.incrementAndGet()
+        return operation {
+            val current = settings()
+            val next = current.copy(enabled = enabled && config.enabled)
+            writeSettings(next)
+            clearPreview()
+            if (!next.enabled) {
+                clearAuthorization()
+                scheduler.cancelAll()
+                mutable.update { it.copy(backups = emptyList(), change = null) }
+            } else {
+                store.binding()?.let { scheduler.configure(next.schedule, it.generation) }
+            }
+        }
+    }
+
+    suspend fun setSchedule(schedule: BackupSchedule): SyncResult<Unit> = operation {
+        requireEnabled()
+        writeSettings(settings().copy(schedule = schedule, selectedAt = System.currentTimeMillis(), window = 0, retryAt = 0))
+        val binding = store.binding()
+        if (binding == null) scheduler.cancelAll() else scheduler.configure(schedule, binding.generation, replace = true)
+    }
+
+    fun cancelPendingWork() {
+        epoch.incrementAndGet()
+        scheduler.cancelAll()
+    }
+
+    suspend fun listBackups(): SyncResult<List<BackupFile>> = withEngine { _, engine ->
+        engine.list().also { files -> mutable.update { it.copy(backups = files) } }
+    }
+
+    suspend fun checkForChanges(): SyncResult<ChangeCheck> = withEngine { binding, engine ->
+        withPassword(binding) { password -> engine.check(password).also { value -> mutable.update { it.copy(change = value) } } }
+    }
+
+    suspend fun syncNow(): SyncResult<BackupOutcome> = synchronize()
+    suspend fun manualBackup(): SyncResult<BackupOutcome> = synchronize(force = true)
+    suspend fun keepLocal(conflict: ConflictTicket): SyncResult<BackupOutcome> = synchronize(chooseLocal = conflict)
+
+    suspend fun enqueueSync(): SyncResult<Unit> = operation {
+        val settings = requireSync()
+        val binding = store.binding() ?: fail(SyncError.DISCONNECTED)
+        scheduler.enqueue(settings.schedule, binding.generation)
+    }
+
+    suspend fun abandonPendingUpload(): SyncResult<Unit> = withEngine { _, engine -> engine.abandonPendingUpload() }
+
+    suspend fun previewRestore(file: BackupFile, password: CharArray? = null): SyncResult<RestoreTicket> =
+        withEngine(reflectPasswordFailure = false) { binding, engine ->
+            clearPreview()
+            val preview = engine.preview(file, password)
+            prepared = preview
+            preparedGeneration = binding.generation
+            preview.ticket.also { ticket -> mutable.update { it.copy(restore = ticket) } }
+        }
+
+    suspend fun restore(ticket: RestoreTicket, mode: RestoreMode): SyncResult<RestoreReport> =
+        withEngine { binding, engine ->
+            val preview = prepared ?: fail(SyncError.INVALID_SELECTION)
+            if (preview.ticket != ticket || preparedGeneration != binding.generation) fail(SyncError.INVALID_SELECTION)
+            clearPreview()
+            engine.restore(preview, mode).also { report ->
+                mutable.update { it.copy(lastRestore = report, change = null, localDirty = report.changed) }
+            }
+        }
+
+    suspend fun setBackupPassword(password: CharArray, confirmation: CharArray): SyncResult<Unit> =
+        withEngine { binding, engine ->
+            if (!config.passwordProtectionEnabled) fail(SyncError.DISABLED)
+            validatePassword(password, confirmation)
+            withPassword(binding) { old ->
+                val latest = engine.list().firstOrNull()
+                val encrypted = latest != null && try {
+                    engine.preview(latest, null)
+                    false
+                } catch (error: SyncException) {
+                    if (error.error != SyncError.PASSWORD_REQUIRED) throw error
+                    true
+                }
+                if (old != null && !encrypted) fail(SyncError.PASSWORD_POLICY)
+                if (encrypted) engine.preview(requireNotNull(latest), password)
+                store.savePassword(binding.account, password)
+            }
+            mutable.update { it.copy(password = PasswordStatus.READY) }
+        }
+
+    suspend fun changeBackupPassword(old: CharArray, next: CharArray, confirmation: CharArray): SyncResult<BackupOutcome> =
+        withEngine { binding, engine ->
+            requireSync()
+            if (!config.passwordProtectionEnabled) fail(SyncError.DISABLED)
+            validatePassword(next, confirmation)
+            withPassword(binding) { saved ->
+                if (saved == null || !samePassword(saved, old)) fail(SyncError.INCORRECT_PASSWORD_OR_TAMPERED)
+            }
+            val result = engine.sync(old, force = true, newPassword = next)
+            if (result.uploaded != null) store.savePassword(binding.account, next)
+            publishOutcome(binding, result)
+        }
+
+    internal suspend fun performWork(generation: String, automatic: Boolean): SyncResult<Unit> = operation { active ->
+        val binding = store.binding()
+        if (binding?.generation != generation) return@operation
+        val settings = requireSync()
+        val now = System.currentTimeMillis()
+        val window = if (automatic) latestScheduleWindow(settings.schedule) else null
+        if (automatic && (window == null || window <= settings.window || window < settings.selectedAt)) {
+            scheduler.configure(settings.schedule, binding.generation)
+            return@operation
+        }
+        try {
+            if (settings.retryAt > now) throw SyncException(SyncError.RATE_LIMITED, settings.retryAt - now)
+            if (settings.schedule.network == BackupNetwork.WIFI && !scheduler.onWifi()) fail(SyncError.NETWORK)
+            val engine = engine(binding, active)
+            val outcome = withPassword(binding) { password -> publishOutcome(binding, engine.sync(password)) }
+            if (window != null) {
+                if (outcome.uploaded != null && outcome.check.decision == SyncDecision.UPLOAD) {
+                    scheduler.configure(settings.schedule, binding.generation,
+                        nextAttemptAt = System.currentTimeMillis() + 15 * 60 * 1000)
+                } else {
+                    writeSettings(settings.copy(window = window, retryAt = 0))
+                    scheduler.configure(settings.schedule, binding.generation)
+                }
+            }
+        } catch (error: SyncException) {
+            val delay = error.retryAfterMillis
+            if (error.error == SyncError.RATE_LIMITED && delay != null && settings.retryAt <= now) {
+                writeSettings(settings.copy(retryAt = now + delay.coerceIn(1000L, 86_400_000L)))
+            } else if (window != null && error.error !in retryableErrors && error.error != SyncError.SESSION_CHANGED) {
+                writeSettings(settings.copy(window = window, retryAt = 0))
+                scheduler.configure(settings.schedule, binding.generation)
+            }
+            if (automatic && error.error in retryableErrors) {
+                scheduler.configure(settings.schedule, binding.generation, retrying = true)
+            }
+            throw error
+        }
+    }
+
+    internal suspend fun clockChanged() {
+        operation {
+            val current = settings()
+            val binding = store.binding()
+            if (current.enabled && binding != null) {
+                val now = System.currentTimeMillis()
+                val adjusted = if (current.window > now) current.copy(window = 0, selectedAt = now, retryAt = 0) else current
+                if (adjusted != current) writeSettings(adjusted)
+                scheduler.configure(adjusted.schedule, binding.generation, replace = true, nextAttemptAt = catchUpAt(adjusted))
+            }
+        }
+    }
+
+    private suspend fun synchronize(force: Boolean = false, chooseLocal: ConflictTicket? = null): SyncResult<BackupOutcome> =
+        withEngine { binding, engine ->
+            val settings = requireSync()
+            if (chooseLocal != null && state.value.change?.conflict !== chooseLocal) fail(SyncError.INVALID_SELECTION)
+            val now = System.currentTimeMillis()
+            if (settings.retryAt > now) throw SyncException(SyncError.RATE_LIMITED, settings.retryAt - now)
+            try {
+                withPassword(binding) { password -> publishOutcome(binding, engine.sync(password, chooseLocal, force)) }
+            } catch (error: SyncException) {
+                val delay = error.retryAfterMillis
+                if (error.error == SyncError.RATE_LIMITED && delay != null) {
+                    writeSettings(settings.copy(retryAt = now + delay.coerceIn(1000L, 86_400_000L)))
+                }
+                throw error
+            }
+        }
+
+    private suspend fun <R> withEngine(
+        reflectPasswordFailure: Boolean = true,
+        block: suspend (Binding, BackupEngine<T>) -> R,
+    ): SyncResult<R> = operation(reflectPasswordFailure) { active ->
+        requireEnabled()
+        val binding = store.binding() ?: fail(SyncError.DISCONNECTED)
+        block(binding, engine(binding, active))
+    }
+
+    private fun engine(binding: Binding, active: () -> Unit): BackupEngine<T> {
+        val client = verifiedClient(binding)
+        active()
+        return BackupEngine(config, adapter, demonstration ?: DropboxRemote(checkNotNull(client), config, active),
+            store.journal(binding.account), AndroidProtection(config.effectiveMaxBackupBytes), active) { stage ->
+            mutable.update { it.copy(stage = stage) }
+        }
+    }
+
+    private fun verifiedClient(binding: Binding): DbxClientV2? {
+        if (demonstration != null) return null
+        val credential = binding.credential ?: fail(SyncError.AUTHORIZATION_REQUIRED)
+        val client = sdkClient(appId, config.appKey, credential)
+        val account = provider { client.users().currentAccount }
+        if (sha256(account.accountId) != binding.account) fail(SyncError.SESSION_CHANGED)
+        return client
+    }
+
+    private fun verify(credential: Credential): Binding {
+        if (credential.access.isBlank() || credential.refresh.isBlank()) fail(SyncError.AUTHORIZATION_REQUIRED)
+        val account = provider { sdkClient(appId, config.appKey, credential).users().currentAccount }
+        return Binding(credential, sha256(account.accountId), account.name.displayName, generation())
+    }
+
+    private fun activate(binding: Binding) {
+        scheduler.cancelAll()
+        store.saveBinding(binding)
+        publishConnection(binding)
+        val current = settings()
+        writeSettings(current.copy(selectedAt = System.currentTimeMillis(), window = 0, retryAt = 0))
+        scheduler.configure(current.schedule, binding.generation)
+    }
+
+    private fun publishConnection(binding: Binding?) {
+        clearPreview()
+        val status = binding?.let { withPassword(it) { password -> password != null } } ?: false
+        val last = binding?.let { store.journal(it.account).read().lastSuccessAt }
+        mutable.update {
+            it.copy(connection = if (binding == null) ConnectionState() else ConnectionState(ConnectionStatus.VERIFIED, binding.name),
+                backups = emptyList(), change = null, lastRestore = null, lastSuccessAt = last,
+                password = if (status) PasswordStatus.READY else PasswordStatus.NOT_CONFIGURED)
+        }
+    }
+
+    private fun publishOutcome(binding: Binding, outcome: BackupOutcome): BackupOutcome {
+        val last = store.journal(binding.account).read().lastSuccessAt
+        mutable.update {
+            it.copy(change = outcome.check, lastSuccessAt = last,
+                localDirty = outcome.check.decision != SyncDecision.CURRENT,
+                diagnostic = outcome.cleanupWarning?.let { error ->
+                    SyncDiagnostic(SyncStage.RETENTION, error, System.currentTimeMillis())
+                })
+        }
+        return outcome
+    }
+
+    private fun clearPreview() {
+        prepared = null
+        preparedGeneration = null
+        mutable.update { it.copy(restore = null) }
+    }
+
+    private fun catchUpAt(settings: SavedSettings): Long? {
+        val latest = latestScheduleWindow(settings.schedule) ?: return null
+        if (latest < settings.selectedAt || latest <= settings.window) return null
+        return maxOf(System.currentTimeMillis(), settings.retryAt)
+    }
+
+    private suspend fun clearAuthorization() {
+        oauthLock.withLock {
+            if (oauthStore.read("pending")?.optString("owner") == workId) {
+                oauthStore.write("pending", JSONObject())
+            }
+        }
+    }
+
+    private fun validatePassword(password: CharArray, confirmation: CharArray) {
+        if (!PasswordEnvelope.validNewPassword(password) || !samePassword(password, confirmation)) fail(SyncError.PASSWORD_POLICY)
+    }
+
+    private fun samePassword(first: CharArray, second: CharArray): Boolean {
+        var difference = first.size xor second.size
+        for (index in first.indices) difference = difference or (first[index].code xor (second.getOrNull(index)?.code ?: 0))
+        return difference == 0
+    }
+
+    private inline fun <R> withPassword(binding: Binding, block: (CharArray?) -> R): R {
+        val password = store.password(binding.account)
+        try {
+            return block(password)
+        } finally {
+            password?.fill('\u0000')
+        }
+    }
+
+    private fun requireEnabled(): SavedSettings = settings().also { if (!it.enabled) fail(SyncError.DISABLED) }
+    private fun requireSync(): SavedSettings = requireEnabled().also {
+        if (it.schedule.frequency == BackupFrequency.OFF) fail(SyncError.DISABLED)
+    }
+
+    private fun settings(): SavedSettings {
+        val value = store.readSettings() ?: SavedSettings(config.enabled, config.initialSchedule).also(::writeSettings)
+        return value.copy(enabled = config.enabled && value.enabled).also { observed ->
+            mutable.update { it.copy(enabled = observed.enabled, schedule = observed.schedule) }
+        }
+    }
+
+    private fun writeSettings(settings: SavedSettings) {
+        store.writeSettings(settings)
+        mutable.update { it.copy(enabled = settings.enabled, schedule = settings.schedule) }
+    }
+
+    private suspend fun <R> operation(
+        reflectPasswordFailure: Boolean = true,
+        action: suspend (() -> Unit) -> R,
+    ): SyncResult<R> {
+        val token = epoch.get()
+        return withContext(Dispatchers.IO) {
+            lock.withLock {
+                val coroutine = currentCoroutineContext()
+                val active = {
+                    coroutine.ensureActive()
+                    if (token != epoch.get()) fail(SyncError.SESSION_CHANGED)
+                }
+                mutable.update { it.copy(busy = true, diagnostic = null) }
+                try {
+                    active()
+                    SyncResult.Success(action(active))
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: SyncException) {
+                    if (error.error == SyncError.AUTHORIZATION_REQUIRED) {
+                        scheduler.cancelAll()
+                        mutable.update { it.copy(connection = ConnectionState(ConnectionStatus.REAUTHORIZATION_REQUIRED)) }
+                    }
+                    failure(error, reflectPasswordFailure)
+                } catch (_: Exception) {
+                    failure(SyncException(SyncError.CAPACITY_OR_ADAPTER), reflectPasswordFailure)
+                } finally {
+                    mutable.update { it.copy(busy = false, stage = SyncStage.IDLE) }
+                }
+            }
+        }
+    }
+
+    private fun failure(error: SyncException, reflectPasswordFailure: Boolean): SyncResult.Failure {
+        mutable.update {
+            it.copy(diagnostic = SyncDiagnostic(it.stage, error.error, System.currentTimeMillis()),
+                password = if (reflectPasswordFailure && error.error in passwordErrors) PasswordStatus.REQUIRED else it.password)
+        }
+        return SyncResult.Failure(error.error, error.retryAfterMillis)
+    }
+
+    companion object {
+        private val passwordErrors = setOf(SyncError.PASSWORD_REQUIRED, SyncError.INCORRECT_PASSWORD_OR_TAMPERED, SyncError.SETUP_REQUIRED)
+        internal val retryableErrors = setOf(SyncError.NETWORK, SyncError.RATE_LIMITED)
+        private val oauthLock = Mutex()
+        internal val instances = ConcurrentHashMap<String, DropboxSync<*>>()
+        private val namespaces = mutableSetOf<String>()
+
+        @Synchronized
+        fun <T : Any> initialize(
+            context: Context,
+            config: DropboxSyncConfig,
+            adapter: BackupDataAdapter<T>,
+            legacy: LegacyStorageMapping? = null,
+            demonstrationRemote: BackupRemote? = null,
+        ): DropboxSync<T> {
+            val app = context.applicationContext
+            require(config.applicationId == null || config.applicationId == app.packageName)
+            val namespace = app.packageName + "/" + config.storageNamespace + if (demonstrationRemote == null) "/live" else "/demo"
+            check(namespaces.add(namespace)) { "Initialize each Dropbox Sync namespace only once per process" }
+            val workId = sha256(listOf(namespace, config.appKey, config.managedDirectory, config.backupFilePrefix,
+                config.backupFileExtension).joinToString("\u0000"))
+            return DropboxSync(app, config, adapter, legacy, demonstrationRemote, workId).also {
+                instances[workId] = it
+                it.scope.launch { it.refreshConnection() }
+            }
+        }
+
+        private fun generation() = UUID.randomUUID().toString()
+        private fun fail(error: SyncError): Nothing = throw SyncException(error)
+    }
+}

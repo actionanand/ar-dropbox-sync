@@ -1,0 +1,247 @@
+package com.actionanand.ar.dropboxsync
+
+import kotlinx.coroutines.runBlocking
+import kotlin.test.*
+
+class BackupEngineTest {
+    private val config = DropboxSyncConfig("Example", retentionCount = 2, maxBackupBytes = 1024)
+    private val adapter = TextAdapter()
+    private val remote = LocalRemote()
+    private val journal = Journal()
+    private var active = true
+    private val engine = BackupEngine(config, adapter, remote, journal, Plaintext(), {
+        if (!active) throw SyncException(SyncError.SESSION_CHANGED)
+    })
+
+    @Test fun emptyLocalAndRemoteAreCurrent() = runBlocking {
+        assertEquals(SyncDecision.CURRENT, engine.sync(null).check.decision)
+        assertTrue(remote.files.isEmpty())
+    }
+
+    @Test fun appendAndVerifyBeforeRecordingOwnership() = runBlocking {
+        adapter.value = "first"
+        val first = assertNotNull(engine.sync(null).uploaded)
+        adapter.value = "second"
+        val second = assertNotNull(engine.sync(null).uploaded)
+        assertNotEquals(first.path, second.path)
+        assertEquals(listOf(first, second), journal.value.owned)
+        assertNull(journal.value.pending)
+    }
+
+    @Test fun unrelatedRemoteDataRequiresExplicitConflictChoice() = runBlocking {
+        adapter.value = "local"
+        val file = remote.seed("remote")
+        val check = engine.sync(null).check
+        assertEquals(SyncDecision.CONFLICT, check.decision)
+        assertEquals(listOf(file), remote.list())
+        assertNotNull(engine.sync(null, chooseLocal = requireNotNull(check.conflict)).uploaded)
+        assertTrue(file in remote.list())
+    }
+
+    @Test fun emptyLocalOffersRestoreWithoutWriting() = runBlocking {
+        remote.seed("remote")
+        assertEquals(SyncDecision.RESTORE_AVAILABLE, engine.sync(null).check.decision)
+        assertEquals("", adapter.value)
+    }
+
+    @Test fun keepLocalRequiresReviewOfTheCurrentLocalFingerprint() = runBlocking {
+        adapter.value = "local"
+        remote.seed("remote")
+        val conflict = assertNotNull(engine.check(null).conflict)
+        adapter.value = "a later edit"
+        assertError(SyncError.LOCAL_CHANGED) { engine.sync(null, chooseLocal = conflict) }
+        assertEquals(1, remote.files.size)
+    }
+
+    @Test fun concurrentUploadPreservesBothImmutableSnapshots() = runBlocking {
+        adapter.value = "local"
+        remote.concurrentUpload = true
+        assertError(SyncError.REMOTE_CHANGED) { engine.sync(null) }
+        assertEquals(2, remote.files.size)
+        assertNull(journal.value.baseline)
+        assertEquals(1, journal.value.owned.size)
+    }
+
+    @Test fun localEditDuringUploadRemainsPending() = runBlocking {
+        adapter.value = "initial"
+        remote.afterUpload = { adapter.value = "edited" }
+        val result = engine.sync(null)
+        assertNotNull(result.uploaded)
+        assertEquals(SyncDecision.UPLOAD, result.check.decision)
+        assertEquals(1, remote.files.size)
+    }
+
+    @Test fun restoreChecksLocalFingerprintInsideTransaction() = runBlocking {
+        val file = remote.seed("incoming")
+        val preview = engine.preview(file, null)
+        adapter.value = "another local edit"
+        assertError(SyncError.LOCAL_CHANGED) { engine.restore(preview, RestoreMode.REPLACE) }
+        assertEquals("another local edit", adapter.value)
+    }
+
+    @Test fun restoreRechecksRemoteListing() = runBlocking {
+        val file = remote.seed("incoming")
+        val preview = engine.preview(file, null)
+        remote.seed("another device")
+        assertError(SyncError.REMOTE_CHANGED) { engine.restore(preview, RestoreMode.REPLACE) }
+        assertEquals("", adapter.value)
+    }
+
+    @Test fun explicitMergeUsesAdapter() = runBlocking {
+        adapter.value = "local"
+        val preview = engine.preview(remote.seed("remote"), null)
+        assertTrue(engine.restore(preview, RestoreMode.MERGE).changed)
+        assertEquals("local+remote", adapter.value)
+    }
+
+    @Test fun cancelledSessionCannotWriteNewBackup() = runBlocking {
+        adapter.value = "local"
+        active = false
+        assertError(SyncError.SESSION_CHANGED) { engine.sync(null) }
+        assertTrue(remote.files.isEmpty())
+    }
+
+    @Test fun corruptRemoteNeverLooksEmpty() = runBlocking {
+        adapter.value = "local"
+        val file = remote.seed("remote")
+        remote.files[file] = "tampered".toByteArray()
+        assertError(SyncError.INVALID_BACKUP) { engine.sync(null) }
+        assertEquals(1, remote.files.size)
+    }
+
+    @Test fun oversizedRemoteIsRejectedBeforeDownload() = runBlocking {
+        remote.seed("a".repeat(1025))
+        assertError(SyncError.TOO_LARGE) { engine.sync(null) }
+        assertEquals(0, remote.downloads)
+    }
+
+    @Test fun unknownBackupSurvivesRetention() = runBlocking {
+        val unknown = remote.seed("cloud")
+        adapter.value = "cloud"
+        engine.sync(null)
+        repeat(4) {
+            adapter.value = "local " + it
+            engine.sync(null)
+        }
+        assertTrue(unknown in remote.list())
+        assertEquals(3, remote.files.size)
+    }
+
+    @Test fun interruptedVerificationResumesOriginalReceipt() = runBlocking {
+        adapter.value = "local"
+        remote.failDownload = true
+        assertError(SyncError.NETWORK) { engine.sync(null) }
+        val receipt = assertNotNull(journal.value.pending?.receipt)
+        remote.failDownload = false
+        val outcome = engine.sync(null)
+        assertNull(outcome.uploaded)
+        assertEquals(listOf(receipt), journal.value.owned)
+        assertEquals(1, remote.files.size)
+    }
+
+    @Test fun responseLostAfterCommitRecoversWithoutClaimingOwnership() = runBlocking {
+        adapter.value = "local"
+        remote.failAfterUpload = true
+        assertError(SyncError.NETWORK) { engine.sync(null) }
+        assertNull(journal.value.pending?.receipt)
+        remote.failAfterUpload = false
+        assertNull(engine.sync(null).uploaded)
+        assertTrue(journal.value.owned.isEmpty())
+        assertNull(journal.value.pending)
+        assertEquals(1, remote.files.size)
+    }
+
+    @Test fun missingReceiptTargetBlocksNewUploadUntilExplicitAbandon() = runBlocking {
+        adapter.value = "local"
+        remote.failBeforeUpload = true
+        assertError(SyncError.NETWORK) { engine.sync(null) }
+        remote.failBeforeUpload = false
+        assertError(SyncError.PENDING_UPLOAD) { engine.sync(null) }
+        engine.abandonPendingUpload()
+        assertNotNull(engine.sync(null).uploaded)
+        Unit
+    }
+
+    @Test fun undecryptableBackupNeverPermitsAppend() = runBlocking {
+        val protectedEngine = BackupEngine(config, adapter, remote, journal, object : BackupProtection {
+            override fun encrypted(bytes: ByteArray) = true
+            override fun encode(bytes: ByteArray, password: CharArray?) = bytes
+            override fun decode(bytes: ByteArray, password: CharArray?): ByteArray =
+                throw SyncException(SyncError.INCORRECT_PASSWORD_OR_TAMPERED)
+        }, {})
+        adapter.value = "local"
+        remote.seed("remote")
+        assertError(SyncError.INCORRECT_PASSWORD_OR_TAMPERED) { protectedEngine.sync("old password".toCharArray()) }
+        assertEquals(1, remote.files.size)
+    }
+
+    private suspend fun assertError(expected: SyncError, block: suspend () -> Unit) {
+        val error = assertFailsWith<SyncException> { block() }
+        assertEquals(expected, error.error)
+    }
+
+    private class Journal : SyncJournal {
+        var value = JournalState()
+        override fun read() = value
+        override fun write(state: JournalState) { value = state }
+    }
+
+    private class Plaintext : BackupProtection {
+        override fun encrypted(bytes: ByteArray) = false
+        override fun encode(bytes: ByteArray, password: CharArray?) = bytes
+        override fun decode(bytes: ByteArray, password: CharArray?) = bytes
+    }
+
+    private class TextAdapter : BackupDataAdapter<String> {
+        var value = ""
+        override suspend fun snapshot() = value
+        override fun encode(data: String) = data.encodeToByteArray()
+        override fun decode(bytes: ByteArray) = bytes.decodeToString(throwOnInvalidSequence = true)
+        override fun validate(data: String) = Unit
+        override fun fingerprint(data: String) = DropboxContentHash.of(encode(data))
+        override fun isEmpty(data: String) = data.isEmpty()
+        override suspend fun previewRestore(current: String, incoming: String) = RestorePreview(incoming, canMerge = true)
+        override suspend fun applyRestore(incoming: String, mode: RestoreMode, guard: RestoreGuard): RestoreReport {
+            guard.check(fingerprint(value))
+            val next = if (mode == RestoreMode.REPLACE) incoming else value + "+" + incoming
+            val changed = next != value
+            value = next
+            return RestoreReport(changed, "Restored")
+        }
+    }
+
+    private class LocalRemote : BackupRemote {
+        var downloads = 0
+        var failDownload = false
+        var failAfterUpload = false
+        var failBeforeUpload = false
+        var concurrentUpload = false
+        var afterUpload: () -> Unit = {}
+        val files = linkedMapOf<BackupFile, ByteArray>()
+        private var counter = 0L
+
+        override suspend fun list() = files.keys.toList()
+        override suspend fun download(file: BackupFile, limit: Long): ByteArray {
+            downloads++
+            if (failDownload) throw SyncException(SyncError.NETWORK)
+            return files.getValue(file)
+        }
+
+        override suspend fun uploadNew(path: String, bytes: ByteArray): BackupFile {
+            if (failBeforeUpload) throw SyncException(SyncError.NETWORK)
+            counter++
+            val file = BackupFile("id:$counter", "rev$counter", path, bytes.size.toLong(), DropboxContentHash.of(bytes), counter)
+            files[file] = bytes
+            if (concurrentUpload) {
+                concurrentUpload = false
+                seed("other device")
+            }
+            if (failAfterUpload) throw SyncException(SyncError.NETWORK)
+            afterUpload()
+            return file
+        }
+
+        override suspend fun deleteIfCurrent(file: BackupFile) { check(files.remove(file) != null) }
+        suspend fun seed(value: String) = uploadNew("/ar-backups/Backup-other-${counter + 1}.backup", value.toByteArray())
+    }
+}

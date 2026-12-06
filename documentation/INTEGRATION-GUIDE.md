@@ -1,0 +1,63 @@
+# Integration guide
+
+Add the Android artifact to an Android application with Kotlin 2.4 support. Add the optional Compose artifact when using the bundled UI. Use the coordinates in [Publishing](PUBLISHING.md). Set up App Folder access and the callback in [Dropbox setup](DROPBOX-SETUP.md).
+
+If AGP's built-in Kotlin resolves an older compiler, pin the Kotlin Gradle plugin on the build classpath. The sample uses the following declaration in its root build script.
+
+```kotlin
+plugins { kotlin("jvm") version "2.4.20" apply false }
+```
+
+Register one instance for each namespace in your application's default process. WorkManager may launch the process without opening an Activity.
+
+```kotlin
+class NotesApp : Application() {
+    lateinit var dropbox: DropboxSync<List<String>>
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        dropbox = DropboxSync.initialize(
+            this,
+            DropboxSyncConfig(
+                appName = "Notes",
+                appKey = BuildConfig.DROPBOX_APP_KEY,
+                managedDirectory = "/notes-backups",
+                backupFilePrefix = "Notes",
+                passwordProtectionEnabled = true,
+            ),
+            NotesAdapter(/* application-scoped storage */),
+        )
+    }
+}
+```
+
+Implement `BackupDataAdapter<T>` with these guarantees.
+
+- `snapshot` reads a consistent view of the data. If the data spans multiple tables, capture it in a single read transaction.
+- `encode` and `decode` own the format, schema versions, capacity bounds, and backward compatibility. Follow `decode` with `validate`, which should reject invalid or unsupported data. Supply strict text and schema validation as appropriate.
+- `fingerprint` returns the same value for identical logical content, independent of serialization timestamps or encryption salt. Use a collision-resistant digest when feasible.
+- `isEmpty` describes validated data. Keep it consistent with restore and merge semantics.
+- `previewRestore` describes the effects on the user's existing data and which choices are available.
+- `applyRestore` validates capacity and calls `guard.check(fingerprint(current))` inside the same transaction that applies the change. Propagate guard failures so the transaction rolls back. Return an accurate report after commit. Publishers should review adapters that target multiple data stores for atomic rollback.
+- `changes` may emit unit signals after local writes. The facade uses them for dirty-state indications. Sync still checks a fresh snapshot.
+
+The [sample adapter](../sample-app/src/main/kotlin/com/actionanand/ar/dropboxsync/sample/NotesApplication.kt) shows the contract with application-scoped synthetic notes.
+
+## Lifecycle and actions
+
+Call `connect(activity)` from a user action. Call `finishAuthorization()` when the launching Activity resumes. Collect `state` with lifecycle awareness. `refreshConnection()` verifies a persisted session. `disconnect()` clears the local session and best-effort revokes authorization. A revoke failure is reported after local disconnect.
+
+Use `syncNow()` for comparison-based sync, `manualBackup()` for an explicit backup when the reviewed state permits it, and `enqueueSync()` for WorkManager execution. `checkForChanges()` provides a `ChangeCheck` without changing app data. `listBackups()` supplies provider-verified metadata. See [scheduling](SCHEDULING.md) for network policy.
+
+To keep local data during a conflict, show the review and pass the resulting `ConflictTicket` to `keepLocal` after confirmation. To restore or merge, call `previewRestore(file)`, collect a password if it returns `PASSWORD_REQUIRED`, and repeat with the explicit password. Display the returned preview and call `restore(ticket, mode)` after confirmation. A ticket is in-memory, single-use, and bound to its session. Recreate it after process death. A successful local restore has its own result. Use a separate `syncNow()` to back up restored or merged data.
+
+Set a password with matching confirmation via `setBackupPassword`, or rotate it with `changeBackupPassword`. Call `setEnabled` and `setSchedule` to update the persisted feature state and schedule. `cancelPendingWork()` cancels work for the current instance. `abandonPendingUpload()` clears a stuck receipt after the user reviews remote files.
+
+## Compose or custom UI
+
+```kotlin
+DropboxSyncPanel(sync = app.dropbox, activity = this)
+```
+
+The panel inherits Material 3. Supply a label resolver for translated resources and an error label function to customize typed errors. `DropboxConnectionControls`, `DropboxBackupList`, `DropboxScheduleDialog`, `DropboxRestoreDialog` and `DropboxPasswordDialog` are individually reusable. A View-based or Compose application can use the facade directly. Keep credential and password text out of saved instance state, diagnostics, and analytics.

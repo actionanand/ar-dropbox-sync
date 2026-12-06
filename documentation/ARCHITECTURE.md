@@ -1,0 +1,19 @@
+# Architecture
+
+| Module | Responsibility |
+| --- | --- |
+| `sync-core` | Kotlin/JVM contracts, remote identity, change policy, restore orchestration, upload journal and ownership proofs |
+| `sync-crypto` | Kotlin/JVM versioned password envelope |
+| `dropbox-sync` | Android facade, Dropbox SDK transport, Keystore, device state, WorkManager and migration |
+| `dropbox-sync-compose` | Optional reusable Material 3 settings and dialogs |
+| `sample-app` | Synthetic notes adapter, demonstration provider and reusable/custom Compose screens |
+
+The application registers a process-scoped facade and supplies a consistent snapshot, deterministic logical fingerprint, validation, and transactional restore. The facade serializes operations per instance and binds workers to an account generation. Separate accounts use separate ownership and baseline records. Manual and background calls use the same engine.
+
+A sync compares local data with the newest validated remote backup. Changes on the same reviewed remote state can be uploaded. An empty device is offered a restore. Conflicting changes require confirmation. The conflict ticket binds the decision to the local fingerprint and full managed listing. Invalid or inaccessible backups block writes when verification of the current backup fails. Sync never automatically applies remote data.
+
+Uploads use unique paths and Dropbox add mode. The SDK transport verifies the revision and content hash before the engine decodes a file. A durable write intent precedes upload. A verified receipt establishes ownership. If the upload response is lost, a matching file can be verified and reconciled without taking ownership. If the file cannot be confirmed, review Dropbox and explicitly abandon the receipt to allow a new comparison. The library retains orphan files.
+
+Cleanup uses the verified ownership ledger, fresh listings, reverified bytes, and a conditional revision delete. A retention warning does not reverse an already verified upload. Dropbox has no single atomic compare-and-append across the folder. If a concurrent upload occurs in that window, both immutable files can survive and the library reports a changed remote state. The adapter's local transaction guard protects the local side of restore. Dropbox can still change after the last remote check.
+
+Public facade calls are suspending except initialization and cancellation. The facade performs disk and network I/O off the caller thread. SDK calls already in flight can complete after cancellation. Session and coroutine checks constrain subsequent metadata writes and remote actions, and receipts preserve recovery information.
