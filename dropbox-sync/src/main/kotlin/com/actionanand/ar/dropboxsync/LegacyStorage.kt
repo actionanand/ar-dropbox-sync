@@ -22,6 +22,8 @@ data class LegacyStorageMapping(
     val scheduleSinceKey: String = "schedule_since",
     val preferredTime: LocalTime? = null,
     val obsoleteWorkNames: Set<String> = emptySet(),
+    val lastAttemptKey: String = "last_attempted",
+    val lastRestoredKey: String = "last_restored",
 )
 
 internal fun migrateLegacyState(
@@ -45,7 +47,10 @@ internal fun migrateLegacyState(
         val prefix = mapping.accountPrefix + binding.account + "."
         val last = preferences?.getLong(prefix + mapping.lastSuccessKey, 0L)?.takeIf { it > 0 }
         val baseline = preferences?.getString(prefix + mapping.baselineKey, null)
-        if (before == JournalState()) journal.write(JournalState(baseline, last, backups))
+        val attempted = preferences?.getLong(prefix + mapping.lastAttemptKey, 0L)?.takeIf { it > 0 }
+        val restored = preferences?.getLong(prefix + mapping.lastRestoredKey, 0L)?.takeIf { it > 0 }
+        if (before == JournalState()) journal.write(JournalState(baseline, last, backups,
+            lastAttemptAt = attempted, lastRestoredAt = restored))
         val frequency = preferences?.getString(mapping.frequencyKey, null)?.let { preference ->
             BackupFrequency.valueOf(preference.uppercase(Locale.ROOT))
         } ?: defaults.schedule.frequency

@@ -12,6 +12,7 @@ class ConfigPolicyTest {
         assertEquals(3, config.effectiveRetentionCount)
         assertEquals(20L * 1024 * 1024, config.effectiveMaxBackupBytes)
         assertFalse(config.passwordProtectionEnabled)
+        assertNull(config.minimumPasswordLength)
         assertEquals(BackupFrequency.MANUAL, config.initialSchedule.frequency)
     }
 
@@ -30,6 +31,8 @@ class ConfigPolicyTest {
         assertFailsWith<IllegalArgumentException> { DropboxSyncConfig("Example", backupFileExtension = "txt/bad") }
         assertFailsWith<IllegalArgumentException> { DropboxSyncConfig("Example", maxBackupBytes = Long.MAX_VALUE) }
         assertFailsWith<IllegalArgumentException> { DropboxSyncConfig("Example", retentionCount = 0) }
+        assertFailsWith<IllegalArgumentException> { DropboxSyncConfig("Example", minimumPasswordLength = 0) }
+        assertEquals(4, DropboxSyncConfig("Example", minimumPasswordLength = 4).minimumPasswordLength)
     }
 
     @Test fun weeklyWindowKeepsLocalTimeAcrossDst() {

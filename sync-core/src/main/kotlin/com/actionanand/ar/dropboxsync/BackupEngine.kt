@@ -18,6 +18,8 @@ data class JournalState(
     val remoteToken: String? = null,
     val contestedUploads: Set<String> = emptySet(),
     val reviewedConflictToken: String? = null,
+    val lastAttemptAt: Long? = null,
+    val lastRestoredAt: Long? = null,
 )
 
 data class PendingBackup(
@@ -161,11 +163,15 @@ class BackupEngine<T : Any>(
         })
         val state = journal.read()
         val newestReviewable = prepared.files.firstOrNull { !state.isContested(it) } ?: prepared.files.firstOrNull()
-        if (prepared.ticket.file != newestReviewable) return result
-        // Record the reviewed cloud state after the host transaction commits.
+        // Record the restored timestamp after the host transaction commits, even for an older backup.
         return try {
+            if (prepared.ticket.file != newestReviewable) {
+                save(state.copy(lastRestoredAt = System.currentTimeMillis()))
+                return result
+            }
             val token = remoteToken(prepared.files)
             save(state.copy(baseline = fingerprint(prepared.incoming), remoteToken = token,
+                lastRestoredAt = System.currentTimeMillis(),
                 reviewedConflictToken = token.takeIf { state.contestedUploads.isNotEmpty() }))
             result.copy(syncBaselineRecorded = true)
         } catch (_: SyncException) {

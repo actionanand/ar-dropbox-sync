@@ -1,6 +1,6 @@
 # Password protection
 
-Password setup and rotation are optional. Supply a matching confirmation. The policy accepts 12 to 256 UTF-16 code units with at least one non-whitespace character. Unicode is used without normalization. Host code owns and clears supplied password arrays.
+Password setup and rotation are optional. Supply a matching confirmation. The host may supply `minimumPasswordLength` in `DropboxSyncConfig` (UTF-16 code units). By default any nonempty, valid Unicode password is accepted. No fixed 12/256-character policy is imposed. The encrypted device vault retains a technical 65,507 UTF-8 byte limit; this is not a host minimum. The configured minimum applies to new passwords, not existing encrypted files. Use a strong password; short passwords weaken offline attack resistance. Unicode is used without normalization. Host code owns and clears supplied password arrays.
 
 Portable data uses AES-256-GCM and PBKDF2-HMAC-SHA256 with 600,000 iterations and a fresh random 16-byte salt. PBKDF2 is provided by Android and Java and avoids native dependencies. Each backup uses a fresh random 12-byte nonce. The complete version 1 header is authenticated as additional data.
 

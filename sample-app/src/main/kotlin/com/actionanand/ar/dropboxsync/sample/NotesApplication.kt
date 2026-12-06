@@ -36,6 +36,7 @@ class NotesApplication : Application() {
                 retentionCount = 5,
                 maxBackupBytes = 1024L * 1024,
                 passwordProtectionEnabled = true,
+                minimumPasswordLength = 12, // Example host-selected policy, not a library default.
                 initialSchedule = BackupSchedule(time = LocalTime.of(2, 30)),
             )
         }

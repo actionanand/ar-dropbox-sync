@@ -14,6 +14,7 @@
 | `retentionEnabled` | True. Set false to disable cleanup. |
 | `maxBackupBytes` | Omitted means 20 MiB. Configurable from 1 KiB to 64 MiB including encryption overhead. |
 | `passwordProtectionEnabled` | False. Set true for password setup and rotation. Previously configured password protection and explicit encrypted restore remain supported. |
+| `minimumPasswordLength` | Null by default: no app-level minimum beyond nonempty. Set a positive value (e.g. 12) to enforce the host minimum for new passwords. Old passwords remain usable for restore. |
 | `initialSchedule` | Manual, 03:00 local time, Sunday, any connected network. Saved user choices take precedence on subsequent starts. |
 | `storageNamespace` | `default`. Use a stable unique namespace per instance. |
 | `legacy` | Optional `LegacyStorageMapping` passed to initialization for in-place migration. |

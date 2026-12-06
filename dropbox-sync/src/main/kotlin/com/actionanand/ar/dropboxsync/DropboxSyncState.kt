@@ -19,4 +19,6 @@ data class DropboxSyncState(
     val localDirty: Boolean = false,
     val lastSuccessAt: Long? = null,
     val diagnostic: SyncDiagnostic? = null,
+    val lastAttemptAt: Long? = null,
+    val lastRestoredAt: Long? = null,
 )

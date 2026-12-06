@@ -19,6 +19,8 @@ data class DropboxSyncConfig(
     val passwordProtectionEnabled: Boolean = false,
     val initialSchedule: BackupSchedule = BackupSchedule(),
     val storageNamespace: String = "default",
+    /** Optional host policy for new passwords only; null means no minimum length beyond nonempty. */
+    val minimumPasswordLength: Int? = null,
 ) {
     init {
         require(appName.isNotBlank())
@@ -31,6 +33,7 @@ data class DropboxSyncConfig(
         require(backupFilePrefix.matches(Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,63}")))
         require(backupFileExtension.matches(Regex("[A-Za-z0-9]{1,16}")))
         require(retentionCount == null || retentionCount in 1..1000)
+        require(minimumPasswordLength == null || minimumPasswordLength > 0)
         require(maxBackupBytes == null || maxBackupBytes in 1024L..MAX_BYTES)
     }
 

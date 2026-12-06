@@ -27,8 +27,30 @@ object PasswordEnvelope {
     fun recognizes(bytes: ByteArray): Boolean =
         bytes.size >= magic.size && magic.indices.all { bytes[it] == magic[it] }
 
-    fun validNewPassword(password: CharArray): Boolean = password.size in 12..256 &&
-        password.any { !it.isWhitespace() } && Charsets.UTF_8.newEncoder().canEncode(CharBuffer.wrap(password))
+    /** Vault format permits a 64 KiB record, including its 29-byte authenticated wrapper. */
+    const val MAX_PASSWORD_UTF8_BYTES = 65_507
+
+    fun validNewPassword(password: CharArray, minimumLength: Int? = null): Boolean =
+        password.size >= (minimumLength ?: 1) && validPassword(password)
+
+    private fun validPassword(password: CharArray): Boolean {
+        if (password.isEmpty() || password.size > MAX_PASSWORD_UTF8_BYTES ||
+            !Charsets.UTF_8.newEncoder().canEncode(CharBuffer.wrap(password))) return false
+        // Count UTF-8 bytes without creating another copy of the secret.
+        var bytes = 0
+        var index = 0
+        while (index < password.size) {
+            val ch = password[index++]
+            bytes += when {
+                ch.isHighSurrogate() -> { index++; 4 }
+                ch.code < 0x80 -> 1
+                ch.code < 0x800 -> 2
+                else -> 3
+            }
+            if (bytes > MAX_PASSWORD_UTF8_BYTES) return false
+        }
+        return true
+    }
 
     fun encrypt(plaintext: ByteArray, password: CharArray, limit: Long): ByteArray {
         if (!validNewPassword(password)) throw Failure(Reason.PASSWORD)
@@ -43,7 +65,7 @@ object PasswordEnvelope {
     fun decrypt(envelope: ByteArray, password: CharArray, limit: Long): ByteArray {
         if (envelope.size.toLong() > limit) throw Failure(Reason.SIZE)
         if (!recognizes(envelope) || envelope.size < HEADER_BYTES + TAG_BYTES) throw Failure(Reason.MALFORMED)
-        if (password.isEmpty() || password.size > 256) throw Failure(Reason.PASSWORD)
+        if (!validPassword(password)) throw Failure(Reason.PASSWORD)
         val header = envelope.copyOf(HEADER_BYTES)
         val fields = ByteBuffer.wrap(header, magic.size, HEADER_BYTES - magic.size)
         if (fields.get() != VERSION) throw Failure(Reason.UNSUPPORTED)

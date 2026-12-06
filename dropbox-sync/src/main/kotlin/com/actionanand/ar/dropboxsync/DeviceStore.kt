@@ -148,6 +148,8 @@ internal class DeviceStore(private val context: Context, private val scope: Stri
                     List(ids.length()) { ids.getString(it) }.toSet()
                 }.orEmpty(),
                 reviewedConflictToken = if (json.isNull("reviewedConflict")) null else json.getString("reviewedConflict"),
+                lastAttemptAt = if (json.isNull("lastAttempt")) null else json.getLong("lastAttempt"),
+                lastRestoredAt = if (json.isNull("lastRestored")) null else json.getLong("lastRestored"),
             )
         }
 
@@ -163,7 +165,9 @@ internal class DeviceStore(private val context: Context, private val scope: Stri
                 .put("lastSuccess", state.lastSuccessAt ?: JSONObject.NULL).put("owned", state.owned.json())
                 .put("pending", pending ?: JSONObject.NULL).put("remoteToken", state.remoteToken ?: JSONObject.NULL)
                 .put("contested", JSONArray(state.contestedUploads.toList()))
-                .put("reviewedConflict", state.reviewedConflictToken ?: JSONObject.NULL))
+                .put("reviewedConflict", state.reviewedConflictToken ?: JSONObject.NULL)
+                .put("lastAttempt", state.lastAttemptAt ?: JSONObject.NULL)
+                .put("lastRestored", state.lastRestoredAt ?: JSONObject.NULL))
         }
     }
 

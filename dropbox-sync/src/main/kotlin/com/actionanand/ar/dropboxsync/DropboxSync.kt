@@ -245,7 +245,8 @@ class DropboxSync<T : Any> private constructor(
             if (preview.ticket != ticket || preparedGeneration != binding.generation) fail(SyncError.INVALID_SELECTION)
             clearPreview()
             engine.restore(preview, mode).also { report ->
-                mutable.update { it.copy(lastRestore = report, change = null, localDirty = report.changed) }
+                val lastRestored = store.journal(binding.account).read().lastRestoredAt
+                mutable.update { it.copy(lastRestore = report, change = null, localDirty = report.changed, lastRestoredAt = lastRestored) }
             }
         }
 
@@ -393,6 +394,10 @@ class DropboxSync<T : Any> private constructor(
         binding: Binding, engine: BackupEngine<T>, choice: ConflictTicket? = null, force: Boolean = false,
     ): BackupOutcome = withPassword(binding) { current ->
         val account = binding.account
+        val attempted = System.currentTimeMillis()
+        val journal = store.journal(account)
+        journal.write(journal.read().copy(lastAttemptAt = attempted))
+        mutable.update { it.copy(lastAttemptAt = attempted) }
         val candidate = store.password(account, pending = true)
         val wasRotating = store.journal(account).read().pending?.rotation == true
         if (!wasRotating && current != null && candidate?.let { samePassword(current, it) } == true) {
@@ -459,10 +464,11 @@ class DropboxSync<T : Any> private constructor(
     private fun publishConnection(binding: Binding?) {
         clearPreview()
         val status = binding?.let { withPassword(it) { password -> password != null } } ?: false
-        val last = binding?.let { store.journal(it.account).read().lastSuccessAt }
+        val history = binding?.let { store.journal(it.account).read() }
         mutable.update {
             it.copy(connection = if (binding == null) ConnectionState() else ConnectionState(ConnectionStatus.VERIFIED, binding.name),
-                backups = emptyList(), change = null, lastRestore = null, lastSuccessAt = last,
+                backups = emptyList(), change = null, lastRestore = null, lastSuccessAt = history?.lastSuccessAt,
+                lastAttemptAt = history?.lastAttemptAt, lastRestoredAt = history?.lastRestoredAt,
                 password = if (status) PasswordStatus.READY else PasswordStatus.NOT_CONFIGURED)
         }
         if (binding != null) publishPassword(binding)
@@ -501,7 +507,7 @@ class DropboxSync<T : Any> private constructor(
     }
 
     private fun validatePassword(password: CharArray, confirmation: CharArray) {
-        if (!PasswordEnvelope.validNewPassword(password) || !samePassword(password, confirmation)) fail(SyncError.PASSWORD_POLICY)
+        if (!PasswordEnvelope.validNewPassword(password, config.minimumPasswordLength) || !samePassword(password, confirmation)) fail(SyncError.PASSWORD_POLICY)
     }
 
     private fun samePassword(first: CharArray, second: CharArray): Boolean {

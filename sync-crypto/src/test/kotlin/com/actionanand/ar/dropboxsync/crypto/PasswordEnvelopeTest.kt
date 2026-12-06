@@ -8,9 +8,20 @@ class PasswordEnvelopeTest {
     private val limit = 2048L
 
     @Test fun passwordPolicy() {
-        assertFalse(PasswordEnvelope.validNewPassword("too short".toCharArray()))
-        assertFalse(PasswordEnvelope.validNewPassword(" ".repeat(12).toCharArray()))
-        assertTrue(PasswordEnvelope.validNewPassword(password))
+        assertTrue(PasswordEnvelope.validNewPassword("a".toCharArray()))
+        assertFalse(PasswordEnvelope.validNewPassword(charArrayOf()))
+        assertFalse(PasswordEnvelope.validNewPassword("short".toCharArray(), 12))
+        assertTrue(PasswordEnvelope.validNewPassword(password, 12))
+        assertTrue(PasswordEnvelope.validNewPassword("x".repeat(300).toCharArray()))
+        assertFalse(PasswordEnvelope.validNewPassword("x".repeat(65_508).toCharArray()))
+        assertFalse(PasswordEnvelope.validNewPassword("雲".repeat(22_000).toCharArray()))
+    }
+
+    @Test fun shortAndLongPasswordsRoundTripWithoutHostMinimum() {
+        for (value in listOf("a", "x".repeat(300))) {
+            val key = value.toCharArray()
+            assertContentEquals(bytes, PasswordEnvelope.decrypt(PasswordEnvelope.encrypt(bytes, key, limit), key, limit))
+        }
     }
 
     @Test fun roundTripWithUnicodePassword() {
