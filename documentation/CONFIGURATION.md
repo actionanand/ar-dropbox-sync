@@ -20,6 +20,6 @@
 | `demonstrationRemote` | Optional injected transport, isolated from live credentials and scope. Intended for testing and demonstration. |
 | Adapter and UI | Required host data adapter, optional Compose with host theme, string resolver and callbacks. |
 
-App Key, installed package, namespace, managed directory and filename policy determine the storage scope. Keep them stable through ordinary upgrades. Changing any of these values creates an independent scope. Keep App Keys separate per registered application. Dropbox App Folder names and access are controlled by the Dropbox registration.
+The installed package, App Key and namespace identify the saved authorization. The managed directory identifies the dataset for passwords, schedules and the sync journal. Filename changes preserve these records. Pass `previousNames = PreviousBackupNaming(oldPrefix, oldExtension)` when renaming a dataset so old files remain visible to comparison and restore. Keep that mapping until the old naming convention is retired. When upgrading from the original filename-scoped storage, the first operation imports the prior scope. Supply the same mapping if the upgrade and rename happen together. Changing the directory selects a separate dataset and keeps authorization. Obsolete workers cannot run under the replacement work identifier.
 
 The limit covers each encoded or downloaded backup. The adapter also needs its own bounds for snapshots and serialization. Allow for more than one in-memory copy when encoding, verifying or encrypting large backups.

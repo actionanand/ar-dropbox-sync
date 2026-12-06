@@ -46,15 +46,25 @@ class DemoSyncTest {
                 assertTrue(connected is SyncResult.Success)
                 assertEquals(ConnectionStatus.VERIFIED, sync.state.value.connection.status)
                 withContext(Dispatchers.IO) { app.notes.add("Synthetic instrumentation note") }
+                withContext(Dispatchers.IO) {
+                    requireNotNull(app.demo).simulateRemoteChange(app.notes.encode(app.notes.snapshot()))
+                }
                 success(sync.setBackupPassword(old, old))
-                val backup = requireNotNull(success(sync.manualBackup()).uploaded)
+                val backups = success(sync.listBackups())
+                assertEquals(2, backups.size)
+                val backup = backups.first()
                 assertEquals(SyncResult.Failure(SyncError.PASSWORD_REQUIRED), sync.previewRestore(backup))
                 assertEquals(SyncResult.Failure(SyncError.INCORRECT_PASSWORD_OR_TAMPERED), sync.previewRestore(backup, next))
                 withContext(Dispatchers.IO) { app.notes.clear() }
                 val preview = success(sync.previewRestore(backup, old))
                 assertTrue(success(sync.restore(preview, RestoreMode.REPLACE)).changed)
                 assertEquals(listOf("Synthetic instrumentation note"), app.notes.notes.value)
-                val rotated = requireNotNull(success(sync.changeBackupPassword(old, next, next)).uploaded)
+                success(sync.setSchedule(BackupSchedule(BackupFrequency.OFF)))
+                assertEquals(SyncResult.Failure(SyncError.PENDING_UPLOAD), sync.changeBackupPassword(old, next, next))
+                assertEquals(PasswordStatus.ROTATION_PENDING, sync.state.value.password)
+                assertEquals(2, success(sync.listBackups()).size)
+                success(sync.setSchedule(BackupSchedule()))
+                val rotated = requireNotNull(success(sync.syncNow()).uploaded)
                 assertNotEquals(backup.id, rotated.id)
                 assertEquals(SyncResult.Failure(SyncError.INCORRECT_PASSWORD_OR_TAMPERED), sync.previewRestore(rotated, old))
                 success(sync.previewRestore(rotated, next))

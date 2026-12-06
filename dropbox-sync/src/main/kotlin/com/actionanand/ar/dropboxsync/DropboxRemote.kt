@@ -16,6 +16,8 @@ internal class DropboxRemote(
     private val client: DbxClientV2,
     private val config: DropboxSyncConfig,
     private val active: () -> Unit,
+    private val beforeUpload: () -> Unit = {},
+    private val previousNames: PreviousBackupNaming? = null,
 ) : BackupRemote {
     override suspend fun list(): List<BackupFile> = provider {
         active()
@@ -33,7 +35,8 @@ internal class DropboxRemote(
             if (++pages > 1000) throw SyncException(SyncError.PROVIDER)
             for (entry in page.entries.filterIsInstance<FileMetadata>()) {
                 if (entry.name.startsWith(config.backupFilePrefix + "-", ignoreCase = true) &&
-                    entry.name.endsWith("." + config.backupFileExtension, ignoreCase = true)) {
+                    entry.name.endsWith("." + config.backupFileExtension, ignoreCase = true) ||
+                    previousNames?.matches(entry.name) == true) {
                     result += entry.file()
                     if (result.size > 10000) throw SyncException(SyncError.PROVIDER)
                 }
@@ -78,17 +81,20 @@ internal class DropboxRemote(
 
     override suspend fun uploadNew(path: String, bytes: ByteArray): BackupFile = provider {
         val coroutine = currentCoroutineContext()
+        beforeUpload()
         prepareFolders()
         coroutine.ensureActive()
         active()
         val input = object : FilterInputStream(bytes.inputStream()) {
             override fun read(): Int {
+                beforeUpload()
                 coroutine.ensureActive()
                 active()
                 return super.read()
             }
 
             override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                beforeUpload()
                 coroutine.ensureActive()
                 active()
                 return super.read(buffer, offset, length)

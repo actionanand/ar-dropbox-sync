@@ -30,7 +30,10 @@
     <string name="ar_dropbox_keep_local">Keep local and create backup</string>
     <string name="ar_dropbox_keep_local_confirm">Create a backup of the reviewed local data and keep the existing Dropbox files?</string>
     <string name="ar_dropbox_conflict">Review local and Dropbox changes</string>
-    <string name="ar_dropbox_set_password">Set or update backup password</string>
+    <string name="ar_dropbox_set_password">Set backup password</string>
+    <string name="ar_dropbox_update_password">Update backup password</string>
+    <string name="ar_dropbox_encryption_pending">The first encrypted backup is pending.</string>
+    <string name="ar_dropbox_rotation_pending">Password change pending. The new password takes effect after Dropbox backup verification.</string>
     <string name="ar_dropbox_change_password">Change backup password</string>
     <string name="ar_dropbox_restore_password">Enter backup password</string>
     <string name="ar_dropbox_password">Password</string>

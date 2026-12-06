@@ -22,7 +22,7 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
 
-private enum class PasswordAction { SET, CHANGE, RESTORE }
+private enum class PasswordAction { SET, UPDATE, CHANGE, RESTORE }
 
 /** Use this panel or assemble the individual components with host navigation and theming. */
 @Composable
@@ -92,14 +92,17 @@ fun DropboxSyncPanel(
                     Text(label(R.string.ar_dropbox_schedule) + " · " + label(state.schedule.frequency.resource()))
                 }
                 if (sync.config.passwordProtectionEnabled) {
-                    TextButton({ passwordAction = PasswordAction.SET }, enabled = !state.busy) {
-                        Text(label(R.string.ar_dropbox_set_password))
+                    val action = when (state.password) {
+                        PasswordStatus.NOT_CONFIGURED -> PasswordAction.SET
+                        PasswordStatus.REQUIRED -> PasswordAction.UPDATE
+                        PasswordStatus.READY -> PasswordAction.CHANGE
+                        else -> null
                     }
-                    if (state.password == PasswordStatus.READY) {
-                        TextButton({ passwordAction = PasswordAction.CHANGE }, enabled = !state.busy) {
-                            Text(label(R.string.ar_dropbox_change_password))
-                        }
+                    if (action != null) TextButton({ passwordAction = action }, enabled = !state.busy) {
+                        Text(label(action.passwordTitle()))
                     }
+                    if (state.password == PasswordStatus.ENCRYPTION_PENDING) Text(label(R.string.ar_dropbox_encryption_pending))
+                    if (state.password == PasswordStatus.ROTATION_PENDING) Text(label(R.string.ar_dropbox_rotation_pending))
                 }
                 TextButton({ scope.launch { sync.listBackups() } }, enabled = !state.busy) {
                     Text(label(R.string.ar_dropbox_list))
@@ -161,11 +164,7 @@ fun DropboxSyncPanel(
     }
     passwordAction?.let { action ->
         DropboxPasswordDialog(
-            title = label(when (action) {
-                PasswordAction.SET -> R.string.ar_dropbox_set_password
-                PasswordAction.CHANGE -> R.string.ar_dropbox_change_password
-                PasswordAction.RESTORE -> R.string.ar_dropbox_restore_password
-            }),
+            title = label(action.passwordTitle()),
             confirmPassword = action != PasswordAction.RESTORE,
             oldPassword = action == PasswordAction.CHANGE,
             onDismiss = { passwordAction = null },
@@ -174,7 +173,7 @@ fun DropboxSyncPanel(
                 scope.launch(start = CoroutineStart.UNDISPATCHED) {
                     try {
                         when (action) {
-                            PasswordAction.SET -> sync.setBackupPassword(value, confirmation)
+                            PasswordAction.SET, PasswordAction.UPDATE -> sync.setBackupPassword(value, confirmation)
                             PasswordAction.CHANGE -> sync.changeBackupPassword(old, value, confirmation)
                             PasswordAction.RESTORE -> selected?.let { file ->
                                 val result = sync.previewRestore(file, value)
@@ -193,6 +192,13 @@ fun DropboxSyncPanel(
             label = label,
         )
     }
+}
+
+private fun PasswordAction.passwordTitle() = when (this) {
+    PasswordAction.SET -> R.string.ar_dropbox_set_password
+    PasswordAction.UPDATE -> R.string.ar_dropbox_update_password
+    PasswordAction.CHANGE -> R.string.ar_dropbox_change_password
+    PasswordAction.RESTORE -> R.string.ar_dropbox_restore_password
 }
 
 @Composable

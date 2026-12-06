@@ -16,6 +16,8 @@ data class JournalState(
     val owned: List<BackupFile> = emptyList(),
     val pending: PendingBackup? = null,
     val remoteToken: String? = null,
+    val contestedUploads: Set<String> = emptySet(),
+    val reviewedConflictToken: String? = null,
 )
 
 data class PendingBackup(
@@ -25,6 +27,8 @@ data class PendingBackup(
     val fingerprint: String,
     val previous: List<BackupFile>,
     val receipt: BackupFile? = null,
+    val rotation: Boolean = false,
+    val verifiedRotation: Boolean = false,
 )
 
 interface BackupProtection {
@@ -73,8 +77,10 @@ class BackupEngine<T : Any>(
         chooseLocal: ConflictTicket? = null,
         force: Boolean = false,
         newPassword: CharArray? = null,
+        pendingPassword: CharArray? = null,
+        commitPassword: (() -> Unit)? = null,
     ): BackupOutcome {
-        recover(password)
+        recover(password, pendingPassword, commitPassword)?.let { return it }
         val inspection = inspect(password)
         val check = inspection.check
         if (chooseLocal != null) {
@@ -83,8 +89,16 @@ class BackupEngine<T : Any>(
             if (chooseLocal.localFingerprint != fingerprint(inspection.local)) fail(SyncError.LOCAL_CHANGED)
         }
         val canForce = check.decision == SyncDecision.CURRENT || check.decision == SyncDecision.UPLOAD
-        val shouldUpload = chooseLocal != null || check.decision == SyncDecision.UPLOAD || (force && canForce)
+        val activateEncryption = canForce && password != null && inspection.latest?.let {
+            !protection.encrypted(readVerified(it))
+        } == true
+        val shouldUpload = chooseLocal != null || check.decision == SyncDecision.UPLOAD ||
+            ((force || activateEncryption) && canForce)
         if (!shouldUpload) {
+            if (check.decision == SyncDecision.CURRENT &&
+                fingerprint(validated(adapter.snapshot())) != fingerprint(inspection.local)) {
+                return BackupOutcome(check.copy(decision = SyncDecision.UPLOAD))
+            }
             if (check.decision == SyncDecision.CURRENT && inspection.latest != null) {
                 save(journal.read().copy(baseline = fingerprint(inspection.local), lastSuccessAt = System.currentTimeMillis(),
                     remoteToken = remoteToken(inspection.files)))
@@ -103,7 +117,8 @@ class BackupEngine<T : Any>(
         val path = "${config.managedDirectory}/$name"
         if (list() != inspection.files) fail(SyncError.REMOTE_CHANGED)
         if (fingerprint(adapter.snapshot()) != logical) fail(SyncError.LOCAL_CHANGED)
-        val pending = PendingBackup(path, DropboxContentHash.of(payload), payload.size.toLong(), logical, inspection.files)
+        val pending = PendingBackup(path, DropboxContentHash.of(payload), payload.size.toLong(), logical,
+            inspection.files, rotation = newPassword != null)
         save(journal.read().copy(pending = pending))
         checkpoint(SyncStage.UPLOADING)
         val uploaded = remote.uploadNew(path, payload)
@@ -111,7 +126,7 @@ class BackupEngine<T : Any>(
         val withReceipt = pending.copy(receipt = uploaded)
         save(journal.read().copy(pending = withReceipt))
         val cleanupWarning = finish(withReceipt, uploaded, targetPassword, own = true,
-            allowCleanup = newPassword == null && chooseLocal == null)
+            allowCleanup = newPassword == null && chooseLocal == null, commitPassword = commitPassword)
         val localChanged = try {
             fingerprint(validated(adapter.snapshot())) != logical
         } catch (error: kotlinx.coroutines.CancellationException) {
@@ -142,10 +157,14 @@ class BackupEngine<T : Any>(
             active()
             if (current != prepared.localFingerprint) fail(SyncError.LOCAL_CHANGED)
         })
-        if (prepared.ticket.file != prepared.files.firstOrNull()) return result
+        val state = journal.read()
+        val newestReviewable = prepared.files.firstOrNull { !state.isContested(it) } ?: prepared.files.firstOrNull()
+        if (prepared.ticket.file != newestReviewable) return result
         // Record the reviewed cloud state after the host transaction commits.
         return try {
-            save(journal.read().copy(baseline = fingerprint(prepared.incoming), remoteToken = remoteToken(prepared.files)))
+            val token = remoteToken(prepared.files)
+            save(state.copy(baseline = fingerprint(prepared.incoming), remoteToken = token,
+                reviewedConflictToken = token.takeIf { state.contestedUploads.isNotEmpty() }))
             result.copy(syncBaselineRecorded = true)
         } catch (_: SyncException) {
             result.copy(syncBaselineRecorded = false)
@@ -155,37 +174,57 @@ class BackupEngine<T : Any>(
     private suspend fun inspect(password: CharArray?): Inspection<T> {
         val state = journal.read()
         val files = list()
-        val latest = files.firstOrNull()
+        val token = remoteToken(files)
+        val reviewed = state.reviewedConflictToken == token
+        val latest = files.firstOrNull { !state.isContested(it) } ?: files.firstOrNull().takeIf { reviewed }
+        val unresolved = !reviewed && (state.contestedUploads.any { !it.startsWith("path:") } ||
+            files.any { state.isContested(it) })
+        if (latest == null && unresolved) fail(SyncError.REMOTE_CHANGED)
         val local = validated(adapter.snapshot())
         val incoming = latest?.let { decode(it, password) }
-        val remoteChanged = state.remoteToken != remoteToken(files) ||
+        val remoteChanged = state.remoteToken != token ||
             files.any { file -> state.owned.any { it.id == file.id && it != file } }
         val localFingerprint = fingerprint(local)
-        val decision = SyncPolicy.decide(
+        val decision = if (unresolved) SyncDecision.CONFLICT else SyncPolicy.decide(
             localFingerprint, incoming?.let(::fingerprint), state.baseline, adapter.isEmpty(local),
             incoming?.let(adapter::isEmpty) ?: false, remoteChanged,
         )
         val details = if (incoming != null && decision in setOf(SyncDecision.CONFLICT, SyncDecision.RESTORE_AVAILABLE))
             adapter.previewRestore(local, incoming) else null
         val conflict = if (decision == SyncDecision.CONFLICT && latest != null)
-            ConflictTicket(latest, localFingerprint, remoteToken(files)) else null
+            ConflictTicket(latest, localFingerprint, token) else null
         return Inspection(files, latest, incoming, local, ChangeCheck(decision, latest, details, conflict))
     }
 
-    private suspend fun recover(password: CharArray?) {
-        val pending = journal.read().pending ?: return
+    private suspend fun recover(password: CharArray?, pendingPassword: CharArray?, commitPassword: (() -> Unit)?): BackupOutcome? {
+        val pending = journal.read().pending ?: return null
+        if (pending.verifiedRotation) {
+            if (pendingPassword == null) fail(SyncError.PASSWORD_REQUIRED)
+            active()
+            (commitPassword ?: fail(SyncError.STORAGE))()
+            save(journal.read().copy(pending = null))
+            return BackupOutcome(ChangeCheck(SyncDecision.UPLOAD, pending.receipt), pending.receipt)
+        }
         val files = list()
         val candidate = files.singleOrNull { it.path.equals(pending.path, ignoreCase = true) }
             ?: fail(SyncError.PENDING_UPLOAD)
         requireReceipt(pending, candidate)
         if (pending.receipt != null && pending.receipt != candidate) fail(SyncError.REMOTE_CHANGED)
-        finish(pending, candidate, password, own = pending.receipt != null, allowCleanup = false)
+        val verificationPassword = if (pending.rotation) pendingPassword ?: fail(SyncError.PASSWORD_REQUIRED) else password
+        finish(pending, candidate, verificationPassword, own = pending.receipt != null, allowCleanup = false,
+            commitPassword = commitPassword)
+        return if (pending.rotation) BackupOutcome(ChangeCheck(SyncDecision.UPLOAD, candidate), candidate) else null
     }
 
     /** Explicitly abandon the receipt while retaining every remote file. The next sync re-evaluates remote data. */
-    fun abandonPendingUpload() {
+    suspend fun abandonPendingUpload() {
         val state = journal.read()
-        if (state.pending != null) save(state.copy(pending = null))
+        val pending = state.pending ?: return
+        val found = list().firstOrNull { it.path.equals(pending.path, ignoreCase = true) }
+        if (pending.verifiedRotation) fail(SyncError.PENDING_UPLOAD)
+        save(state.copy(pending = null, contestedUploads = state.contestedUploads +
+            ("path:" + pending.path.lowercase(java.util.Locale.ROOT)) + listOfNotNull(found?.id),
+            reviewedConflictToken = null))
     }
 
     private suspend fun finish(
@@ -194,6 +233,7 @@ class BackupEngine<T : Any>(
         password: CharArray?,
         own: Boolean,
         allowCleanup: Boolean,
+        commitPassword: (() -> Unit)?,
     ): SyncError? {
         checkpoint(SyncStage.VERIFYING)
         if (fingerprint(decode(file, password)) != pending.fingerprint) fail(SyncError.INVALID_BACKUP)
@@ -201,13 +241,31 @@ class BackupEngine<T : Any>(
         if (file !in files) fail(SyncError.REMOTE_CHANGED)
         val unchanged = files.firstOrNull() == file && files.filterNot { it.id == file.id } == pending.previous
         val state = journal.read()
-        val owned = if (own) (state.owned.filter { old -> files.any { it == old } } + file).distinct() else state.owned
+        val owned = if (own && unchanged) (state.owned.filter { old -> files.any { it == old } } + file).distinct()
+            else state.owned
+        val remainingMarkers = state.contestedUploads.filter { marker ->
+            marker.startsWith("path:") && files.none {
+                marker == "path:" + it.path.lowercase(java.util.Locale.ROOT)
+            }
+        }.toSet()
+        if (unchanged && pending.rotation) {
+            save(state.copy(pending = pending.copy(receipt = file, verifiedRotation = true),
+                baseline = pending.fingerprint, lastSuccessAt = System.currentTimeMillis(),
+                owned = owned, remoteToken = remoteToken(files), contestedUploads = remainingMarkers,
+                reviewedConflictToken = null))
+            active()
+            (commitPassword ?: fail(SyncError.STORAGE))()
+            save(journal.read().copy(pending = null))
+            return null
+        }
         save(state.copy(
             baseline = if (unchanged) pending.fingerprint else state.baseline,
             lastSuccessAt = if (unchanged) System.currentTimeMillis() else state.lastSuccessAt,
             owned = owned,
             pending = null,
             remoteToken = if (unchanged) remoteToken(files) else state.remoteToken,
+            contestedUploads = if (unchanged) remainingMarkers else state.contestedUploads + file.id,
+            reviewedConflictToken = null,
         ))
         if (!unchanged) fail(SyncError.REMOTE_CHANGED)
         // Protect the full prior set during password rotation, including older passwords.
@@ -305,4 +363,7 @@ class BackupEngine<T : Any>(
     }
 
     private fun fail(error: SyncError): Nothing = throw SyncException(error)
+
+    private fun JournalState.isContested(file: BackupFile): Boolean =
+        file.id in contestedUploads || ("path:" + file.path.lowercase(java.util.Locale.ROOT)) in contestedUploads
 }

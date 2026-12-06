@@ -53,10 +53,15 @@ internal class SyncWork(private val context: Context, private val id: String) {
         manager.cancelUniqueWork(automatic)
     }
 
-    fun onWifi(): Boolean {
+    fun allows(policy: BackupNetwork): Boolean {
         val connectivity = context.getSystemService(ConnectivityManager::class.java) ?: return false
         val network = connectivity.activeNetwork ?: return false
-        return connectivity.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        val capabilities = connectivity.getNetworkCapabilities(network) ?: return false
+        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && when (policy) {
+            BackupNetwork.CONNECTED -> true
+            BackupNetwork.UNMETERED -> capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            BackupNetwork.WIFI -> capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+        }
     }
 
     private fun input(generation: String, automatic: Boolean) =

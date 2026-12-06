@@ -2,7 +2,7 @@ name: Android validation
 on:
   pull_request:
   push:
-    branches: [main, master]
+    branches: ['**']
   workflow_dispatch:
 
 permissions:
@@ -44,4 +44,4 @@ jobs:
           api-level: 35
           arch: x86_64
           disable-animations: true
-          script: bash gradlew :sample-app:connectedDebugAndroidTest
+          script: bash gradlew :dropbox-sync:connectedDebugAndroidTest :sample-app:connectedDebugAndroidTest

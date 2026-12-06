@@ -1,5 +1,15 @@
 # Implementation and validation report
 
+## Pre-release review validation
+
+On `feature/initial-library`, 39 unit tests and four Android API 26 instrumentation tests passed. The new unit tests cover both upload orderings, a reopened engine, repeated conflict detection, explicit resolution, an interrupted rotation, a vault write failure, and a local edit during a CURRENT comparison. The device tests cover a matching plaintext snapshot upgraded to encryption, rotation deferred while sync is OFF, encrypted restore, queued WorkManager sync, and synthetic legacy ownership and schedule migration.
+
+Debug and release assembly, Android lint, R8, instrumentation APK assembly, and isolated Maven-local installation passed. The sample built in debug and minified release modes and passed lint with the published Maven-local dependencies. Artifact validation found the binaries, POMs, source JARs and API documentation. Git records `gradlew` and `scripts/validate-artifacts.sh` as executable. Validation now runs on feature-branch pushes.
+
+Lint retains SDK, dependency and sample advisories. Kotlin flagged a redundant expression in password setup and a redundant safe call in rotation recovery. The Android tests used a local fake provider and synthetic legacy preferences. Live Dropbox network transitions, OAuth and remote races, a real LocalTell upgrade, and reboot or timezone rescheduling still need device verification. The review did not publish artifacts to a registry.
+
+## Initial implementation validation
+
 Validated on Windows on 6 December 2026 with Gradle 9.5.0, AGP 9.3.1, Kotlin 2.4.20, JDK 17 and Android compile SDK 36. Instrumentation ran on a headless Android API 26 emulator using the local demonstration provider. The destination branch is `feature/initial-library`.
 
 ## Unit and instrumentation tests

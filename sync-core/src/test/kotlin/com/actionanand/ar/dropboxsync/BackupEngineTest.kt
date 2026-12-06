@@ -59,7 +59,9 @@ class BackupEngineTest {
         assertError(SyncError.REMOTE_CHANGED) { engine.sync(null) }
         assertEquals(2, remote.files.size)
         assertNull(journal.value.baseline)
-        assertEquals(1, journal.value.owned.size)
+        assertTrue(journal.value.owned.isEmpty())
+        assertEquals(SyncDecision.CONFLICT, engine.sync(null).check.decision)
+        assertEquals(SyncDecision.CONFLICT, engine.sync(null).check.decision)
     }
 
     @Test fun localEditDuringUploadRemainsPending() = runBlocking {
@@ -68,6 +70,59 @@ class BackupEngineTest {
         val result = engine.sync(null)
         assertNotNull(result.uploaded)
         assertEquals(SyncDecision.UPLOAD, result.check.decision)
+        assertEquals(1, remote.files.size)
+    }
+
+    @Test fun newestOwnUploadCannotHideAnotherDevicesSnapshotAfterRecreation() = runBlocking {
+        adapter.value = "local"
+        remote.concurrentBefore = true
+        assertError(SyncError.REMOTE_CHANGED) { engine.sync(null) }
+        val reopened = BackupEngine(config, adapter, remote, journal, Plaintext(), {})
+        val review = reopened.sync(null).check
+        assertEquals(SyncDecision.CONFLICT, review.decision)
+        assertEquals(SyncDecision.CONFLICT, reopened.sync(null).check.decision)
+        assertNotNull(reopened.sync(null, chooseLocal = requireNotNull(review.conflict)).uploaded)
+        assertEquals(3, remote.files.size)
+    }
+
+    @Test fun verifiedRotationResumesAfterVaultWriteFailure() = runBlocking {
+        adapter.value = "local"
+        val next = "new password".toCharArray()
+        assertError(SyncError.STORAGE) {
+            engine.sync(null, force = true, newPassword = next,
+                commitPassword = { throw SyncException(SyncError.STORAGE) })
+        }
+        assertTrue(requireNotNull(journal.value.pending).verifiedRotation)
+        val reopened = BackupEngine(config, adapter, remote, journal, Plaintext(), {})
+        var committed = false
+        val result = reopened.sync(null, pendingPassword = next, commitPassword = { committed = true })
+        assertTrue(committed)
+        assertNotNull(result.uploaded)
+        assertEquals(1, remote.files.size)
+        assertNull(journal.value.pending)
+    }
+
+    @Test fun currentComparisonRechecksTheLocalSnapshot() = runBlocking {
+        adapter.value = "equal"
+        remote.seed("equal")
+        remote.afterDownload = { adapter.value = "edit during comparison" }
+        assertEquals(SyncDecision.UPLOAD, engine.sync(null).check.decision)
+        assertNull(journal.value.lastSuccessAt)
+    }
+
+    @Test fun rotationRecoversReceiptAfterVerificationWasInterrupted() = runBlocking {
+        adapter.value = "local"
+        val next = "new password".toCharArray()
+        remote.failDownload = true
+        assertError(SyncError.NETWORK) {
+            engine.sync(null, force = true, newPassword = next, commitPassword = { error("Premature commit") })
+        }
+        assertTrue(requireNotNull(journal.value.pending).rotation)
+        assertNotNull(journal.value.pending?.receipt)
+        remote.failDownload = false
+        var committed = false
+        engine.sync(null, pendingPassword = next, commitPassword = { committed = true })
+        assertTrue(committed)
         assertEquals(1, remote.files.size)
     }
 
@@ -216,7 +271,9 @@ class BackupEngineTest {
         var failAfterUpload = false
         var failBeforeUpload = false
         var concurrentUpload = false
+        var concurrentBefore = false
         var afterUpload: () -> Unit = {}
+        var afterDownload: () -> Unit = {}
         val files = linkedMapOf<BackupFile, ByteArray>()
         private var counter = 0L
 
@@ -224,11 +281,16 @@ class BackupEngineTest {
         override suspend fun download(file: BackupFile, limit: Long): ByteArray {
             downloads++
             if (failDownload) throw SyncException(SyncError.NETWORK)
+            afterDownload()
             return files.getValue(file)
         }
 
         override suspend fun uploadNew(path: String, bytes: ByteArray): BackupFile {
             if (failBeforeUpload) throw SyncException(SyncError.NETWORK)
+            if (concurrentBefore) {
+                concurrentBefore = false
+                seed("other device")
+            }
             counter++
             val file = BackupFile("id:$counter", "rev$counter", path, bytes.size.toLong(), DropboxContentHash.of(bytes), counter)
             files[file] = bytes

@@ -19,4 +19,8 @@ The device vault uses a Keystore AES-256-GCM key. The record type and namespace 
 
 Explicit restore always requires a password for an encrypted file. A device can adopt another device's password after verifying the latest encrypted backup. Failure to decrypt the current backup pauses writes. Turning off password management hides setup controls while continuing to use a previously saved password for new writes.
 
-Rotation verifies the current password and remote data, creates and verifies a new encrypted snapshot, then saves the new password. It does no cleanup. Older backups can require their original passwords. If interrupted after upload, use the new password to verify and adopt the newest encrypted backup. Ordinary encrypted retention only removes eligible owned backups readable with the active password. Retention leaves files encrypted with older passwords and files with unknown provenance.
+Rotation saves the proposed password in a separate encrypted vault record. A durable verified receipt precedes password promotion. A later sync can recover an interruption or retry the vault write without another upload. Concurrent changes require explicit review. Rotation leaves earlier files in place, where they can still require their original passwords.
+
+Setup and rotation can save pending local state with the schedule OFF. Enable manual or scheduled sync and run sync to complete the upload. A deferred rotation returns `PENDING_UPLOAD`. Setting a password also queues an encryption upgrade when the current plaintext snapshot contains identical data.
+
+Review the managed folder when a receipt cannot be verified. Abandoning a pending upload keeps remote files and discards the proposed password. A verified rotation must be reconciled through sync. Ordinary encrypted retention still requires verified ownership and the ability to read a candidate with the active password.

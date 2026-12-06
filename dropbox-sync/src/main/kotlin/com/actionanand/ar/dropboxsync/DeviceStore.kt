@@ -95,7 +95,8 @@ internal class DeviceStore(private val context: Context, private val scope: Stri
         }
     }
 
-    fun password(account: String): CharArray? = readSecret("password-" + account)?.let { bytes ->
+    fun password(account: String, pending: Boolean = false): CharArray? =
+        readSecret((if (pending) "rotation-" else "password-") + account)?.let { bytes ->
         try {
             val decoded = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes))
             CharArray(decoded.remaining()).also(decoded::get).also {
@@ -106,16 +107,27 @@ internal class DeviceStore(private val context: Context, private val scope: Stri
         }
     }
 
-    fun savePassword(account: String, password: CharArray) {
+    fun savePassword(account: String, password: CharArray, pending: Boolean = false) {
         val encoded = Charsets.UTF_8.newEncoder().encode(CharBuffer.wrap(password))
         val bytes = ByteArray(encoded.remaining()).also(encoded::get)
         try {
-            writeSecret("password-" + account, bytes)
+            writeSecret((if (pending) "rotation-" else "password-") + account, bytes)
         } finally {
             bytes.fill(0)
             if (encoded.hasArray()) encoded.array().fill(0)
         }
     }
+
+    fun rotationPending(account: String): Boolean = guarded { readBytes("rotation-" + account) != null }
+    fun hasPassword(account: String): Boolean = guarded { readBytes("password-" + account) != null }
+    fun clearRotation(account: String) = guarded {
+        val record = "rotation-" + account
+        file(record).delete()
+        check(readBytes(record) == null)
+    }
+    fun encryptionPending(account: String): Boolean = read("encryption-" + account)?.optBoolean("pending") == true
+    fun setEncryptionPending(account: String, pending: Boolean) =
+        write("encryption-" + account, JSONObject().put("pending", pending))
 
     fun journal(account: String): SyncJournal = object : SyncJournal {
         private val name = "journal-" + account
@@ -129,9 +141,13 @@ internal class DeviceStore(private val context: Context, private val scope: Stri
                 pending = json.optJSONObject("pending")?.let {
                     PendingBackup(it.getString("path"), it.getString("hash"), it.getLong("size"),
                         it.getString("fingerprint"), it.getJSONArray("previous").files(),
-                        it.optJSONObject("receipt")?.file())
+                        it.optJSONObject("receipt")?.file(), it.optBoolean("rotation"), it.optBoolean("verifiedRotation"))
                 },
                 remoteToken = if (json.isNull("remoteToken")) null else json.getString("remoteToken"),
+                contestedUploads = json.optJSONArray("contested")?.let { ids ->
+                    List(ids.length()) { ids.getString(it) }.toSet()
+                }.orEmpty(),
+                reviewedConflictToken = if (json.isNull("reviewedConflict")) null else json.getString("reviewedConflict"),
             )
         }
 
@@ -140,10 +156,14 @@ internal class DeviceStore(private val context: Context, private val scope: Stri
                 JSONObject().put("path", it.path).put("hash", it.hash).put("size", it.size)
                     .put("fingerprint", it.fingerprint).put("previous", it.previous.json())
                     .put("receipt", it.receipt?.json())
+                    .put("rotation", it.rotation)
+                    .put("verifiedRotation", it.verifiedRotation)
             }
             write(name, JSONObject().put("version", 1).put("baseline", state.baseline ?: JSONObject.NULL)
                 .put("lastSuccess", state.lastSuccessAt ?: JSONObject.NULL).put("owned", state.owned.json())
-                .put("pending", pending ?: JSONObject.NULL).put("remoteToken", state.remoteToken ?: JSONObject.NULL))
+                .put("pending", pending ?: JSONObject.NULL).put("remoteToken", state.remoteToken ?: JSONObject.NULL)
+                .put("contested", JSONArray(state.contestedUploads.toList()))
+                .put("reviewedConflict", state.reviewedConflictToken ?: JSONObject.NULL))
         }
     }
 
