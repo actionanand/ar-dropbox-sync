@@ -1,5 +1,20 @@
 # Implementation and validation report
 
+## SDK bootstrap and conflict-resolution follow-up
+
+Validated on `feature/initial-library` from `f45d665`, the line-ending follow-up to `7acf994`.
+
+| Check | Result |
+| --- | --- |
+| Unit tests | 42 passed. Three new tests cover replace and merge when the contested upload is newest, preservation of existing backups, discovery by another device, and a remote change after restore. |
+| Android API 26 instrumentation | Four passed using the local fake Dropbox provider and synthetic migration fixtures. |
+| Android lint and builds | Lint, debug and release assembly, sample R8, and both instrumentation APKs passed. |
+| Maven-local | Installed and validated the four artifacts. The sample built and passed lint against the local dependencies, including a minified release build. A separate Android-only consumer built with no Compose dependencies. |
+| Git whitespace | `git diff --check` passed. The working tree uses LF for source and scripts and CRLF for `gradlew.bat`. |
+| Standalone Android bootstrap | Bash syntax and a fake SDK manager verified the SDK paths, package arguments, unattended license input and failure propagation. |
+
+GitHub Actions run `47660976686` was not rerun. GitHub-hosted setup, the standalone JitPack environment, live Dropbox, and registry publication were outside the local verification. Existing compiler and lint advisories remain.
+
 ## Pre-release review validation
 
 On `feature/initial-library`, 39 unit tests and four Android API 26 instrumentation tests passed. The new unit tests cover both upload orderings, a reopened engine, repeated conflict detection, explicit resolution, an interrupted rotation, a vault write failure, and a local edit during a CURRENT comparison. The device tests cover a matching plaintext snapshot upgraded to encryption, rotation deferred while sync is OFF, encrypted restore, queued WorkManager sync, and synthetic legacy ownership and schedule migration.

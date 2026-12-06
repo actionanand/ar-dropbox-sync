@@ -102,6 +102,50 @@ class BackupEngineTest {
         assertNull(journal.value.pending)
     }
 
+    @Test fun replacingWithCompetingBackupPublishesTheResolvedHead() = runBlocking {
+        verifyRestorePublishesResolution(RestoreMode.REPLACE, "other device")
+    }
+
+    @Test fun mergingWithCompetingBackupPublishesTheResolvedHead() = runBlocking {
+        verifyRestorePublishesResolution(RestoreMode.MERGE, "local+other device")
+    }
+
+    @Test fun newRemoteChangeInvalidatesTheReviewedRestoreBeforeSync() = runBlocking {
+        adapter.value = "local"
+        remote.concurrentBefore = true
+        assertError(SyncError.REMOTE_CHANGED) { engine.sync(null) }
+        val competing = requireNotNull(engine.check(null).remote)
+        assertTrue(engine.restore(engine.preview(competing, null), RestoreMode.REPLACE).changed)
+        remote.seed("a newer competing edit")
+        val files = remote.list()
+        assertEquals(SyncDecision.CONFLICT, engine.sync(null).check.decision)
+        assertEquals(files, remote.list())
+    }
+
+    private suspend fun verifyRestorePublishesResolution(mode: RestoreMode, expected: String) {
+        adapter.value = "first owned backup"
+        assertNotNull(engine.sync(null).uploaded)
+        adapter.value = "second owned backup"
+        assertNotNull(engine.sync(null).uploaded)
+        adapter.value = "local"
+        remote.concurrentBefore = true
+        assertError(SyncError.REMOTE_CHANGED) { engine.sync(null) }
+        val before = remote.list()
+        val competing = requireNotNull(engine.check(null).remote)
+        assertTrue(engine.restore(engine.preview(competing, null), mode).changed)
+        assertEquals(before, remote.list())
+        val reopened = BackupEngine(config, adapter, remote, journal, Plaintext(), {})
+        assertNotNull(reopened.sync(null).uploaded)
+        assertTrue(remote.list().containsAll(before))
+        assertEquals(before.size + 1, remote.list().size)
+        val peer = TextAdapter()
+        val peerEngine = BackupEngine(config, peer, remote, Journal(), Plaintext(), {})
+        val head = requireNotNull(peerEngine.check(null).remote)
+        peerEngine.restore(peerEngine.preview(head, null), RestoreMode.REPLACE)
+        assertEquals(expected, peer.value)
+        assertEquals(SyncDecision.CURRENT, reopened.sync(null).check.decision)
+    }
+
     @Test fun currentComparisonRechecksTheLocalSnapshot() = runBlocking {
         adapter.value = "equal"
         remote.seed("equal")

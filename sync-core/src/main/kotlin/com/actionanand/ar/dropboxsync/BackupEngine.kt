@@ -53,6 +53,7 @@ class BackupEngine<T : Any>(
         val incoming: T?,
         val local: T,
         val check: ChangeCheck,
+        val reviewedConflict: Boolean,
     )
 
     class PreparedRestore<T : Any> internal constructor(
@@ -126,7 +127,8 @@ class BackupEngine<T : Any>(
         val withReceipt = pending.copy(receipt = uploaded)
         save(journal.read().copy(pending = withReceipt))
         val cleanupWarning = finish(withReceipt, uploaded, targetPassword, own = true,
-            allowCleanup = newPassword == null && chooseLocal == null, commitPassword = commitPassword)
+            allowCleanup = newPassword == null && chooseLocal == null && !inspection.reviewedConflict,
+            commitPassword = commitPassword)
         val localChanged = try {
             fingerprint(validated(adapter.snapshot())) != logical
         } catch (error: kotlinx.coroutines.CancellationException) {
@@ -185,15 +187,19 @@ class BackupEngine<T : Any>(
         val remoteChanged = state.remoteToken != token ||
             files.any { file -> state.owned.any { it.id == file.id && it != file } }
         val localFingerprint = fingerprint(local)
-        val decision = if (unresolved) SyncDecision.CONFLICT else SyncPolicy.decide(
+        val comparison = if (unresolved) SyncDecision.CONFLICT else SyncPolicy.decide(
             localFingerprint, incoming?.let(::fingerprint), state.baseline, adapter.isEmpty(local),
             incoming?.let(adapter::isEmpty) ?: false, remoteChanged,
         )
+        // Other devices cannot see our journal exclusions. Publish a new head after confirmed restore.
+        val decision = if (reviewed && comparison == SyncDecision.CURRENT && latest != files.firstOrNull())
+            SyncDecision.UPLOAD else comparison
         val details = if (incoming != null && decision in setOf(SyncDecision.CONFLICT, SyncDecision.RESTORE_AVAILABLE))
             adapter.previewRestore(local, incoming) else null
         val conflict = if (decision == SyncDecision.CONFLICT && latest != null)
             ConflictTicket(latest, localFingerprint, token) else null
-        return Inspection(files, latest, incoming, local, ChangeCheck(decision, latest, details, conflict))
+        return Inspection(files, latest, incoming, local, ChangeCheck(decision, latest, details, conflict),
+            reviewed && state.contestedUploads.isNotEmpty())
     }
 
     private suspend fun recover(password: CharArray?, pendingPassword: CharArray?, commitPassword: (() -> Unit)?): BackupOutcome? {

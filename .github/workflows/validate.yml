@@ -18,8 +18,13 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v5
-      - run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
-      - run: bash gradlew test lint assembleDebug assembleRelease :sample-app:assembleDebugAndroidTest
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          accept-android-sdk-licenses: 'yes'
+          log-accepted-android-sdk-licenses: 'false'
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+      - run: bash gradlew test lint assembleDebug assembleRelease :dropbox-sync:assembleDebugAndroidTest :sample-app:assembleDebugAndroidTest
       - run: bash gradlew publishToMavenLocal -Dmaven.repo.local="$RUNNER_TEMP/ar-m2"
       - run: bash scripts/validate-artifacts.sh "$RUNNER_TEMP/ar-m2"
       - run: bash gradlew :sample-app:assembleDebug :sample-app:assembleRelease -PconsumeLocal -Dmaven.repo.local="$RUNNER_TEMP/ar-m2"
@@ -33,7 +38,12 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v5
-      - run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          accept-android-sdk-licenses: 'yes'
+          log-accepted-android-sdk-licenses: 'false'
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
       - name: Enable hardware acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
