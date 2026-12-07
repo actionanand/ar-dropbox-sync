@@ -26,6 +26,8 @@ data class DropboxSyncConfig(
     val appFolderName: String = appName,
     /** UI fallback when the host's primary language is not supported. */
     val defaultLanguage: DropboxLanguage = DropboxLanguage.ENGLISH,
+    /** Opt in only for a dedicated app-controlled subdirectory. */
+    val retentionScope: RetentionScope = RetentionScope.OWNED_ONLY,
 ) {
     init {
         require(appName.isNotBlank())
@@ -39,6 +41,9 @@ data class DropboxSyncConfig(
                 !it.endsWith('.') })) { "Invalid Dropbox managed directory" }
         require(backupFilePrefix.matches(Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,63}")))
         require(backupFileExtension.matches(Regex("[A-Za-z0-9]{1,16}")))
+        require(retentionScope != RetentionScope.MANAGED_DIRECTORY || dropboxDirectory.isNotEmpty()) {
+            "Managed-directory retention requires a dedicated non-root directory"
+        }
         require(minimumPasswordLength == null || minimumPasswordLength > 0)
         require(maxBackupBytes == null || maxBackupBytes in 1024L..MAX_BYTES)
     }
@@ -56,6 +61,13 @@ data class DropboxSyncConfig(
     fun matchesBackupName(name: String): Boolean = name.equals(fixedBackupName, ignoreCase = true) ||
         (name.startsWith("$backupFilePrefix-", ignoreCase = true) &&
             name.endsWith(".$backupFileExtension", ignoreCase = true))
+
+    /** Exact direct-child boundary; never infer managed status from a basename alone. */
+    fun isManagedBackupPath(path: String): Boolean {
+        val directory = path.substringBeforeLast('/', missingDelimiterValue = "")
+        return path.startsWith('/') && directory.equals(dropboxDirectory, ignoreCase = true) &&
+            matchesBackupName(path.substringAfterLast('/'))
+    }
 
     val effectiveMaxBackupBytes: Long get() = maxBackupBytes ?: 20L * 1024 * 1024
     val effectiveRetentionCount: Int? get() = if (retentionEnabled) retentionCount?.takeIf { it > 0 } else null
@@ -82,6 +94,8 @@ enum class DropboxLanguage(val tag: String, val nativeName: String) {
 /** A supported host language always wins; ignore any secondary device locale. */
 fun DropboxSyncConfig.resolveLanguage(hostLanguageTag: String?): DropboxLanguage =
     DropboxLanguage.fromTag(hostLanguageTag) ?: defaultLanguage
+
+enum class RetentionScope { OWNED_ONLY, MANAGED_DIRECTORY }
 
 enum class BackupFrequency { OFF, MANUAL, DAILY, WEEKLY }
 enum class BackupNetwork { CONNECTED, UNMETERED, WIFI }

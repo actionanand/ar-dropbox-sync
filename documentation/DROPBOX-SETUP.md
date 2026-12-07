@@ -37,3 +37,5 @@ To enable password workflows in the live sample, add `-PsampleEncryption=true` t
 [Dropbox App Console](https://www.dropbox.com/developers/apps) · [Dropbox SDK](https://github.com/dropbox/dropbox-sdk-java)
 
 Set `appFolderName` to the App Console folder name for display. The Dropbox API already scopes paths to the authorized App Folder: omit `managedDirectory` to store backups at that root or specify an optional relative subfolder. Do not prepend `/Apps/<name>` to the API path.
+
+For automatic cleanup across devices, reserve a non-root subfolder exclusively for managed backups and set `retentionScope = RetentionScope.MANAGED_DIRECTORY` with a positive retention count. Manual exports outside that folder are not touched. Keep the default `OWNED_ONLY` policy when the folder is shared with manual files.

@@ -56,6 +56,19 @@ class ConfigPolicyTest {
         assertEquals(DropboxLanguage.SANSKRIT, custom.resolveLanguage(null))
     }
 
+    @Test fun managedRetentionRequiresDedicatedDirectoryAndExactChildPath() {
+        assertFailsWith<IllegalArgumentException> {
+            DropboxSyncConfig("Example", retentionScope = RetentionScope.MANAGED_DIRECTORY)
+        }
+        val config = DropboxSyncConfig("Example", managedDirectory = "/ar-backups", retentionScope = RetentionScope.MANAGED_DIRECTORY)
+        assertTrue(config.isManagedBackupPath("/ar-backups/Backup-old.backup"))
+        assertTrue(config.isManagedBackupPath("/AR-BACKUPS/backup.backup"))
+        assertFalse(config.isManagedBackupPath("/Backup-old.backup"))
+        assertFalse(config.isManagedBackupPath("/ar-backups/sub/Backup-old.backup"))
+        assertFalse(config.isManagedBackupPath("/ar-backups/manual.txt"))
+        assertEquals(RetentionScope.OWNED_ONLY, DropboxSyncConfig("Example").retentionScope)
+    }
+
     @Test fun rejectsUnsafeConfigurations() {
         assertFailsWith<IllegalArgumentException> { DropboxSyncConfig("Example", "db-invalid") }
         assertFailsWith<IllegalArgumentException> { DropboxSyncConfig("Example", managedDirectory = "/one/../other") }

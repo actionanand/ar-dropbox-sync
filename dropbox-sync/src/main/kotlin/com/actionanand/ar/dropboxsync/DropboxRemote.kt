@@ -116,6 +116,10 @@ internal class DropboxRemote(
 
     override suspend fun deleteIfCurrent(file: BackupFile) = provider {
         active()
+        val sameDirectory = file.path.substringBeforeLast('/', missingDelimiterValue = "").equals(config.dropboxDirectory, ignoreCase = true)
+        val name = file.path.substringAfterLast('/')
+        if (!sameDirectory || !file.path.startsWith('/') || !(config.matchesBackupName(name) || previousNames?.matches(name) == true))
+            throw SyncException(SyncError.INVALID_SELECTION)
         val current = client.files().getMetadata(file.id) as? FileMetadata ?: throw SyncException(SyncError.REMOTE_CHANGED)
         if (current.file() != file) throw SyncException(SyncError.REMOTE_CHANGED)
         currentCoroutineContext().ensureActive()

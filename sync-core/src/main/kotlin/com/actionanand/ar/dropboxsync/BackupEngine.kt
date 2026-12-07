@@ -327,15 +327,27 @@ class BackupEngine<T : Any>(
     private suspend fun prune(files: List<BackupFile>, owned: List<BackupFile>, password: CharArray?) {
         val keep = config.effectiveRetentionCount ?: return
         var expected = files
-        val eligible = files.filter { it in owned }
+        // The opt-in scope includes valid matching snapshots from other devices and prior installs,
+        // but never files outside the dedicated directory. Keep the default receipt-only policy.
+        val eligible = files.filter {
+            it in owned || (config.retentionScope == RetentionScope.MANAGED_DIRECTORY && config.isManagedBackupPath(it.path))
+        }
         val retained = if (config.singleBackupMode) {
             files.firstOrNull { it.path.equals(config.fixedBackupPath, ignoreCase = true) }?.let { listOf(it) }
                 ?: return
         } else eligible.take(keep)
-        for (file in eligible.filterNot { it in retained }.take(10)) {
+        val candidates = eligible.filterNot { it in retained }
+        if (candidates.isEmpty()) return
+        // Verify every retained recovery point before removing any old one.
+        // Unknown encryption/passwords, invalid payloads and concurrent edits fail closed.
+        for (file in retained) {
+            if (!canPrune(file, password)) fail(SyncError.INVALID_BACKUP)
+        }
+        // Delete oldest first; validate each candidate with the host codec and exact revision.
+        for (file in candidates.asReversed()) {
             if (!canPrune(file, password)) continue
             checkpoint(SyncStage.RETENTION)
-            if (list() != expected) return
+            if (list() != expected) fail(SyncError.REMOTE_CHANGED)
             remote.deleteIfCurrent(file)
             expected = expected - file
             val state = journal.read()
@@ -354,12 +366,18 @@ class BackupEngine<T : Any>(
     private suspend fun canPrune(file: BackupFile, password: CharArray?): Boolean {
         val bytes = readVerified(file)
         val encrypted = protection.encrypted(bytes)
-        if (password == null || !encrypted) return password == null && !encrypted
+        // Preserve snapshots protected by a different password or protection mode.
+        if (encrypted != (password != null)) return false
         return try {
-            protection.decode(bytes, password)
+            validated(adapter.decode(protection.decode(bytes, password)))
             true
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
         } catch (error: SyncException) {
-            if (error.error != SyncError.INCORRECT_PASSWORD_OR_TAMPERED) throw error
+            if (error.error !in setOf(SyncError.INCORRECT_PASSWORD_OR_TAMPERED, SyncError.INVALID_BACKUP,
+                    SyncError.UNSUPPORTED_ENCRYPTION, SyncError.PASSWORD_REQUIRED)) throw error
+            false
+        } catch (_: Exception) {
             false
         }
     }
