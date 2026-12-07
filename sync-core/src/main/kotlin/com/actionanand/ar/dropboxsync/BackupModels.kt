@@ -13,6 +13,7 @@ data class DropboxSyncConfig(
     val managedDirectory: String? = null,
     val backupFilePrefix: String = "Backup",
     val backupFileExtension: String = "backup",
+    /** Null or nonpositive means unlimited; one uses a stable filename. */
     val retentionCount: Int? = null,
     val retentionEnabled: Boolean = true,
     val maxBackupBytes: Long? = null,
@@ -55,7 +56,7 @@ data class DropboxSyncConfig(
             name.endsWith(".$backupFileExtension", ignoreCase = true))
 
     val effectiveMaxBackupBytes: Long get() = maxBackupBytes ?: 20L * 1024 * 1024
-    val effectiveRetentionCount: Int? get() = if (retentionEnabled) (retentionCount ?: 3).takeIf { it > 0 } else null
+    val effectiveRetentionCount: Int? get() = if (retentionEnabled) retentionCount?.takeIf { it > 0 } else null
     val callbackScheme: String? get() = appKey.takeIf(String::isNotEmpty)?.let { "db-" + it }
 
     companion object {

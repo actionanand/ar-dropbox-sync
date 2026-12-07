@@ -35,3 +35,5 @@ The keyless sample uses a local simulation. Never put a Dropbox App Secret, refr
 To enable password workflows in the live sample, add `-PsampleEncryption=true` to its Gradle build. That advanced sample configuration uses a dedicated managed directory.
 
 [Dropbox App Console](https://www.dropbox.com/developers/apps) · [Dropbox SDK](https://github.com/dropbox/dropbox-sdk-java)
+
+Set `appFolderName` to the App Console folder name for display. The Dropbox API already scopes paths to the authorized App Folder: omit `managedDirectory` to store backups at that root or specify an optional relative subfolder. Do not prepend `/Apps/<name>` to the API path.

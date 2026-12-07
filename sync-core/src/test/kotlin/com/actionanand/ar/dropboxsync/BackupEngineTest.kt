@@ -47,8 +47,8 @@ class BackupEngineTest {
         assertEquals("peer edit", remote.download(actual, 1024).decodeToString())
     }
 
-    @Test fun nonpositiveRetentionNeverDeletesSnapshots() = runBlocking {
-        for (count in listOf(0, -1, -9)) {
+    @Test fun omittedOrNonpositiveRetentionNeverDeletesSnapshots() = runBlocking {
+        for (count in listOf(null, 0, -1, -9)) {
             val transport = LocalRemote()
             val unlimited = BackupEngine(config.copy(retentionCount = count), adapter, transport, Journal(), Plaintext(), {})
             repeat(5) {
