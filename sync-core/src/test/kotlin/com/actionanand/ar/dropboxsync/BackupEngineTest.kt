@@ -4,7 +4,7 @@ import kotlinx.coroutines.runBlocking
 import kotlin.test.*
 
 class BackupEngineTest {
-    private val config = DropboxSyncConfig("Example", retentionCount = 2, maxBackupBytes = 1024)
+    private val config = DropboxSyncConfig("Example", managedDirectory = "/ar-backups", retentionCount = 2, maxBackupBytes = 1024)
     private val adapter = TextAdapter()
     private val remote = LocalRemote()
     private val journal = Journal()
@@ -20,6 +20,43 @@ class BackupEngineTest {
         assertNull(outcome.uploaded)
         assertNull(journal.value.lastSuccessAt)
         assertTrue(remote.files.isEmpty())
+    }
+
+    @Test fun singleBackupUsesOneStableFilename() = runBlocking {
+        val single = BackupEngine(config.copy(retentionCount = 1, managedDirectory = null), adapter, remote, journal, Plaintext(), {})
+        adapter.value = "first"
+        val first = assertNotNull(single.sync(null).uploaded)
+        assertEquals("/Backup.backup", first.path)
+        adapter.value = "second"
+        val second = assertNotNull(single.sync(null).uploaded)
+        assertEquals(first.path, second.path)
+        assertEquals(first.id, second.id)
+        assertNotEquals(first.revision, second.revision)
+        assertEquals(listOf(second), remote.list())
+        assertEquals("second", remote.download(second, 1024).decodeToString())
+    }
+
+    @Test fun singleBackupStaleRevisionCannotOverwrite() = runBlocking {
+        val single = BackupEngine(config.copy(retentionCount = 1), adapter, remote, journal, Plaintext(), {})
+        adapter.value = "first"
+        val first = assertNotNull(single.sync(null).uploaded)
+        adapter.value = "local edit"
+        remote.beforeReplace = { remote.replaceIfCurrent(first, "peer edit".encodeToByteArray()) }
+        assertError(SyncError.REMOTE_CHANGED) { single.sync(null) }
+        val actual = remote.list().single()
+        assertEquals("peer edit", remote.download(actual, 1024).decodeToString())
+    }
+
+    @Test fun nonpositiveRetentionNeverDeletesSnapshots() = runBlocking {
+        for (count in listOf(0, -1, -9)) {
+            val transport = LocalRemote()
+            val unlimited = BackupEngine(config.copy(retentionCount = count), adapter, transport, Journal(), Plaintext(), {})
+            repeat(5) {
+                adapter.value = "version $it"
+                assertNotNull(unlimited.sync(null).uploaded)
+            }
+            assertEquals(5, transport.list().size)
+        }
     }
 
     @Test fun appendAndVerifyBeforeRecordingOwnership() = runBlocking {
@@ -321,6 +358,7 @@ class BackupEngineTest {
         var concurrentUpload = false
         var concurrentBefore = false
         var afterUpload: () -> Unit = {}
+        var beforeReplace: suspend () -> Unit = {}
         var afterDownload: () -> Unit = {}
         val files = linkedMapOf<BackupFile, ByteArray>()
         private var counter = 0L
@@ -349,6 +387,19 @@ class BackupEngineTest {
             if (failAfterUpload) throw SyncException(SyncError.NETWORK)
             afterUpload()
             return file
+        }
+
+        override suspend fun replaceIfCurrent(file: BackupFile, bytes: ByteArray): BackupFile {
+            val hook = beforeReplace
+            beforeReplace = {}
+            hook()
+            if (!files.containsKey(file)) throw SyncException(SyncError.REMOTE_CHANGED)
+            counter++
+            val updated = file.copy(revision = "rev$counter", size = bytes.size.toLong(),
+                contentHash = DropboxContentHash.of(bytes), modifiedAtMillis = counter)
+            files.remove(file)
+            files[updated] = bytes
+            return updated
         }
 
         override suspend fun deleteIfCurrent(file: BackupFile) { check(files.remove(file) != null) }

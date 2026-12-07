@@ -9,6 +9,9 @@ class ConfigPolicyTest {
     @Test fun keylessDefaultsAreBounded() {
         val config = DropboxSyncConfig("Example")
         assertNull(config.callbackScheme)
+        assertNull(config.managedDirectory)
+        assertEquals("", config.dropboxDirectory)
+        assertEquals("Apps / Example", config.backupLocation)
         assertEquals(3, config.effectiveRetentionCount)
         assertEquals(20L * 1024 * 1024, config.effectiveMaxBackupBytes)
         assertFalse(config.passwordProtectionEnabled)
@@ -25,12 +28,25 @@ class ConfigPolicyTest {
         assertFalse(config.enabled)
     }
 
+    @Test fun folderNameIsDisplayOnlyAndRootIsOptional() {
+        val config = DropboxSyncConfig("Display", appFolderName = "Notes", managedDirectory = "backups")
+        assertEquals("/backups", config.dropboxDirectory)
+        assertEquals("Apps / Notes / backups", config.backupLocation)
+        for (root in listOf(null, "", "/")) {
+            assertEquals("", config.copy(managedDirectory = root).dropboxDirectory)
+            assertEquals("/Backup.backup", config.copy(managedDirectory = root).fixedBackupPath)
+        }
+        assertFailsWith<IllegalArgumentException> { config.copy(appFolderName = "Apps/Notes") }
+    }
+
     @Test fun rejectsUnsafeConfigurations() {
         assertFailsWith<IllegalArgumentException> { DropboxSyncConfig("Example", "db-invalid") }
         assertFailsWith<IllegalArgumentException> { DropboxSyncConfig("Example", managedDirectory = "/one/../other") }
         assertFailsWith<IllegalArgumentException> { DropboxSyncConfig("Example", backupFileExtension = "txt/bad") }
         assertFailsWith<IllegalArgumentException> { DropboxSyncConfig("Example", maxBackupBytes = Long.MAX_VALUE) }
-        assertFailsWith<IllegalArgumentException> { DropboxSyncConfig("Example", retentionCount = 0) }
+        assertNull(DropboxSyncConfig("Example", retentionCount = 0).effectiveRetentionCount)
+        assertNull(DropboxSyncConfig("Example", retentionCount = -999).effectiveRetentionCount)
+        assertTrue(DropboxSyncConfig("Example", retentionCount = 1).singleBackupMode)
         assertFailsWith<IllegalArgumentException> { DropboxSyncConfig("Example", minimumPasswordLength = 0) }
         assertEquals(4, DropboxSyncConfig("Example", minimumPasswordLength = 4).minimumPasswordLength)
     }

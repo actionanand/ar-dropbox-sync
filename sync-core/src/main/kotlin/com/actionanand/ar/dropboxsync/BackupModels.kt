@@ -10,7 +10,7 @@ data class DropboxSyncConfig(
     val appKey: String = "",
     val applicationId: String? = null,
     val enabled: Boolean = true,
-    val managedDirectory: String = "/ar-backups",
+    val managedDirectory: String? = null,
     val backupFilePrefix: String = "Backup",
     val backupFileExtension: String = "backup",
     val retentionCount: Int? = null,
@@ -21,24 +21,41 @@ data class DropboxSyncConfig(
     val storageNamespace: String = "default",
     /** Optional host policy for new passwords only; null means no minimum length beyond nonempty. */
     val minimumPasswordLength: Int? = null,
+    /** Display name of the App Folder assigned to the App Key, not an API path. */
+    val appFolderName: String = appName,
 ) {
     init {
         require(appName.isNotBlank())
         require(appKey.isEmpty() || appKey.matches(Regex("[a-z0-9]{15}"))) { "Invalid Dropbox App Key" }
         require(applicationId == null || applicationId.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")))
         require(storageNamespace.matches(Regex("[A-Za-z0-9_-]{1,64}")))
-        require(managedDirectory.length <= 240 && managedDirectory.startsWith("/") &&
-            managedDirectory.drop(1).split('/').all { it.matches(Regex("[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}")) &&
-                !it.endsWith('.') }) { "Invalid Dropbox managed directory" }
+        require(appFolderName.isNotBlank() && appFolderName !in setOf(".", "..") &&
+            appFolderName.none { it == '/' || it == '\\' || it.isISOControl() })
+        require(dropboxDirectory.length <= 240 && (dropboxDirectory.isEmpty() ||
+            dropboxDirectory.drop(1).split('/').all { it.matches(Regex("[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}")) &&
+                !it.endsWith('.') })) { "Invalid Dropbox managed directory" }
         require(backupFilePrefix.matches(Regex("[A-Za-z0-9][A-Za-z0-9_-]{0,63}")))
         require(backupFileExtension.matches(Regex("[A-Za-z0-9]{1,16}")))
-        require(retentionCount == null || retentionCount in 1..1000)
         require(minimumPasswordLength == null || minimumPasswordLength > 0)
         require(maxBackupBytes == null || maxBackupBytes in 1024L..MAX_BYTES)
     }
 
+    /** Dropbox uses an empty string to list the authorized root. */
+    val dropboxDirectory: String get() = when (val path = managedDirectory) {
+        null, "", "/" -> ""
+        else -> if (path.startsWith('/')) path else "/$path"
+    }
+    val backupLocation: String get() = "Apps / " + appFolderName +
+        dropboxDirectory.split('/').filter(String::isNotEmpty).joinToString("") { " / " + it }
+    val fixedBackupName: String get() = "$backupFilePrefix.$backupFileExtension"
+    val fixedBackupPath: String get() = "$dropboxDirectory/$fixedBackupName"
+    val singleBackupMode: Boolean get() = effectiveRetentionCount == 1
+    fun matchesBackupName(name: String): Boolean = name.equals(fixedBackupName, ignoreCase = true) ||
+        (name.startsWith("$backupFilePrefix-", ignoreCase = true) &&
+            name.endsWith(".$backupFileExtension", ignoreCase = true))
+
     val effectiveMaxBackupBytes: Long get() = maxBackupBytes ?: 20L * 1024 * 1024
-    val effectiveRetentionCount: Int? get() = if (retentionEnabled) retentionCount ?: 3 else null
+    val effectiveRetentionCount: Int? get() = if (retentionEnabled) (retentionCount ?: 3).takeIf { it > 0 } else null
     val callbackScheme: String? get() = appKey.takeIf(String::isNotEmpty)?.let { "db-" + it }
 
     companion object {
@@ -121,5 +138,8 @@ interface BackupRemote {
     suspend fun list(): List<BackupFile>
     suspend fun download(file: BackupFile, limit: Long): ByteArray
     suspend fun uploadNew(path: String, bytes: ByteArray): BackupFile
+    /** Atomic revision-conditional replacement; never use unconditional overwrite. */
+    suspend fun replaceIfCurrent(file: BackupFile, bytes: ByteArray): BackupFile =
+        throw SyncException(SyncError.PROVIDER)
     suspend fun deleteIfCurrent(file: BackupFile)
 }

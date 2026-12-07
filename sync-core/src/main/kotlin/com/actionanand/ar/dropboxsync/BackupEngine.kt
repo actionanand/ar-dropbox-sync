@@ -95,8 +95,10 @@ class BackupEngine<T : Any>(
         val activateEncryption = canForce && password != null && inspection.latest?.let {
             !protection.encrypted(readVerified(it))
         } == true
+        val needsFixedName = config.singleBackupMode && inspection.latest != null &&
+            !inspection.latest.path.equals(config.fixedBackupPath, ignoreCase = true)
         val shouldUpload = chooseLocal != null || check.decision == SyncDecision.UPLOAD ||
-            ((force || activateEncryption) && canForce)
+            ((force || activateEncryption || needsFixedName) && canForce)
         if (!shouldUpload) {
             if (check.decision == SyncDecision.CURRENT &&
                 fingerprint(validated(adapter.snapshot())) != fingerprint(inspection.local)) {
@@ -106,7 +108,13 @@ class BackupEngine<T : Any>(
                 save(journal.read().copy(baseline = fingerprint(inspection.local), lastSuccessAt = System.currentTimeMillis(),
                     remoteToken = remoteToken(inspection.files)))
             }
-            return BackupOutcome(check)
+            val current = journal.read()
+            val cleanup = if (check.decision == SyncDecision.CURRENT && inspection.latest != null &&
+                current.contestedUploads.isEmpty() && current.pending == null && !inspection.reviewedConflict) {
+                try { prune(inspection.files, current.owned, password); null }
+                catch (error: SyncException) { error.error }
+            } else null
+            return BackupOutcome(check, cleanupWarning = cleanup)
         }
         val targetPassword = newPassword ?: password
         if (targetPassword == null && config.passwordProtectionEnabled) fail(SyncError.SETUP_REQUIRED)
@@ -116,15 +124,22 @@ class BackupEngine<T : Any>(
         val payload = protection.encode(data, targetPassword)
         validateSize(payload.size.toLong())
         if (fingerprint(validated(adapter.decode(data))) != logical) fail(SyncError.INVALID_BACKUP)
-        val name = "${config.backupFilePrefix}-${System.currentTimeMillis()}-${UUID.randomUUID()}.${config.backupFileExtension}"
-        val path = "${config.managedDirectory}/$name"
+        val name = if (config.singleBackupMode) config.fixedBackupName else
+            "${config.backupFilePrefix}-${System.currentTimeMillis()}-${UUID.randomUUID()}.${config.backupFileExtension}"
+        val path = "${config.dropboxDirectory}/$name"
+        val replaced = if (config.singleBackupMode) inspection.files.singleOrNull {
+            it.path.equals(path, ignoreCase = true)
+        } else null
+        // A fixed-name file other than the reviewed head must not be silently overwritten.
+        if (replaced != null && replaced != inspection.latest) fail(SyncError.REMOTE_CHANGED)
         if (list() != inspection.files) fail(SyncError.REMOTE_CHANGED)
         if (fingerprint(adapter.snapshot()) != logical) fail(SyncError.LOCAL_CHANGED)
         val pending = PendingBackup(path, DropboxContentHash.of(payload), payload.size.toLong(), logical,
             inspection.files, rotation = newPassword != null)
         save(journal.read().copy(pending = pending))
         checkpoint(SyncStage.UPLOADING)
-        val uploaded = remote.uploadNew(path, payload)
+        val uploaded = if (replaced == null) remote.uploadNew(path, payload)
+            else remote.replaceIfCurrent(replaced, payload)
         requireReceipt(pending, uploaded)
         val withReceipt = pending.copy(receipt = uploaded)
         save(journal.read().copy(pending = withReceipt))
@@ -220,6 +235,8 @@ class BackupEngine<T : Any>(
         val files = list()
         val candidate = files.singleOrNull { it.path.equals(pending.path, ignoreCase = true) }
             ?: fail(SyncError.PENDING_UPLOAD)
+        val previous = pending.previous.singleOrNull { it.path.equals(pending.path, ignoreCase = true) }
+        if (candidate == previous && pending.receipt == null) fail(SyncError.PENDING_UPLOAD)
         requireReceipt(pending, candidate)
         if (pending.receipt != null && pending.receipt != candidate) fail(SyncError.REMOTE_CHANGED)
         val verificationPassword = if (pending.rotation) pendingPassword ?: fail(SyncError.PASSWORD_REQUIRED) else password
@@ -234,6 +251,11 @@ class BackupEngine<T : Any>(
         val pending = state.pending ?: return
         val found = list().firstOrNull { it.path.equals(pending.path, ignoreCase = true) }
         if (pending.verifiedRotation) fail(SyncError.PENDING_UPLOAD)
+        // A failed conditional update that left the reviewed revision intact needs no contested marker.
+        if (pending.receipt == null && found != null && found in pending.previous) {
+            save(state.copy(pending = null))
+            return
+        }
         save(state.copy(pending = null, contestedUploads = state.contestedUploads +
             ("path:" + pending.path.lowercase(java.util.Locale.ROOT)) + listOfNotNull(found?.id),
             reviewedConflictToken = null))
@@ -251,7 +273,10 @@ class BackupEngine<T : Any>(
         if (fingerprint(decode(file, password)) != pending.fingerprint) fail(SyncError.INVALID_BACKUP)
         val files = list()
         if (file !in files) fail(SyncError.REMOTE_CHANGED)
-        val unchanged = files.firstOrNull() == file && files.filterNot { it.id == file.id } == pending.previous
+        val replaced = pending.previous.singleOrNull { it.path.equals(pending.path, ignoreCase = true) }
+        val previousOthers = pending.previous.filterNot { it == replaced }
+        val unchanged = files.firstOrNull() == file && files.filterNot { it.id == file.id } == previousOthers &&
+            (replaced == null || (replaced.id == file.id && replaced.revision != file.revision))
         val state = journal.read()
         val owned = if (own && unchanged) (state.owned.filter { old -> files.any { it == old } } + file).distinct()
             else state.owned
@@ -293,7 +318,12 @@ class BackupEngine<T : Any>(
     private suspend fun prune(files: List<BackupFile>, owned: List<BackupFile>, password: CharArray?) {
         val keep = config.effectiveRetentionCount ?: return
         var expected = files
-        for (file in files.filter { it in owned }.drop(keep).take(10)) {
+        val eligible = files.filter { it in owned }
+        val retained = if (config.singleBackupMode) {
+            files.firstOrNull { it.path.equals(config.fixedBackupPath, ignoreCase = true) }?.let { listOf(it) }
+                ?: return
+        } else eligible.take(keep)
+        for (file in eligible.filterNot { it in retained }.take(10)) {
             if (!canPrune(file, password)) continue
             checkpoint(SyncStage.RETENTION)
             if (list() != expected) return

@@ -22,9 +22,9 @@ internal class DropboxRemote(
     override suspend fun list(): List<BackupFile> = provider {
         active()
         var page = try {
-            client.files().listFolder(config.managedDirectory)
+            client.files().listFolder(config.dropboxDirectory)
         } catch (error: ListFolderErrorException) {
-            if (error.errorValue.isPath && error.errorValue.pathValue.isNotFound) return@provider emptyList()
+            if (config.dropboxDirectory.isNotEmpty() && error.errorValue.isPath && error.errorValue.pathValue.isNotFound) return@provider emptyList()
             throw error
         }
         val result = mutableListOf<BackupFile>()
@@ -34,9 +34,7 @@ internal class DropboxRemote(
             active()
             if (++pages > 1000) throw SyncException(SyncError.PROVIDER)
             for (entry in page.entries.filterIsInstance<FileMetadata>()) {
-                if (entry.name.startsWith(config.backupFilePrefix + "-", ignoreCase = true) &&
-                    entry.name.endsWith("." + config.backupFileExtension, ignoreCase = true) ||
-                    previousNames?.matches(entry.name) == true) {
+                if (config.matchesBackupName(entry.name) || previousNames?.matches(entry.name) == true) {
                     result += entry.file()
                     if (result.size > 10000) throw SyncException(SyncError.PROVIDER)
                 }
@@ -79,7 +77,17 @@ internal class DropboxRemote(
         }
     }
 
-    override suspend fun uploadNew(path: String, bytes: ByteArray): BackupFile = provider {
+    override suspend fun uploadNew(path: String, bytes: ByteArray): BackupFile = upload(path, bytes, WriteMode.ADD)
+
+    override suspend fun replaceIfCurrent(file: BackupFile, bytes: ByteArray): BackupFile = provider {
+        active()
+        val current = client.files().getMetadata(file.id) as? FileMetadata ?: throw SyncException(SyncError.REMOTE_CHANGED)
+        if (current.file() != file || !file.path.equals(config.fixedBackupPath, ignoreCase = true))
+            throw SyncException(SyncError.REMOTE_CHANGED)
+        upload(file.path, bytes, WriteMode.update(file.revision))
+    }
+
+    private suspend fun upload(path: String, bytes: ByteArray, mode: WriteMode): BackupFile = provider {
         val coroutine = currentCoroutineContext()
         beforeUpload()
         prepareFolders()
@@ -101,7 +109,7 @@ internal class DropboxRemote(
             }
         }
         input.use {
-            client.files().uploadBuilder(path).withMode(WriteMode.ADD).withAutorename(false)
+            client.files().uploadBuilder(path).withMode(mode).withAutorename(false)
                 .withStrictConflict(true).uploadAndFinish(it).file()
         }
     }
@@ -117,8 +125,9 @@ internal class DropboxRemote(
     }
 
     private fun prepareFolders() {
+        if (config.dropboxDirectory.isEmpty()) return
         var folder = ""
-        for (segment in config.managedDirectory.drop(1).split('/')) {
+        for (segment in config.dropboxDirectory.drop(1).split('/')) {
             active()
             folder += "/" + segment
             val existing = try {

@@ -604,13 +604,13 @@ class DropboxSync<T : Any> private constructor(
             require(config.applicationId == null || config.applicationId == app.packageName)
             val namespace = app.packageName + "/" + config.storageNamespace + if (demonstrationRemote == null) "/live" else "/demo"
             check(namespaces.add(namespace)) { "Initialize each Dropbox Sync namespace only once per process" }
-            val workId = sha256(listOf(namespace, config.appKey, config.managedDirectory, config.backupFilePrefix,
+            val workId = sha256(listOf(namespace, config.appKey, config.dropboxDirectory, config.backupFilePrefix,
                 config.backupFileExtension).joinToString("\u0000"))
             val identityId = sha256(listOf("auth-v2", namespace, config.appKey).joinToString("\u0000"))
-            val datasetId = sha256(listOf("dataset-v2", identityId, config.managedDirectory.lowercase(java.util.Locale.ROOT))
+            val datasetId = sha256(listOf("dataset-v2", identityId, config.dropboxDirectory.lowercase(java.util.Locale.ROOT))
                 .joinToString("\u0000"))
             val priorScope = if (previousNames == null) workId else sha256(listOf(namespace, config.appKey,
-                config.managedDirectory, previousNames.prefix, previousNames.extension).joinToString("\u0000"))
+                config.dropboxDirectory, previousNames.prefix, previousNames.extension).joinToString("\u0000"))
             val worker = sha256("work-v2/" + workId)
             return DropboxSync(app, config, adapter, legacy, demonstrationRemote, worker, identityId,
                 datasetId, priorScope, previousNames).also {

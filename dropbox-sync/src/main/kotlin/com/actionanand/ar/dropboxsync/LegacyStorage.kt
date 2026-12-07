@@ -83,7 +83,7 @@ private fun decodeOwnership(serialized: String, config: DropboxSyncConfig): List
     require(envelope.getInt("version") == 1 && sha256(payload) == envelope.getString("sha256"))
     val entries = JSONArray(payload)
     require(entries.length() <= 10000)
-    val directory = config.managedDirectory.lowercase(Locale.ROOT) + "/"
+    val directory = config.dropboxDirectory.lowercase(Locale.ROOT) + "/"
     val files = List(entries.length()) { index ->
         val entry = entries.getJSONObject(index)
         val file = BackupFile(entry.getString("id"), entry.getString("revision"), entry.getString("path"),
@@ -91,8 +91,7 @@ private fun decodeOwnership(serialized: String, config: DropboxSyncConfig): List
         val name = file.path.removePrefix(directory)
         require(file.id.startsWith("id:") && file.revision.matches(Regex("[0-9a-f]{9,128}")) &&
             file.path.startsWith(directory) && '/' !in name &&
-            name.startsWith(config.backupFilePrefix + "-", ignoreCase = true) &&
-            name.endsWith("." + config.backupFileExtension, ignoreCase = true) &&
+            config.matchesBackupName(name) &&
             file.size >= 0 && file.contentHash.matches(Regex("[0-9a-f]{64}")))
         file
     }

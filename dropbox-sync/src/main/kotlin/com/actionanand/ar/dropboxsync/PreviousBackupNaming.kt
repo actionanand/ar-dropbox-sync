@@ -7,6 +7,6 @@ data class PreviousBackupNaming(val prefix: String, val extension: String) {
         require(extension.matches(Regex("[A-Za-z0-9]{1,16}")))
     }
 
-    internal fun matches(name: String) = name.startsWith("$prefix-", ignoreCase = true) &&
-        name.endsWith(".$extension", ignoreCase = true)
+    internal fun matches(name: String) = name.equals("$prefix.$extension", ignoreCase = true) ||
+        (name.startsWith("$prefix-", ignoreCase = true) && name.endsWith(".$extension", ignoreCase = true))
 }
