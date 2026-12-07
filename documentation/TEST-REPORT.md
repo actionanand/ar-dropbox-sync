@@ -24,7 +24,7 @@ On `feature/initial-library`, 39 unit tests and four Android API 26 instrumentat
 
 Debug and release assembly, Android lint, R8, instrumentation APK assembly, and isolated Maven-local installation passed. The sample built in debug and minified release modes and passed lint with the published Maven-local dependencies. Artifact validation found the binaries, POMs, source JARs and API documentation. Git records `gradlew` and `scripts/validate-artifacts.sh` as executable. Validation now runs on feature-branch pushes.
 
-Lint retains SDK, dependency and sample advisories. Kotlin flagged a redundant expression in password setup and a redundant safe call in rotation recovery. The Android tests used a local fake provider and synthetic legacy preferences. Live Dropbox network transitions, OAuth and remote races, a real LocalTell upgrade, and reboot or timezone rescheduling still need device verification. The review did not publish artifacts to a registry.
+Lint retains SDK, dependency and sample advisories. Kotlin flagged a redundant expression in password setup and a redundant safe call in rotation recovery. The Android tests used a local fake provider and synthetic legacy preferences. Live Dropbox network transitions, OAuth and remote races, an actual consuming-app upgrade, and reboot or timezone rescheduling still need device verification. The review did not publish artifacts to a registry.
 
 ## Initial implementation validation
 
@@ -52,77 +52,10 @@ The JVM tests cover configuration, calendar policy, append and verification, ful
 
 ## Decisions and remaining verification
 
-- LocalTell had no verified redistribution license. The library and tests are original implementations of the documented behavioral contracts. [Extraction inventory](EXTRACTION-INVENTORY.md)
-- The AndroidX build targets SDK 36. The Dropbox SDK version is 7.1.0, matching the reference. A consumer needs a Kotlin compiler that can read 2.4 metadata.
+- Library examples and test fixtures are independent and synthetic. Consuming applications retain responsibility for their own source, data, license and upgrade validation.
+- The AndroidX build targets SDK 36. The Dropbox SDK version is 7.1.0, and a consumer needs a Kotlin compiler that can read 2.4 metadata.
 - Restoration always requires an explicit confirmation. If the newest managed snapshot fails validation, comparison-based sync stops. An older backup can be selected explicitly. A missing in-flight upload receipt requires review when the library cannot confirm the target file.
 - Live checks remain for Dropbox callback delivery, token refresh and revocation, account switching, real network and quota errors, and conditional deletion through Dropbox. The library tests did not use a live Dropbox registration.
-- Verify an in-place LocalTell upgrade before rollout. Validate legacy Keystore access, active worker cancellation, old portable snapshots, and ownership preservation on representative installations. Android reboot and clock rescheduling also need an end-to-end device check.
-- Maven Central namespace ownership, free publishing eligibility and production signing credentials require maintainer confirmation. Anonymous downloads from Central and JitPack need a public release. No branch push, merge, tag or external publication occurred.
+- Verify an in-place upgrade of an existing consuming application before rollout. Validate legacy Keystore access, active worker cancellation, old portable snapshots, and ownership preservation on representative installations. Android reboot and clock rescheduling also need an end-to-end device check.
+- Maven Central namespace ownership, free publishing eligibility and production signing credentials require maintainer confirmation. Anonymous downloads from Central and JitPack need a public release. No public registry publication was performed during these historical checks.
 
-## Changed-file inventory (63 files)
-
-```text
-.github/workflows/jitpack.yml
-.github/workflows/maven-central.yml
-.github/workflows/validate.yml
-.gitignore
-CHANGELOG.md
-CONTRIBUTING.md
-LICENSE
-README.md
-SECURITY.md
-build.gradle.kts
-documentation/ARCHITECTURE.md
-documentation/CI-CD.md
-documentation/CONFIGURATION.md
-documentation/DROPBOX-SETUP.md
-documentation/ENCRYPTION.md
-documentation/EXTRACTION-INVENTORY.md
-documentation/INTEGRATION-GUIDE.md
-documentation/LOCAL-TELL-MIGRATION.md
-documentation/PUBLISHING.md
-documentation/SCHEDULING.md
-documentation/TEST-REPORT.md
-dropbox-sync-compose/build.gradle.kts
-dropbox-sync-compose/src/main/AndroidManifest.xml
-dropbox-sync-compose/src/main/kotlin/com/actionanand/ar/dropboxsync/compose/DropboxDialogs.kt
-dropbox-sync-compose/src/main/kotlin/com/actionanand/ar/dropboxsync/compose/DropboxSyncPanel.kt
-dropbox-sync-compose/src/main/res/values/strings.xml
-dropbox-sync/build.gradle.kts
-dropbox-sync/consumer-rules.pro
-dropbox-sync/src/main/AndroidManifest.xml
-dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/AndroidProtection.kt
-dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/DeviceStore.kt
-dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/DropboxRemote.kt
-dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/DropboxSync.kt
-dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/DropboxSyncState.kt
-dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/LegacyStorage.kt
-dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/OAuthPolicy.kt
-dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/SavedSettings.kt
-dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/SyncWork.kt
-dropbox-sync/src/test/kotlin/com/actionanand/ar/dropboxsync/OAuthPolicyTest.kt
-gradle.properties
-gradle/wrapper/gradle-wrapper.jar
-gradle/wrapper/gradle-wrapper.properties
-gradlew
-gradlew.bat
-jitpack.yml
-sample-app/build.gradle.kts
-sample-app/src/androidTest/kotlin/com/actionanand/ar/dropboxsync/sample/DemoSyncTest.kt
-sample-app/src/main/AndroidManifest.xml
-sample-app/src/main/kotlin/com/actionanand/ar/dropboxsync/sample/NotesActivity.kt
-sample-app/src/main/kotlin/com/actionanand/ar/dropboxsync/sample/NotesApplication.kt
-sample-app/src/main/kotlin/com/actionanand/ar/dropboxsync/sample/SampleRemote.kt
-sample-app/src/main/res/xml/sample_data_extraction_rules.xml
-scripts/validate-artifacts.sh
-settings.gradle.kts
-sync-core/build.gradle.kts
-sync-core/src/main/kotlin/com/actionanand/ar/dropboxsync/BackupEngine.kt
-sync-core/src/main/kotlin/com/actionanand/ar/dropboxsync/BackupModels.kt
-sync-core/src/main/kotlin/com/actionanand/ar/dropboxsync/SyncPolicy.kt
-sync-core/src/test/kotlin/com/actionanand/ar/dropboxsync/BackupEngineTest.kt
-sync-core/src/test/kotlin/com/actionanand/ar/dropboxsync/ConfigPolicyTest.kt
-sync-crypto/build.gradle.kts
-sync-crypto/src/main/kotlin/com/actionanand/ar/dropboxsync/crypto/PasswordEnvelope.kt
-sync-crypto/src/test/kotlin/com/actionanand/ar/dropboxsync/crypto/PasswordEnvelopeTest.kt
-```
