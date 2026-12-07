@@ -11,6 +11,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -141,6 +142,7 @@ fun DropboxSyncPanel(
                 val timeText = state.schedule.time.format(DateTimeFormatter.ofPattern("h:mm a", locale))
                 val dayText = state.schedule.weekday.getDisplayName(TextStyle.FULL, locale)
                 val next = SyncPolicy.nextWindow(state.schedule, ZonedDateTime.now())
+                Column(Modifier.selectableGroup()) {
                 for (frequency in BackupFrequency.entries) {
                     val chosen = state.schedule.frequency == frequency
                     Row(Modifier.fillMaxWidth().selectable(selected = chosen, enabled = !state.busy,
@@ -159,13 +161,24 @@ fun DropboxSyncPanel(
                                 displayTime(next.toInstant().toEpochMilli(), locale), style = small)
                         }
                         if (frequency == BackupFrequency.DAILY || frequency == BackupFrequency.WEEKLY) {
-                            val description = label(R.string.ar_dropbox_schedule_settings)
-                            IconButton({ schedule = state.schedule.copy(frequency = frequency) }, enabled = !state.busy,
+                            val description = label(R.string.ar_dropbox_sync)
+                            IconButton({ scope.launch { sync.syncNow(); reviewRequest++ } },
+                                enabled = !state.busy && state.schedule.frequency != BackupFrequency.OFF,
                                 modifier = Modifier.semantics { contentDescription = description }) {
-                                ScheduleIcon()
+                                if (state.busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                else ScheduleIcon()
                             }
                         }
                     }
+                    if (frequency == BackupFrequency.WEEKLY && chosen) {
+                        Column(Modifier.padding(start = 32.dp, bottom = 6.dp)) {
+                            Text(label(R.string.ar_dropbox_weekday), style = MaterialTheme.typography.labelMedium)
+                            WeekdayRadioSelector(state.schedule.weekday, locale, !state.busy) { day ->
+                                scope.launch { sync.setSchedule(state.schedule.copy(weekday = day)) }
+                            }
+                        }
+                    }
+                }
                 }
                 if (next != null) Text(label(R.string.ar_dropbox_schedule_help), style = small)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

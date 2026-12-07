@@ -61,3 +61,5 @@ DropboxSyncPanel(sync = app.dropbox, activity = this)
 ```
 
 The panel inherits Material 3. Supply a label resolver for translated resources and an error label function to customize typed errors. `DropboxConnectionControls`, `DropboxBackupList`, `DropboxScheduleDialog`, `DropboxRestoreDialog` and `DropboxPasswordDialog` are individually reusable. A View-based or Compose application can use the facade directly. Keep credential and password text out of saved instance state, diagnostics, and analytics.
+
+The Compose schedule panel exposes immediate sync icons on Daily and Weekly rows, matching the original LocalTell behaviour. These respect the currently selected backup mode (Off disables uploads). Weekly displays a locale-ordered single-selection radio group inline and in the schedule/network settings dialog; saving the dialog persists the selected weekday, time and network. Cancelling the dialog makes no changes.

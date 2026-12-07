@@ -1,6 +1,10 @@
 package com.actionanand.ar.dropboxsync.compose
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
+import java.time.temporal.WeekFields
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -47,8 +51,10 @@ fun DropboxScheduleDialog(
             text = { Column(Modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
                 TimeInput(state = picker)
             } },
-            confirmButton = { TextButton({ time = LocalTime.of(picker.hour, picker.minute); pickingTime = false }) { Text(label(R.string.ar_dropbox_ok)) } },
-            dismissButton = { TextButton({ pickingTime = false }) { Text(label(R.string.ar_dropbox_cancel)) } })
+            confirmButton = { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton({ time = LocalTime.of(picker.hour, picker.minute); pickingTime = false }) { Text(label(R.string.ar_dropbox_ok)) }
+                TextButton({ pickingTime = false }) { Text(label(R.string.ar_dropbox_cancel)) }
+            } })
     } else AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(label(R.string.ar_dropbox_schedule)) },
@@ -65,7 +71,10 @@ fun DropboxScheduleDialog(
                     }
                 }
                 if (frequency == BackupFrequency.WEEKLY) {
-                    Choice(label(R.string.ar_dropbox_weekday), day, DayOfWeek.entries, { day = it }) { it.getDisplayName(TextStyle.FULL, locale) }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(label(R.string.ar_dropbox_weekday), style = MaterialTheme.typography.labelLarge)
+                        WeekdayRadioSelector(day, locale, true) { day = it }
+                    }
                 }
                 Choice(label(R.string.ar_dropbox_network), network, BackupNetwork.entries, { network = it }) {
                     label(when (it) {
@@ -76,9 +85,41 @@ fun DropboxScheduleDialog(
                 }
             }
         },
-        confirmButton = { TextButton({ onSave(BackupSchedule(frequency, time, day, network)) }) { Text(label(R.string.ar_dropbox_save)) } },
-        dismissButton = { TextButton(onDismiss) { Text(label(R.string.ar_dropbox_cancel)) } },
+        confirmButton = {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton({ onSave(BackupSchedule(frequency, time, day, network)) }) { Text(label(R.string.ar_dropbox_save)) }
+                TextButton(onDismiss) { Text(label(R.string.ar_dropbox_cancel)) }
+            }
+        },
     )
+}
+
+/** Locale-ordered, single-selection weekday controls. Full weekday names remain accessible. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun WeekdayRadioSelector(selected: DayOfWeek, locale: Locale, enabled: Boolean, onSelect: (DayOfWeek) -> Unit) {
+    val first = WeekFields.of(locale).firstDayOfWeek
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        (0L until 7L).map { first.plus(it) }.forEach { day ->
+            val name = day.getDisplayName(TextStyle.FULL, locale)
+            Row(
+                modifier = Modifier.heightIn(min = 48.dp)
+                    .selectable(selected = day == selected, enabled = enabled,
+                        role = Role.RadioButton, onClick = { onSelect(day) })
+                    .semantics { contentDescription = name },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(selected = day == selected, onClick = null, enabled = enabled)
+                Text(day.getDisplayName(TextStyle.SHORT, locale),
+                    modifier = Modifier.padding(start = 6.dp, end = 6.dp),
+                    style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
 }
 
 @Composable
