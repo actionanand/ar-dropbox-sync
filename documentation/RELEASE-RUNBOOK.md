@@ -74,7 +74,75 @@ Dry runs test source validation, not actual write permissions or registry public
 
 ## 2. Prepare a new version
 
-The sole source of the library version is `arVersion` in `gradle.properties`. For example, after 1.0.0 use 1.0.1 for a compatible fix, 1.1.0 for compatible features or 2.0.0 for breaking changes. Update CHANGELOG.md and versioned installation examples as needed, commit on a feature branch, review and validate, then merge to master. Never overwrite a published version or move its tag.
+### Check the existing and latest released versions
+
+- [GitHub Releases](https://github.com/actionanand/ar-dropbox-sync/releases): release history and latest release.
+- [Git tags](https://github.com/actionanand/ar-dropbox-sync/tags): existing version tags.
+- [gradle.properties on master](https://github.com/actionanand/ar-dropbox-sync/blob/master/gradle.properties): current source/build version, which may be newer than the latest published release.
+- [Maven Central](https://central.sonatype.com/artifact/io.github.actionanand.ar/dropbox-sync-compose) and [JitPack](https://jitpack.io/#actionanand/ar-dropbox-sync): verify the actual version available from each registry independently.
+
+```bash
+gh release list --repo actionanand/ar-dropbox-sync
+git ls-remote --tags --refs origin
+grep '^arVersion=' gradle.properties
+```
+
+### Update arVersion before a new release
+
+The sole source of the library version is `arVersion` in the root `gradle.properties` file. All four modules use this same version. For example, the first release used:
+
+```properties
+arVersion=1.0.0
+```
+
+For the next compatible bug-fix release, change that line to:
+
+```properties
+arVersion=1.0.1
+```
+
+Keep all other Gradle properties unchanged. Choose the version based on the changes:
+
+| Release type | Example after 1.0.0 | Meaning |
+| --- | --- | --- |
+| Patch | 1.0.1 | Backward-compatible bug fixes |
+| Minor | 1.1.0 | Backward-compatible new features |
+| Major | 2.0.0 | Breaking API changes |
+
+Use plain numeric major.minor.patch, without a v prefix. Choose a new version higher than the previous release; the workflow verifies the format, equality with arVersion and tag absence, but does not independently enforce increasing semantic versions.
+
+Example WSL/Bash procedure for a future patch release (choose the version and branch appropriate to your actual changes):
+
+```bash
+git switch master
+git pull --ff-only origin master
+git status --short
+git switch -c release/1.0.1
+# Edit gradle.properties with your preferred editor:
+nano gradle.properties
+# Set arVersion=1.0.1; save and exit.
+grep '^arVersion=' gradle.properties
+# Update CHANGELOG.md with the actual release changes.
+# Update versioned installation examples as appropriate.
+git diff
+git add gradle.properties CHANGELOG.md
+# Stage any additional reviewed documentation changes as needed.
+git commit -m "chore: prepare release 1.0.1"
+git push -u origin release/1.0.1
+gh pr create --base master --head release/1.0.1 --title "Prepare release 1.0.1" --body "Update library version and release notes."
+```
+
+Review the PR, confirm CI passes, merge it into master, then pull master locally. Check the new version on master before running the release workflow:
+
+```bash
+git switch master
+git pull --ff-only origin master
+grep '^arVersion=' gradle.properties
+```
+
+In the GitHub Actions **Release AR Dropbox Sync** form, enter exactly `1.0.1` for this example. The release title is optional and does not control the artifact version. Enter custom release notes or leave them empty to use CHANGELOG.md. Both registry options are enabled by default. Check live Dropbox release checks only after real-account tests are complete; leave dry run unchecked for actual release. For validation only, check dry run; it does not publish and can use an existing version. The workflow does not modify gradle.properties or bump arVersion automatically.
+
+Never overwrite a published version or move its tag.
 
 From the repository root:
 
