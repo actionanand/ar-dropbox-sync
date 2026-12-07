@@ -21,7 +21,9 @@ This is an Android snapshot backup library, not real-time database replication, 
 
 ## Requirements
 
-Android minSdk 26; library compiled with SDK 36, Kotlin 2.4.20 and Java 17. Repository build uses Gradle 9.5.0 and AGP 9.3.1. Use a compatible Kotlin compiler and Android build toolchain. The host controls targetSdk.
+Android minSdk **26** (Android 8.0); recommended compileSdk **36 or newer**, Kotlin **2.4.20**, Java/JDK **17**, AGP **9.3.1** and Gradle **9.5.0**. This is the reference build configuration, not a claim that every older or newer version works. The host controls targetSdk. No maximum Android runtime or Kotlin version is imposed by the library; newer toolchains require consumer validation.
+
+See [installation and compatibility](documentation/INSTALLATION.md) for minimum requirements, upstream compatibility ranges, Gradle examples, dependency versions, Compose-free integration and troubleshooting.
 
 ## Installation
 
@@ -120,6 +122,7 @@ The [sample](sample-app/README.md) contains working application, Activity and ad
 
 | Guide | Contents |
 | --- | --- |
+| [Installation and compatibility](documentation/INSTALLATION.md) | Supported baseline, dependency graph, Kotlin/AGP/SDK versions and Gradle setup |
 | [Integration guide](documentation/INTEGRATION-GUIDE.md) | Setup, lifecycle, adapter, Compose and custom UI |
 | [Dropbox setup](documentation/DROPBOX-SETUP.md) | App registration, scopes, key, callback and Gradle |
 | [Configuration](documentation/CONFIGURATION.md) | Every setting, default, limits and profiles |

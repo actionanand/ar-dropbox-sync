@@ -9,7 +9,7 @@ The release version is centralized as `arVersion` in `gradle.properties`. These 
 | Kotlin core | `io.github.actionanand.ar:sync-core:1.0.0` | `com.github.actionanand.ar-dropbox-sync:sync-core:1.0.0` |
 | Encryption | `io.github.actionanand.ar:sync-crypto:1.0.0` | `com.github.actionanand.ar-dropbox-sync:sync-crypto:1.0.0` |
 
-Declare `google()` and `mavenCentral()`. For JitPack, also declare `maven("https://jitpack.io")`, preferably with a content filter on the JitPack group. Depend on the Android or Compose module. Compose includes the Android artifact transitively. Choose one distribution source. The JitPack multi-module group includes the repository name.
+Declare `google()` and `mavenCentral()`. For JitPack, also declare `maven("https://jitpack.io")`, preferably with a content filter on the JitPack group. Depend on the Android or Compose module. Compose includes the Android artifact transitively. Choose one distribution source. The JitPack multi-module group includes the repository name. See [Installation and compatibility](INSTALLATION.md) for complete consumer setup; consumers do not need signing or publishing plugins.
 
 ## Maven Central
 

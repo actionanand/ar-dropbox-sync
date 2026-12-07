@@ -1,6 +1,6 @@
 # Integration guide
 
-Add the Android artifact to an Android application with Kotlin 2.4 support. Add the optional Compose artifact when using the bundled UI. Use the coordinates in [Publishing](PUBLISHING.md). Set up App Folder access and the callback in [Dropbox setup](DROPBOX-SETUP.md).
+Start with [Installation and compatibility](INSTALLATION.md) for the tested Kotlin 2.4.20 toolchain, version constraints and dependency selection. Add the Android artifact to an Android application with compatible Kotlin metadata support. Add the optional Compose artifact when using the bundled UI. Use the coordinates in [Publishing](PUBLISHING.md). Set up App Folder access and the callback in [Dropbox setup](DROPBOX-SETUP.md).
 
 If AGP's built-in Kotlin resolves an older compiler, pin the Kotlin Gradle plugin on the build classpath. The sample uses the following declaration in its root build script.
 
