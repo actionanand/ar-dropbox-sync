@@ -19,6 +19,7 @@ import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /** Initialize one instance per namespace in Application.onCreate in the default Android process. */
 class DropboxSync<T : Any> private constructor(
@@ -44,6 +45,8 @@ class DropboxSync<T : Any> private constructor(
     private val mutable = MutableStateFlow(DropboxSyncState(config.enabled, config.initialSchedule))
     val state = mutable.asStateFlow()
 
+    // UI prompt history belongs to the application-scoped instance, not an Activity/composition.
+    private val offeredRestore = AtomicReference<BackupFile?>(null)
     private var prepared: BackupEngine.PreparedRestore<T>? = null
     private var preparedGeneration: String? = null
 
@@ -170,6 +173,7 @@ class DropboxSync<T : Any> private constructor(
         return operation {
             val binding = identity.binding()
             identity.saveBinding(null)
+            offeredRestore.set(null)
             clearAuthorization()
             scheduler.cancelAll()
             publishConnection(null)
@@ -213,7 +217,9 @@ class DropboxSync<T : Any> private constructor(
     }
 
     suspend fun checkForChanges(): SyncResult<ChangeCheck> = withEngine { binding, engine ->
-        withPassword(binding) { password -> engine.check(password).also { value -> mutable.update { it.copy(change = value) } } }
+        withPassword(binding) { password -> engine.check(password).also { value ->
+            mutable.update { it.copy(change = value, localDirty = value.decision != SyncDecision.CURRENT) }
+        } }
     }
 
     suspend fun syncNow(): SyncResult<BackupOutcome> = synchronize()
@@ -229,6 +235,23 @@ class DropboxSync<T : Any> private constructor(
     suspend fun abandonPendingUpload(): SyncResult<Unit> = withEngine { binding, engine ->
         engine.abandonPendingUpload()
         store.clearRotation(binding.account)
+    }
+
+    /** Auto-prompt only for empty-device restore, once per cloud revision within this connected session.
+     * Manual review and explicit sync remain available regardless of this UI-only marker.
+     */
+    fun claimAutomaticRestoreOffer(file: BackupFile): Boolean {
+        val current = state.value
+        if (!current.enabled || current.connection.status != ConnectionStatus.VERIFIED ||
+            current.change?.decision != SyncDecision.RESTORE_AVAILABLE || current.change?.remote != file) return false
+        return offeredRestore.getAndSet(file) != file
+    }
+
+    /** Dismiss only the exact prepared ticket, without changing sync history or data. */
+    suspend fun dismissRestore(ticket: RestoreTicket) = withContext(Dispatchers.IO) {
+        lock.withLock {
+            if (prepared?.ticket == ticket) clearPreview()
+        }
     }
 
     suspend fun previewRestore(file: BackupFile, password: CharArray? = null): SyncResult<RestoreTicket> =
@@ -457,6 +480,7 @@ class DropboxSync<T : Any> private constructor(
     }
 
     private fun activate(binding: Binding) {
+        offeredRestore.set(null)
         scheduler.cancelAll()
         identity.saveBinding(binding)
         publishConnection(binding)

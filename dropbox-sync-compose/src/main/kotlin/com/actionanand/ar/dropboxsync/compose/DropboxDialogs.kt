@@ -49,8 +49,8 @@ fun DropboxScheduleDialog(
                 TimeInput(state = picker)
             } },
             confirmButton = { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton({ time = LocalTime.of(picker.hour, picker.minute); pickingTime = false }) { Text(label(R.string.ar_dropbox_ok)) }
                 TextButton({ pickingTime = false }) { Text(label(R.string.ar_dropbox_cancel)) }
+                TextButton({ time = LocalTime.of(picker.hour, picker.minute); pickingTime = false }) { Text(label(R.string.ar_dropbox_save)) }
             } })
     } else AlertDialog(
         onDismissRequest = onDismiss,
@@ -84,8 +84,8 @@ fun DropboxScheduleDialog(
         },
         confirmButton = {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton({ onSave(BackupSchedule(frequency, time, day, network)) }) { Text(label(R.string.ar_dropbox_save)) }
                 TextButton(onDismiss) { Text(label(R.string.ar_dropbox_cancel)) }
+                TextButton({ onSave(BackupSchedule(frequency, time, day, network)) }) { Text(label(R.string.ar_dropbox_save)) }
             }
         },
     )

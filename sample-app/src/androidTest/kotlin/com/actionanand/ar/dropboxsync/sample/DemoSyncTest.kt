@@ -41,6 +41,45 @@ class DemoSyncTest {
         assertEquals("hi", hindi.resources.configuration.locales[0].language)
     }
 
+    @Test fun automaticRestorePromptIsOncePerSessionRevisionAndNeverForConflicts() = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as NotesApplication
+        val notes = NotesAdapter(app, "prompt-test-notes")
+        val remote = SampleRemote(app, "prompt-test-files")
+        val sync = DropboxSync.initialize(app, DropboxSyncConfig("Prompt test",
+            storageNamespace = "prompt-test", managedDirectory = "/sample-notes"), notes, demonstrationRemote = remote)
+        ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
+            lateinit var activity: NotesActivity
+            scenario.onActivity { activity = it }
+            success(sync.connect(activity))
+            notes.clear()
+            remote.simulateRemoteChange(notes.encode(listOf("Cloud note")))
+            val first = success(sync.checkForChanges())
+            assertEquals(SyncDecision.RESTORE_AVAILABLE, first.decision)
+            val file = requireNotNull(first.remote)
+            assertTrue(sync.claimAutomaticRestoreOffer(file))
+            val ticket = success(sync.previewRestore(file))
+            sync.dismissRestore(ticket)
+            assertNull(sync.state.value.restore)
+            scenario.recreate()
+            success(sync.refreshConnection())
+            assertEquals(SyncDecision.RESTORE_AVAILABLE, success(sync.checkForChanges()).decision)
+            assertFalse(sync.claimAutomaticRestoreOffer(file))
+            notes.add("Local note")
+            val conflict = success(sync.checkForChanges())
+            assertEquals(SyncDecision.CONFLICT, conflict.decision)
+            assertFalse(sync.claimAutomaticRestoreOffer(requireNotNull(conflict.remote)))
+            val manual = success(sync.previewRestore(file))
+            assertNotNull(sync.state.value.restore)
+            sync.dismissRestore(manual)
+            notes.clear()
+            remote.simulateRemoteChange(notes.encode(listOf("Cloud note changed")))
+            val changed = success(sync.checkForChanges())
+            assertEquals(SyncDecision.RESTORE_AVAILABLE, changed.decision)
+            assertTrue(sync.claimAutomaticRestoreOffer(requireNotNull(changed.remote)))
+            success(sync.disconnect())
+        }
+    }
+
     @Test fun workManagerUsesTheRegisteredAdapter() = runBlocking {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as NotesApplication
         val notes = NotesAdapter(app, "worker-test-notes")

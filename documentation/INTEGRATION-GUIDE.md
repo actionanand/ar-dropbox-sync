@@ -67,3 +67,5 @@ The Compose schedule panel exposes immediate sync icons on Daily and Weekly rows
 ## Localization
 
 The Compose artifact includes English, Tamil and Sanskrit. It automatically follows the consuming app's supported primary locale; unsupported languages use English by default or a developer-configured fallback. There is no separate Dropbox language selector. See the [localization guide](LOCALIZATION.md) for per-app and device-default language configuration, host label/error overrides, adapter messages, resource packaging and adding languages.
+
+Automatic restore review is offered only for an empty local dataset with a remote backup, once per remote revision in the connected library instance. Navigation, Activity recreation and locale changes do not repeat it. Nonempty conflicts remain visible and can be reviewed via explicit sync or the review action; manual backup-list selections remain available. Dismissing the exact ticket clears it without modifying either dataset. Backup-list cards show local date, AM/PM time and localized file size rather than raw filenames. Save actions are right-aligned, while restore review retains its Merge/Restore/Cancel layout.

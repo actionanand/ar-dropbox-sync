@@ -17,15 +17,13 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import java.time.ZonedDateTime
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.Canvas
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Sync
+import android.text.format.Formatter
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.actionanand.ar.dropboxsync.*
 import kotlinx.coroutines.CoroutineStart
@@ -33,7 +31,6 @@ import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
 import java.util.Locale
 
 private enum class PasswordAction { SET, UPDATE, CHANGE, RESTORE }
@@ -82,14 +79,13 @@ private fun DropboxSyncPanelContent(
     var disconnect by remember { mutableStateOf(false) }
     var schedule by remember { mutableStateOf<BackupSchedule?>(null) }
     val locale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
-    var reviewRequest by remember { mutableIntStateOf(0) }
-    var offered by rememberSaveable(state.connection.accountName) { mutableStateOf("") }
+    var explicitSync by remember { mutableStateOf(false) }
+    var visibleTicketId by remember { mutableStateOf<String?>(null) }
     var restoreNotice by remember { mutableStateOf<RestoreReport?>(null) }
     var pending by remember { mutableStateOf(false) }
     var keepLocal by remember { mutableStateOf<ConflictTicket?>(null) }
     var passwordAction by remember { mutableStateOf<PasswordAction?>(null) }
     var selected by remember { mutableStateOf<BackupFile?>(null) }
-    var hiddenTicket by remember { mutableStateOf<String?>(null) }
     var advanced by remember { mutableStateOf(false) }
     var listed by remember(state.connection) { mutableStateOf(false) }
 
@@ -99,13 +95,36 @@ private fun DropboxSyncPanelContent(
             passwordAction == null) passwordAction = PasswordAction.SET
     }
 
-    fun inspect(file: BackupFile) {
+    suspend fun prepareReview(file: BackupFile) {
         selected = file
-        scope.launch {
-            val result = sync.previewRestore(file)
-            if (result is SyncResult.Failure && result.error == SyncError.PASSWORD_REQUIRED) {
+        when (val result = sync.previewRestore(file)) {
+            is SyncResult.Success -> visibleTicketId = result.value.id
+            is SyncResult.Failure -> if (result.error == SyncError.PASSWORD_REQUIRED) {
                 passwordAction = PasswordAction.RESTORE
             }
+        }
+    }
+
+    fun inspect(file: BackupFile) {
+        scope.launch { prepareReview(file) }
+    }
+
+    fun requestSync(force: Boolean = false) {
+        if (explicitSync) return
+        explicitSync = true
+        scope.launch {
+            try {
+                val result = if (force) sync.manualBackup() else sync.syncNow()
+                if (result is SyncResult.Success) {
+                    val check = result.value.check
+                    if (check.decision == SyncDecision.RESTORE_AVAILABLE || check.decision == SyncDecision.CONFLICT) {
+                        check.remote?.let { file ->
+                            if (check.decision == SyncDecision.RESTORE_AVAILABLE) sync.claimAutomaticRestoreOffer(file)
+                            prepareReview(file)
+                        }
+                    }
+                }
+            } finally { explicitSync = false }
         }
     }
 
@@ -114,11 +133,12 @@ private fun DropboxSyncPanelContent(
         if (state.enabled && state.connection.status == ConnectionStatus.VERIFIED) sync.checkForChanges()
     }
     val review = state.change?.takeIf { it.decision == SyncDecision.RESTORE_AVAILABLE || it.decision == SyncDecision.CONFLICT }
-    LaunchedEffect(review?.remote, review?.decision, state.busy, reviewRequest, passwordAction, schedule) {
+    LaunchedEffect(review?.remote, review?.decision, state.busy, explicitSync, passwordAction, schedule) {
         val file = review?.remote ?: return@LaunchedEffect
-        val key = file.id + ":" + file.revision + ":" + reviewRequest
-        if (!state.busy && state.diagnostic == null && passwordAction == null && schedule == null && offered != key) {
-            offered = key
+        if (review?.decision == SyncDecision.RESTORE_AVAILABLE && !explicitSync && !state.busy &&
+            state.diagnostic == null && passwordAction == null && schedule == null &&
+            sync.claimAutomaticRestoreOffer(file)) {
+            // Launch in the panel scope so the busy-state transition does not cancel the preview.
             inspect(file)
         }
     }
@@ -190,11 +210,11 @@ private fun DropboxSyncPanelContent(
                         }
                         if (frequency == BackupFrequency.DAILY || frequency == BackupFrequency.WEEKLY) {
                             val description = label(R.string.ar_dropbox_sync)
-                            IconButton({ scope.launch { sync.syncNow(); reviewRequest++ } },
+                            IconButton({ requestSync() },
                                 enabled = !state.busy && state.schedule.frequency != BackupFrequency.OFF,
                                 modifier = Modifier.semantics { contentDescription = description }) {
                                 if (state.busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                                else ScheduleIcon()
+                                else Icon(Icons.Filled.Sync, contentDescription = null)
                             }
                         }
                     }
@@ -210,7 +230,7 @@ private fun DropboxSyncPanelContent(
                 }
                 if (next != null) Text(label(R.string.ar_dropbox_schedule_help), style = small)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button({ scope.launch { sync.syncNow(); reviewRequest++ } },
+                    Button({ requestSync() },
                         enabled = !state.busy && state.schedule.frequency != BackupFrequency.OFF) {
                         Text(label(R.string.ar_dropbox_sync))
                     }
@@ -243,7 +263,7 @@ private fun DropboxSyncPanelContent(
                 }
                 if (advanced) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton({ scope.launch { sync.manualBackup() } },
+                        OutlinedButton({ requestSync(force = true) },
                             enabled = !state.busy && state.schedule.frequency != BackupFrequency.OFF) {
                             Text(label(R.string.ar_dropbox_backup))
                         }
@@ -282,14 +302,18 @@ private fun DropboxSyncPanelContent(
         scope.launch { sync.setSchedule(it) }
     }, label) }
     val ticket = state.restore
-    if (ticket != null && hiddenTicket != ticket.id && passwordAction == null) {
-        DropboxRestoreDialog(ticket, { hiddenTicket = ticket.id }, { mode ->
-            hiddenTicket = ticket.id
+    if (ticket != null && visibleTicketId == ticket.id && passwordAction == null) {
+        DropboxRestoreDialog(ticket, {
+            visibleTicketId = null
+            scope.launch { sync.dismissRestore(ticket) }
+        }, { mode ->
+            visibleTicketId = null
             scope.launch {
                 val result = sync.restore(ticket, mode)
                 if (result is SyncResult.Success) { restoreNotice = result.value; onRestore(result.value) }
             }
-        }, label)
+        }, label, title = label(if (state.change?.decision == SyncDecision.RESTORE_AVAILABLE)
+            R.string.ar_dropbox_restore_available else R.string.ar_dropbox_restore))
     }
     restoreNotice?.let { report ->
         AlertDialog(onDismissRequest = { restoreNotice = null }, title = { Text(label(R.string.ar_dropbox_restore_complete)) },
@@ -311,7 +335,8 @@ private fun DropboxSyncPanelContent(
                             PasswordAction.CHANGE -> sync.changeBackupPassword(old, value, confirmation)
                             PasswordAction.RESTORE -> selected?.let { file ->
                                 val result = sync.previewRestore(file, value)
-                                if (result is SyncResult.Failure && result.error == SyncError.INCORRECT_PASSWORD_OR_TAMPERED) {
+                                if (result is SyncResult.Success) visibleTicketId = result.value.id
+                                else if (result is SyncResult.Failure && result.error == SyncError.INCORRECT_PASSWORD_OR_TAMPERED) {
                                     passwordAction = PasswordAction.RESTORE
                                 }
                             }
@@ -363,15 +388,30 @@ fun DropboxBackupList(
     label: @Composable (Int) -> String = { stringResource(it) },
 ) {
     val locale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
+    val context = LocalContext.current
+    val sorted = remember(backups) { backups.sortedByDescending { it.modifiedAtMillis } }
     var shown by remember(backups) { mutableIntStateOf(25) }
-    if (backups.isEmpty()) Text(label(R.string.ar_dropbox_no_backups))
-    for (file in backups.take(shown)) {
-        TextButton({ onSelect(file) }, enabled = !busy) {
-            Text(displayTime(file.modifiedAtMillis, locale) + " · " + file.path.substringAfterLast('/'))
+    if (sorted.isEmpty() && !busy) Text(label(R.string.ar_dropbox_no_backups))
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (file in sorted.take(shown)) {
+            val date = Instant.ofEpochMilli(file.modifiedAtMillis).atZone(ZoneId.systemDefault())
+            OutlinedCard(onClick = { onSelect(file) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(date.format(DateTimeFormatter.ofPattern("d MMM yyyy", locale)),
+                            style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                        Text(date.format(DateTimeFormatter.ofPattern("h:mm a", locale)),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Text(Formatter.formatShortFileSize(context, file.size),
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
         }
-    }
-    if (shown < backups.size) {
-        TextButton({ shown += 25 }) { Text(label(R.string.ar_dropbox_show_more)) }
+        if (shown < sorted.size) {
+            TextButton({ shown += 25 }) { Text(label(R.string.ar_dropbox_show_more)) }
+        }
     }
 }
 
@@ -381,11 +421,12 @@ fun DropboxRestoreDialog(
     onDismiss: () -> Unit,
     onConfirm: (RestoreMode) -> Unit,
     label: @Composable (Int) -> String = { stringResource(it) },
+    title: String? = null,
 ) {
     val preview = ticket.preview
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(label(R.string.ar_dropbox_restore_available)) },
+        title = { Text(title ?: label(R.string.ar_dropbox_restore_available)) },
         text = {
             Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -416,28 +457,21 @@ fun DropboxRestoreDialog(
 @Composable
 private fun Confirm(title: String, action: String, onDismiss: () -> Unit, onConfirm: () -> Unit, label: @Composable (Int) -> String) {
     AlertDialog(onDismissRequest = onDismiss, title = { Text(title) },
-        confirmButton = { TextButton(onConfirm) { Text(action) } },
-        dismissButton = { TextButton(onDismiss) { Text(label(R.string.ar_dropbox_cancel)) } })
+        confirmButton = {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                if (action == label(R.string.ar_dropbox_save)) {
+                    TextButton(onDismiss) { Text(label(R.string.ar_dropbox_cancel)) }
+                    TextButton(onConfirm) { Text(action) }
+                } else {
+                    TextButton(onConfirm) { Text(action) }
+                    TextButton(onDismiss) { Text(label(R.string.ar_dropbox_cancel)) }
+                }
+            }
+        })
 }
 
 private fun displayTime(millis: Long, locale: Locale): String = DateTimeFormatter.ofPattern("d MMM yyyy, h:mm a", locale)
     .withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(millis))
-
-@Composable
-private fun ScheduleIcon() {
-    val color = MaterialTheme.colorScheme.onSurfaceVariant
-    Canvas(Modifier.size(24.dp)) {
-        val stroke = 2.dp.toPx()
-        val pad = size.width * .19f
-        val arcSize = Size(size.width - pad * 2, size.height - pad * 2)
-        drawArc(color, 210f, 145f, false, Offset(pad, pad), arcSize, style = Stroke(stroke))
-        drawArc(color, 30f, 145f, false, Offset(pad, pad), arcSize, style = Stroke(stroke))
-        drawLine(color, Offset(size.width*.48f, size.height*.05f), Offset(size.width*.68f, size.height*.19f), stroke)
-        drawLine(color, Offset(size.width*.68f, size.height*.19f), Offset(size.width*.48f, size.height*.32f), stroke)
-        drawLine(color, Offset(size.width*.52f, size.height*.95f), Offset(size.width*.32f, size.height*.81f), stroke)
-        drawLine(color, Offset(size.width*.32f, size.height*.81f), Offset(size.width*.52f, size.height*.68f), stroke)
-    }
-}
 
 private fun SyncError.resource() = when (this) {
     SyncError.NETWORK, SyncError.RATE_LIMITED -> R.string.ar_dropbox_error_network
