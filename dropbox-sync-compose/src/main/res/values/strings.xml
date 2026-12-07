@@ -12,10 +12,10 @@
     <string name="ar_dropbox_disabled">Cloud backup disabled</string>
     <string name="ar_dropbox_schedule">Automatic backup</string>
     <string name="ar_dropbox_frequency_off">Off</string>
-    <string name="ar_dropbox_frequency_manual">Manual</string>
+    <string name="ar_dropbox_frequency_manual">Manual only</string>
     <string name="ar_dropbox_frequency_daily">Daily</string>
     <string name="ar_dropbox_frequency_weekly">Weekly</string>
-    <string name="ar_dropbox_time">Local time (HH:mm)</string>
+    <string name="ar_dropbox_time">Preferred time</string>
     <string name="ar_dropbox_weekday">Weekday</string>
     <string name="ar_dropbox_network">Network</string>
     <string name="ar_dropbox_connected">Any connected network</string>
@@ -72,4 +72,22 @@
     <string name="ar_dropbox_restore_available">A Dropbox backup is available to restore</string>
     <string name="ar_dropbox_pending">Review pending upload</string>
     <string name="ar_dropbox_pending_confirm">Clear the pending upload record and keep all Dropbox files?</string>
+    <string name="ar_dropbox_merge_short">Merge</string>
+    <string name="ar_dropbox_replace_short">Restore</string>
+    <string name="ar_dropbox_restore_complete">Restore completed</string>
+    <string name="ar_dropbox_restore_followup">Your data was restored. Check for changes again before the next backup.</string>
+    <string name="ar_dropbox_ok">OK</string>
+    <string name="ar_dropbox_error_network">Network unavailable or busy. Try again when connected.</string>
+    <string name="ar_dropbox_error_auth">Reconnect Dropbox and try again.</string>
+    <string name="ar_dropbox_error_permission">Dropbox did not allow access to the backup.</string>
+    <string name="ar_dropbox_error_quota">Dropbox storage is full.</string>
+    <string name="ar_dropbox_error_size">The backup exceeds the supported size.</string>
+    <string name="ar_dropbox_error_storage">Backup storage could not be accessed safely. Try again.</string>
+    <string name="ar_dropbox_error_invalid">This backup could not be validated. Your local data is protected.</string>
+    <string name="ar_dropbox_error_changed">Data changed since review. Check again before continuing.</string>
+    <string name="ar_dropbox_error_password">Enter the backup password to continue.</string>
+    <string name="ar_dropbox_error_policy">Check the password requirements and confirmation.</string>
+    <string name="ar_dropbox_error_wrong_password">The password is incorrect or the backup is damaged.</string>
+    <string name="ar_dropbox_error_pending">An earlier upload needs review before continuing.</string>
+    <string name="ar_dropbox_error_generic">The Dropbox operation could not be completed. Please try again.</string>
 </resources>

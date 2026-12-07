@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.util.Log
 import com.actionanand.ar.dropboxsync.crypto.PasswordEnvelope
 import com.dropbox.core.DbxRequestConfig
 import com.dropbox.core.android.Auth
@@ -245,8 +246,11 @@ class DropboxSync<T : Any> private constructor(
             if (preview.ticket != ticket || preparedGeneration != binding.generation) fail(SyncError.INVALID_SELECTION)
             clearPreview()
             engine.restore(preview, mode).also { report ->
-                val lastRestored = store.journal(binding.account).read().lastRestoredAt
-                mutable.update { it.copy(lastRestore = report, change = null, localDirty = report.changed, lastRestoredAt = lastRestored) }
+                val lastRestored = try { store.journal(binding.account).read().lastRestoredAt }
+                    catch (_: SyncException) { null }
+                mutable.update { it.copy(lastRestore = report,
+                    change = if (report.localChangesPending) null else ChangeCheck(SyncDecision.CURRENT, ticket.file),
+                    localDirty = report.localChangesPending, lastRestoredAt = lastRestored ?: it.lastRestoredAt) }
             }
         }
 
@@ -554,7 +558,7 @@ class DropboxSync<T : Any> private constructor(
                     coroutine.ensureActive()
                     if (token != epoch.get()) fail(SyncError.SESSION_CHANGED)
                 }
-                mutable.update { it.copy(busy = true, diagnostic = null) }
+                mutable.update { it.copy(busy = true, diagnostic = null, lastRestore = null) }
                 try {
                     active()
                     migratePreviousScope(active)
@@ -567,8 +571,10 @@ class DropboxSync<T : Any> private constructor(
                         mutable.update { it.copy(connection = ConnectionState(ConnectionStatus.REAUTHORIZATION_REQUIRED)) }
                     }
                     failure(error, reflectPasswordFailure)
-                } catch (_: Exception) {
-                    failure(SyncException(SyncError.CAPACITY_OR_ADAPTER), reflectPasswordFailure)
+                } catch (error: Exception) {
+                    // Do not log exception messages, payloads, paths or tokens.
+                    Log.w("ARDropboxSync", "Operation failed at ${state.value.stage}: ${error.javaClass.simpleName}")
+                    failure(SyncException(SyncError.UNEXPECTED), reflectPasswordFailure)
                 } finally {
                     mutable.update { it.copy(busy = false, stage = SyncStage.IDLE) }
                 }

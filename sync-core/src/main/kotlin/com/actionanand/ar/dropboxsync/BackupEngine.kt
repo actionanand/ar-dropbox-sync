@@ -167,7 +167,8 @@ class BackupEngine<T : Any>(
     }
 
     suspend fun restore(prepared: PreparedRestore<T>, mode: RestoreMode): RestoreReport {
-        if (mode == RestoreMode.MERGE && !prepared.ticket.preview.canMerge) fail(SyncError.INVALID_SELECTION)
+        if ((mode == RestoreMode.MERGE && !prepared.ticket.preview.canMerge) ||
+            (mode == RestoreMode.REPLACE && !prepared.ticket.preview.canReplace)) fail(SyncError.INVALID_SELECTION)
         if (list() != prepared.files) fail(SyncError.REMOTE_CHANGED)
         checkpoint(SyncStage.RESTORING)
         val coroutine = currentCoroutineContext()
@@ -176,21 +177,29 @@ class BackupEngine<T : Any>(
             active()
             if (current != prepared.localFingerprint) fail(SyncError.LOCAL_CHANGED)
         })
-        val state = journal.read()
-        val newestReviewable = prepared.files.firstOrNull { !state.isContested(it) } ?: prepared.files.firstOrNull()
+        // The host transaction already committed. A metadata failure must not be reported as a failed restore.
+        val pendingChanges = try {
+            fingerprint(validated(adapter.snapshot())) != fingerprint(prepared.incoming)
+        } catch (error: kotlinx.coroutines.CancellationException) { throw error }
+        catch (_: Exception) { true }
+        val report = result.copy(localChangesPending = pendingChanges)
         // Record the restored timestamp after the host transaction commits, even for an older backup.
         return try {
+            val state = journal.read()
+            val newestReviewable = prepared.files.firstOrNull { !state.isContested(it) } ?: prepared.files.firstOrNull()
             if (prepared.ticket.file != newestReviewable) {
                 save(state.copy(lastRestoredAt = System.currentTimeMillis()))
-                return result
+                return report.copy(localChangesPending = true)
             }
             val token = remoteToken(prepared.files)
             save(state.copy(baseline = fingerprint(prepared.incoming), remoteToken = token,
                 lastRestoredAt = System.currentTimeMillis(),
                 reviewedConflictToken = token.takeIf { state.contestedUploads.isNotEmpty() }))
-            result.copy(syncBaselineRecorded = true)
-        } catch (_: SyncException) {
-            result.copy(syncBaselineRecorded = false)
+            report.copy(syncBaselineRecorded = true)
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            report.copy(syncBaselineRecorded = false, localChangesPending = true)
         }
     }
 

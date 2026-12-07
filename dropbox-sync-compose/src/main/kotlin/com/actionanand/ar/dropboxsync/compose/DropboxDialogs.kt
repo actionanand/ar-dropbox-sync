@@ -7,6 +7,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalConfiguration
+import java.time.format.DateTimeFormatter
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -22,6 +25,7 @@ import java.time.LocalTime
 import java.time.format.TextStyle
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DropboxScheduleDialog(
     initial: BackupSchedule,
@@ -30,27 +34,40 @@ fun DropboxScheduleDialog(
     label: @Composable (Int) -> String = { stringResource(it) },
 ) {
     var frequency by remember(initial) { mutableStateOf(initial.frequency) }
-    var time by remember(initial) { mutableStateOf(initial.time.toString()) }
+    var time by remember(initial) { mutableStateOf(initial.time) }
     var day by remember(initial) { mutableStateOf(initial.weekday) }
     var network by remember(initial) { mutableStateOf(initial.network) }
-    val parsed = runCatching { LocalTime.parse(time) }.getOrNull()
+    var pickingTime by remember { mutableStateOf(false) }
+    val locale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
     val timed = frequency == BackupFrequency.DAILY || frequency == BackupFrequency.WEEKLY
-    AlertDialog(
+    if (pickingTime) {
+        val picker = rememberTimePickerState(initialHour = time.hour, initialMinute = time.minute, is24Hour = false)
+        AlertDialog(onDismissRequest = { pickingTime = false },
+            title = { Text(label(R.string.ar_dropbox_time)) },
+            text = { Column(Modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
+                TimeInput(state = picker)
+            } },
+            confirmButton = { TextButton({ time = LocalTime.of(picker.hour, picker.minute); pickingTime = false }) { Text(label(R.string.ar_dropbox_ok)) } },
+            dismissButton = { TextButton({ pickingTime = false }) { Text(label(R.string.ar_dropbox_cancel)) } })
+    } else AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(label(R.string.ar_dropbox_schedule)) },
         text = {
-            Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
-                Choice(frequency, BackupFrequency.entries, { frequency = it }) { label(it.resource()) }
+            Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Choice(label(R.string.ar_dropbox_backup_mode), frequency, BackupFrequency.entries, { frequency = it }) { label(it.resource()) }
                 if (timed) {
-                    OutlinedTextField(time, { time = it }, label = { Text(label(R.string.ar_dropbox_time)) },
-                        singleLine = true, isError = parsed == null)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(label(R.string.ar_dropbox_time), style = MaterialTheme.typography.labelLarge)
+                        OutlinedButton({ pickingTime = true }, modifier = Modifier.fillMaxWidth()) {
+                            Text(time.format(DateTimeFormatter.ofPattern("h:mm a", locale)))
+                        }
+                    }
                 }
                 if (frequency == BackupFrequency.WEEKLY) {
-                    Text(label(R.string.ar_dropbox_weekday))
-                    Choice(day, DayOfWeek.entries, { day = it }) { it.getDisplayName(TextStyle.FULL, Locale.getDefault()) }
+                    Choice(label(R.string.ar_dropbox_weekday), day, DayOfWeek.entries, { day = it }) { it.getDisplayName(TextStyle.FULL, locale) }
                 }
-                Text(label(R.string.ar_dropbox_network))
-                Choice(network, BackupNetwork.entries, { network = it }) {
+                Choice(label(R.string.ar_dropbox_network), network, BackupNetwork.entries, { network = it }) {
                     label(when (it) {
                         BackupNetwork.CONNECTED -> R.string.ar_dropbox_connected
                         BackupNetwork.UNMETERED -> R.string.ar_dropbox_unmetered
@@ -59,22 +76,23 @@ fun DropboxScheduleDialog(
                 }
             }
         },
-        confirmButton = {
-            TextButton({ onSave(BackupSchedule(frequency, parsed ?: initial.time, day, network)) },
-                enabled = !timed || parsed != null) { Text(label(R.string.ar_dropbox_save)) }
-        },
+        confirmButton = { TextButton({ onSave(BackupSchedule(frequency, time, day, network)) }) { Text(label(R.string.ar_dropbox_save)) } },
         dismissButton = { TextButton(onDismiss) { Text(label(R.string.ar_dropbox_cancel)) } },
     )
 }
 
 @Composable
-private fun <T> Choice(value: T, choices: List<T>, onChange: (T) -> Unit, label: @Composable (T) -> String) {
+private fun <T> Choice(title: String, value: T, choices: List<T>, onChange: (T) -> Unit, label: @Composable (T) -> String) {
     var expanded by remember { mutableStateOf(false) }
-    Box {
-        OutlinedButton({ expanded = true }) { Text(label(value)) }
-        DropdownMenu(expanded, { expanded = false }) {
-            choices.forEach { option ->
-                DropdownMenuItem(text = { Text(label(option)) }, onClick = { expanded = false; onChange(option) })
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, style = MaterialTheme.typography.labelLarge)
+        Box {
+            OutlinedButton({ expanded = true }, modifier = Modifier.fillMaxWidth()) {
+                Text(label(value), modifier = Modifier.weight(1f))
+                Text("▾")
+            }
+            DropdownMenu(expanded, { expanded = false }) {
+                choices.forEach { option -> DropdownMenuItem(text = { Text(label(option)) }, onClick = { expanded = false; onChange(option) }) }
             }
         }
     }

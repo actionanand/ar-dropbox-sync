@@ -91,8 +91,8 @@ fun interface RestoreGuard {
     fun check(currentFingerprint: String)
 }
 
-data class RestorePreview(val summary: String, val details: List<String> = emptyList(), val canMerge: Boolean = false)
-data class RestoreReport(val changed: Boolean, val summary: String, val syncBaselineRecorded: Boolean? = null)
+data class RestorePreview(val summary: String, val details: List<String> = emptyList(), val canMerge: Boolean = false, val canReplace: Boolean = true)
+data class RestoreReport(val changed: Boolean, val summary: String, val syncBaselineRecorded: Boolean? = null, val localChangesPending: Boolean = changed)
 enum class RestoreMode { REPLACE, MERGE }
 enum class SyncDecision { CURRENT, UPLOAD, RESTORE_AVAILABLE, CONFLICT }
 enum class SyncStage { IDLE, LISTING, DOWNLOADING, UPLOADING, VERIFYING, RESTORING, RETENTION }
@@ -101,7 +101,7 @@ enum class SyncError {
     AUTHORIZATION_CANCELLED, STORAGE, NETWORK, RATE_LIMITED, QUOTA, PERMISSION, PROVIDER,
     REMOTE_CHANGED, LOCAL_CHANGED, INVALID_BACKUP, TOO_LARGE, PASSWORD_REQUIRED,
     INCORRECT_PASSWORD_OR_TAMPERED, UNSUPPORTED_ENCRYPTION, PASSWORD_POLICY, SETUP_REQUIRED,
-    PENDING_UPLOAD, INVALID_SELECTION, CAPACITY_OR_ADAPTER, SESSION_CHANGED, BUSY
+    PENDING_UPLOAD, INVALID_SELECTION, CAPACITY_OR_ADAPTER, SESSION_CHANGED, BUSY, UNEXPECTED
 }
 
 sealed interface SyncResult<out T> {

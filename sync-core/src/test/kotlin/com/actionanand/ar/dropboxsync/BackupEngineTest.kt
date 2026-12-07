@@ -211,6 +211,18 @@ class BackupEngineTest {
         assertEquals(1, remote.files.size)
     }
 
+    @Test fun emptyDeviceRestoreIsCurrentAndDoesNotUpload() = runBlocking {
+        val cloud = remote.seed("two records")
+        val offer = engine.sync(null).check
+        assertEquals(SyncDecision.RESTORE_AVAILABLE, offer.decision)
+        val report = engine.restore(engine.preview(cloud, null), RestoreMode.REPLACE)
+        assertTrue(report.changed)
+        assertFalse(report.localChangesPending)
+        assertTrue(report.syncBaselineRecorded == true)
+        assertEquals(SyncDecision.CURRENT, engine.sync(null).check.decision)
+        assertEquals(listOf(cloud), remote.list())
+    }
+
     @Test fun restoreChecksLocalFingerprintInsideTransaction() = runBlocking {
         val file = remote.seed("incoming")
         val preview = engine.preview(file, null)
