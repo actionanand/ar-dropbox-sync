@@ -52,28 +52,17 @@ fun DropboxSyncPanel(
 ) {
     val hostContext = LocalContext.current
     val hostConfiguration = LocalConfiguration.current
-    val primaryLocale = hostConfiguration.locales[0] ?: Locale.getDefault()
     val config = sync.config
-    var fallback by remember(hostContext.applicationContext, config.storageNamespace) {
-        mutableStateOf(DropboxUiLocale.savedFallback(hostContext, config))
+    val localized = remember(hostContext, hostConfiguration, config) {
+        DropboxUiLocale.localizedContext(hostContext, config, hostConfiguration)
     }
-    val supportedHost = DropboxLanguage.fromTag(primaryLocale.toLanguageTag()) != null
-    val localized = remember(hostContext, hostConfiguration, config, fallback) {
-        DropboxUiLocale.localizedContext(hostContext, config, fallback)
-    }
-    val effective = config.resolveLanguage(primaryLocale.toLanguageTag(), fallback)
     CompositionLocalProvider(
         LocalContext provides localized,
         LocalConfiguration provides localized.resources.configuration,
         LocalLayoutDirection provides if (localized.resources.configuration.layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL)
             LayoutDirection.Rtl else LayoutDirection.Ltr,
     ) {
-        DropboxSyncPanelContent(sync, activity, modifier, label, errorLabel, onRestore, showEnableControl,
-            fallbackLanguage = effective.takeIf { !supportedHost && config.allowFallbackLanguageSelection },
-            onFallbackLanguage = { selected ->
-                DropboxUiLocale.setFallback(hostContext, config, selected)
-                fallback = selected
-            })
+        DropboxSyncPanelContent(sync, activity, modifier, label, errorLabel, onRestore, showEnableControl)
     }
 }
 
@@ -87,12 +76,9 @@ private fun DropboxSyncPanelContent(
     errorLabel: ((SyncError) -> String?)?,
     onRestore: (RestoreReport) -> Unit,
     showEnableControl: Boolean,
-    fallbackLanguage: DropboxLanguage?,
-    onFallbackLanguage: (DropboxLanguage?) -> Unit,
 ) {
     val state by sync.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    var languageDialog by remember { mutableStateOf(false) }
     var disconnect by remember { mutableStateOf(false) }
     var schedule by remember { mutableStateOf<BackupSchedule?>(null) }
     val locale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
@@ -138,11 +124,6 @@ private fun DropboxSyncPanelContent(
     }
 
     Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (fallbackLanguage != null) {
-            TextButton({ languageDialog = true }, enabled = !state.busy) {
-                Text(label(R.string.ar_dropbox_language) + ": " + fallbackLanguage.nativeName)
-            }
-        }
         if (showEnableControl && sync.config.enabled) {
             TextButton(onClick = { scope.launch { sync.setEnabled(!state.enabled) } }, enabled = !state.busy) {
                 Text(label(if (state.enabled) R.string.ar_dropbox_enabled else R.string.ar_dropbox_enable))
@@ -288,31 +269,6 @@ private fun DropboxSyncPanelContent(
         }
     }
 
-    if (languageDialog && fallbackLanguage != null) {
-        var chosen by remember(fallbackLanguage) { mutableStateOf(fallbackLanguage) }
-        AlertDialog(onDismissRequest = { languageDialog = false },
-            title = { Text(label(R.string.ar_dropbox_language)) },
-            text = {
-                Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(label(R.string.ar_dropbox_language_fallback), style = MaterialTheme.typography.bodySmall)
-                    for (language in DropboxLanguage.entries) {
-                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
-                            selected = chosen == language, role = Role.RadioButton, onClick = { chosen = language }),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(selected = chosen == language, onClick = null)
-                            Text(language.nativeName, modifier = Modifier.padding(start = 8.dp))
-                        }
-                    }
-                    TextButton({ onFallbackLanguage(null); languageDialog = false }) {
-                        Text(label(R.string.ar_dropbox_language_reset))
-                    }
-                }
-            },
-            confirmButton = { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton({ onFallbackLanguage(chosen); languageDialog = false }) { Text(label(R.string.ar_dropbox_save)) }
-                TextButton({ languageDialog = false }) { Text(label(R.string.ar_dropbox_cancel)) }
-            } })
-    }
     if (disconnect) Confirm(label(R.string.ar_dropbox_disconnect_confirm), label(R.string.ar_dropbox_disconnect),
         { disconnect = false }, { disconnect = false; scope.launch { sync.disconnect() } }, label)
     if (pending) Confirm(label(R.string.ar_dropbox_pending_confirm), label(R.string.ar_dropbox_save),

@@ -104,7 +104,4 @@
     <string name="ar_dropbox_day_friday_short">Fri</string>
     <string name="ar_dropbox_day_saturday">Saturday</string>
     <string name="ar_dropbox_day_saturday_short">Sat</string>
-    <string name="ar_dropbox_language">Dropbox language</string>
-    <string name="ar_dropbox_language_fallback">Your app language is not supported here. Choose a language for the Dropbox section only.</string>
-    <string name="ar_dropbox_language_reset">Use app-configured default</string>
 </resources>

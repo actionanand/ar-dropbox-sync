@@ -26,8 +26,6 @@ data class DropboxSyncConfig(
     val appFolderName: String = appName,
     /** UI fallback when the host's primary language is not supported. */
     val defaultLanguage: DropboxLanguage = DropboxLanguage.ENGLISH,
-    /** Allow a user to override the fallback, only for unsupported host languages. */
-    val allowFallbackLanguageSelection: Boolean = true,
 ) {
     init {
         require(appName.isNotBlank())
@@ -68,7 +66,7 @@ data class DropboxSyncConfig(
     }
 }
 
-/** Languages bundled with the library UI. Tags are stable preference identifiers. */
+/** Languages bundled with the library UI. Tags follow BCP 47. */
 enum class DropboxLanguage(val tag: String, val nativeName: String) {
     ENGLISH("en", "English"),
     TAMIL("ta", "தமிழ்"),
@@ -82,10 +80,8 @@ enum class DropboxLanguage(val tag: String, val nativeName: String) {
 }
 
 /** A supported host language always wins; ignore any secondary device locale. */
-fun DropboxSyncConfig.resolveLanguage(hostLanguageTag: String?, userFallback: DropboxLanguage? = null): DropboxLanguage =
-    DropboxLanguage.fromTag(hostLanguageTag)
-        ?: (if (allowFallbackLanguageSelection) userFallback else null)
-        ?: defaultLanguage
+fun DropboxSyncConfig.resolveLanguage(hostLanguageTag: String?): DropboxLanguage =
+    DropboxLanguage.fromTag(hostLanguageTag) ?: defaultLanguage
 
 enum class BackupFrequency { OFF, MANUAL, DAILY, WEEKLY }
 enum class BackupNetwork { CONNECTED, UNMETERED, WIFI }

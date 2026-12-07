@@ -15,7 +15,7 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class DemoSyncTest {
-    @Test fun fallbackLocaleUsesOnlyPrimaryHostLanguageAndPersistsChoice() {
+    @Test fun localeFollowsHostLanguageChangesAndDeveloperFallback() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val config = DropboxSyncConfig("Locale test", storageNamespace = "locale-test")
         fun withLocales(tags: String): android.content.Context {
@@ -23,24 +23,22 @@ class DemoSyncTest {
             configuration.setLocales(android.os.LocaleList.forLanguageTags(tags))
             return context.createConfigurationContext(configuration)
         }
+        val syncString = com.actionanand.ar.dropboxsync.compose.R.string.ar_dropbox_sync
         val hindi = withLocales("hi-IN,ta-IN")
         val tamil = withLocales("ta-IN,hi-IN")
-        try {
-            DropboxUiLocale.setFallback(context, config, null)
-            val english = DropboxUiLocale.localizedContext(hindi, config)
-            assertEquals("en", english.resources.configuration.locales[0].language)
-            assertEquals("Sync now", english.getString(com.actionanand.ar.dropboxsync.compose.R.string.ar_dropbox_sync))
-            DropboxUiLocale.setFallback(context, config, DropboxLanguage.SANSKRIT)
-            val sanskrit = DropboxUiLocale.localizedContext(hindi, config)
-            assertEquals("sa", sanskrit.resources.configuration.locales[0].language)
-            assertEquals("इदानीं समन्वययतु", sanskrit.getString(com.actionanand.ar.dropboxsync.compose.R.string.ar_dropbox_sync))
-            assertEquals("ta", DropboxUiLocale.effectiveLocale(tamil, config).language)
-            val locked = config.copy(defaultLanguage = DropboxLanguage.TAMIL, allowFallbackLanguageSelection = false)
-            assertEquals("ta", DropboxUiLocale.effectiveLocale(hindi, locked).language)
-            assertEquals("en", DropboxUiLocale.effectiveLocale(withLocales("en-GB"), config).language)
-        } finally {
-            DropboxUiLocale.setFallback(context, config, null)
-        }
+        val english = DropboxUiLocale.localizedContext(hindi, config)
+        assertEquals("en", english.resources.configuration.locales[0].language)
+        assertEquals("Sync now", english.getString(syncString))
+        val custom = config.copy(defaultLanguage = DropboxLanguage.SANSKRIT)
+        val sanskrit = DropboxUiLocale.localizedContext(hindi, custom)
+        assertEquals("sa", sanskrit.resources.configuration.locales[0].language)
+        assertEquals("इदानीं समन्वययतु", sanskrit.getString(syncString))
+        assertEquals("இப்போது ஒத்திசை", DropboxUiLocale.localizedContext(tamil, custom).getString(syncString))
+        assertEquals("Sync now", DropboxUiLocale.localizedContext(withLocales("en-GB"), custom).getString(syncString))
+        assertEquals("इदानीं समन्वययतु", DropboxUiLocale.localizedContext(withLocales("sa"), config).getString(syncString))
+        // Changing the Compose configuration also works with the same base context.
+        assertEquals("இப்போது ஒத்திசை", DropboxUiLocale.localizedContext(hindi, custom, tamil.resources.configuration).getString(syncString))
+        assertEquals("hi", hindi.resources.configuration.locales[0].language)
     }
 
     @Test fun workManagerUsesTheRegisteredAdapter() = runBlocking {

@@ -45,13 +45,15 @@ class ConfigPolicyTest {
         val config = DropboxSyncConfig("Example")
         assertEquals(DropboxLanguage.ENGLISH, config.resolveLanguage("hi-IN"))
         assertEquals(DropboxLanguage.ENGLISH, config.resolveLanguage(null))
-        assertEquals(DropboxLanguage.TAMIL, config.resolveLanguage("ta-IN", DropboxLanguage.ENGLISH))
-        assertEquals(DropboxLanguage.SANSKRIT, config.resolveLanguage("sa", DropboxLanguage.TAMIL))
-        assertEquals(DropboxLanguage.ENGLISH, config.resolveLanguage("en-GB", DropboxLanguage.TAMIL))
-        assertEquals(DropboxLanguage.TAMIL, config.resolveLanguage("hi", DropboxLanguage.TAMIL))
-        val custom = config.copy(defaultLanguage = DropboxLanguage.SANSKRIT, allowFallbackLanguageSelection = false)
-        assertEquals(DropboxLanguage.SANSKRIT, custom.resolveLanguage("ml", DropboxLanguage.TAMIL))
-        assertEquals(DropboxLanguage.TAMIL, custom.resolveLanguage("ta", DropboxLanguage.ENGLISH))
+        assertEquals(DropboxLanguage.TAMIL, config.resolveLanguage("ta-IN"))
+        assertEquals(DropboxLanguage.SANSKRIT, config.resolveLanguage("sa"))
+        assertEquals(DropboxLanguage.ENGLISH, config.resolveLanguage("en-GB"))
+        val custom = config.copy(defaultLanguage = DropboxLanguage.SANSKRIT)
+        assertEquals(DropboxLanguage.SANSKRIT, custom.resolveLanguage("ml"))
+        assertEquals(DropboxLanguage.SANSKRIT, custom.resolveLanguage("hi"))
+        assertEquals(DropboxLanguage.TAMIL, custom.resolveLanguage("ta"))
+        assertEquals(DropboxLanguage.ENGLISH, custom.resolveLanguage("en"))
+        assertEquals(DropboxLanguage.SANSKRIT, custom.resolveLanguage(null))
     }
 
     @Test fun rejectsUnsafeConfigurations() {
