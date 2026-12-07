@@ -1,5 +1,7 @@
 # Publishing
 
+For the step-by-step maintainer workflow, exact secret value formats, new-version commands and JitPack troubleshooting, see the [release runbook](RELEASE-RUNBOOK.md).
+
 The release version is centralized as `arVersion` in `gradle.properties`. These are the proposed first-release coordinates. Anonymous availability depends on a successful public release.
 
 | Artifact | Maven Central | JitPack |

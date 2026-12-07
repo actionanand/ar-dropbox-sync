@@ -1,0 +1,140 @@
+# Maintainer release runbook
+
+This guide describes the public Android library's release process. It contains secret names and value formats only, never actual credentials.
+
+## 1. One-time setup
+
+- Verify the `io.github.actionanand` namespace and the `io.github.actionanand.ar` group in [Central Portal](https://central.sonatype.com/publishing/namespaces).
+- Generate a publishing user token in Central Portal. Use its two generated fields, not your website login password or the combined Base64 credential.
+- Generate or recover an OpenPGP signing key on a trusted workstation; publish the **public** key and test independent retrieval. See [Signing key management](SIGNING-KEYS.md) for generation, export, encrypted backup, recovery and rotation.
+- Set the four repository secrets at Settings > Secrets and variables > Actions. The release job uses the `maven-central` environment; an environment secret of the same name overrides a repository secret.
+
+| Repository secret | Exact value type | Gradle environment variable |
+| --- | --- | --- |
+| MAVEN_CENTRAL_USERNAME | Generated Central Portal token username | ORG_GRADLE_PROJECT_mavenCentralUsername |
+| MAVEN_CENTRAL_PASSWORD | Generated Central Portal token password | ORG_GRADLE_PROJECT_mavenCentralPassword |
+| MAVEN_CENTRAL_SIGNING_KEY | Complete ASCII-armored OpenPGP private key export, including BEGIN/END lines | ORG_GRADLE_PROJECT_signingInMemoryKey |
+| MAVEN_CENTRAL_SIGNING_PASSWORD | Original private signing-key passphrase, not encrypted backup archive passphrase | ORG_GRADLE_PROJECT_signingInMemoryKeyPassword |
+
+Set or replace values from a trusted terminal; enter token fields and passphrase at the interactive prompts. Never paste credentials into commands, documentation, source or logs.
+
+```bash
+gh auth status
+REPO=actionanand/ar-dropbox-sync
+gh secret set MAVEN_CENTRAL_USERNAME --repo "$REPO"
+gh secret set MAVEN_CENTRAL_PASSWORD --repo "$REPO"
+GPG_KEY=YOUR_FULL_PRIMARY_FINGERPRINT
+set -o pipefail
+gpg --armor --export-secret-keys "$GPG_KEY" | gh secret set MAVEN_CENTRAL_SIGNING_KEY --repo "$REPO"
+gh secret set MAVEN_CENTRAL_SIGNING_PASSWORD --repo "$REPO"
+gh secret list --repo "$REPO"
+```
+
+The secret list shows names only. The private key signs release binaries and metadata, and the public key permits verification. The Portal token authorizes the upload. The encrypted backup archive is for recovery, not a CI secret. Keep passphrases separate from the backup and do not commit private material, even to a private source repository.
+
+GitHub Actions receives these values at runtime and installs Java 17, Gradle and Android SDK itself. After setup, any authenticated machine with Git and GitHub CLI can create tags and dispatch workflows. Dispatching by repository and ref does not require a local clone, GPG, JDK, Android SDK, or Central credentials. Local Gradle builds do require a suitable Java and Android environment. Do not run local publishing commands in addition to CI.
+
+## 2. Prepare a new version
+
+The sole source of the library version is `arVersion` in `gradle.properties`. For example, after 1.0.0 use 1.0.1 for a compatible fix, 1.1.0 for compatible features or 2.0.0 for breaking changes. Update CHANGELOG.md and versioned installation examples as needed, commit on a feature branch, review and validate, then merge to master. Never overwrite a published version or move its tag.
+
+From the repository root:
+
+```bash
+git switch master
+git pull --ff-only origin master
+git status --short
+git log -1 --oneline
+grep '^arVersion=' gradle.properties
+gh workflow run validate.yml --ref master
+gh run list --workflow validate.yml --branch master --limit 5
+# Use the actual run ID displayed:
+gh run watch RUN_ID --exit-status
+```
+
+Require a clean working tree and successful validation of the exact commit to be tagged, including unit tests, lint, translations, emulator tests, Maven-local artifacts and minified consumer builds. Complete live Dropbox checks with test data before release. The automatic push workflow may already be running; avoid duplicate validation runs.
+
+## 3. Tag and create the GitHub Release
+
+Read the centralized version, verify the intended clean commit and ensure the tag does not already exist. In Bash:
+
+```bash
+VERSION=$(sed -n 's/^arVersion=//p' gradle.properties | tr -d '\r')
+printf 'Release version: %s\n' "$VERSION"
+git ls-remote --tags origin "refs/tags/$VERSION"
+# Only continue if the version is correct, validation passed and the tag is absent.
+git tag -a "$VERSION" -m "AR Dropbox Sync $VERSION"
+git push origin "refs/tags/$VERSION"
+gh release create "$VERSION" --verify-tag --title "AR Dropbox Sync $VERSION" --notes-file CHANGELOG.md
+```
+
+The tag must equal the plain numeric version (no v prefix). For a retry of an existing tag, verify it points to the intended commit; do not recreate the tag or release. A GitHub Release is not a Maven Central publication.
+
+## 4. Stage Maven Central
+
+```bash
+gh workflow run maven-central.yml --ref "$VERSION" --repo actionanand/ar-dropbox-sync
+gh run list --workflow maven-central.yml --repo actionanand/ar-dropbox-sync --limit 5
+gh run watch RUN_ID --repo actionanand/ar-dropbox-sync --exit-status
+```
+
+The job verifies the tag, builds/tests/lints, signs all four modules and submits the artifacts with `publishToMavenCentral -PcentralRelease --no-configuration-cache`. The Vanniktech plugin is configured with `automaticRelease = false`. A green workflow means staging succeeded, not that consumers can download the library.
+
+Open [Central Portal deployments](https://central.sonatype.com/publishing/deployments), verify the deployment contains the expected coordinates and version, wait for validation, and click Publish only after release gates pass. After the deployment is Published, check actual anonymous availability (indexing may lag). Example for 1.0.0:
+
+```bash
+VERSION=1.0.0
+for MODULE in dropbox-sync-compose dropbox-sync sync-core sync-crypto; do
+  curl -fsSL -o /dev/null "https://repo.maven.apache.org/maven2/io/github/actionanand/ar/$MODULE/$VERSION/$MODULE-$VERSION.pom" || break
+done
+```
+
+Verify AARs for the two Android modules, JARs for core and crypto, signatures and a clean consumer debug/release build with only google() and mavenCentral(). A POM probe alone does not prove the complete dependency graph resolves.
+
+If staging fails, inspect the job and Portal deployment details. Check token permissions/namespace, private key format, original signing passphrase, public key retrieval, and artifact metadata as applicable. Do not regenerate keys or rotate secrets without evidence. If a deployment already exists, inspect it before retrying to avoid duplicate uploads.
+
+## 5. JitPack: public repository, on-demand builds
+
+No JitPack account or token is necessary for ordinary anonymous resolution of this public repository. JitPack fetches the Git tag and builds it using the root `jitpack.yml`, Java 17, Android SDK setup script and `publishToMavenLocal -Pjitpack`. It does not use the Maven Central signing or upload secrets.
+
+1. Open [JitPack project lookup](https://jitpack.io/#actionanand/ar-dropbox-sync), find the release tag and request **Get it** if needed. A dependency request can also start the build. The first request may take time.
+2. Check the build status and actual JitPack build log, replacing the version below for later releases:
+
+```bash
+VERSION=1.0.0
+curl -fsSL --max-time 60 "https://jitpack.io/api/builds/com.github.actionanand/ar-dropbox-sync/$VERSION"
+curl -fsSL --max-time 120 "https://jitpack.io/com/github/actionanand/ar-dropbox-sync/$VERSION/build.log"
+```
+
+3. After JitPack's build succeeds, trigger or rerun the consumer verification:
+
+```bash
+gh workflow run jitpack.yml --ref "$VERSION" --repo actionanand/ar-dropbox-sync
+gh run list --workflow jitpack.yml --repo actionanand/ar-dropbox-sync --limit 5
+gh run watch RUN_ID --repo actionanand/ar-dropbox-sync --exit-status
+# To retry a failed consumer run instead:
+gh run rerun FAILED_RUN_ID --failed --repo actionanand/ar-dropbox-sync
+```
+
+The GitHub job is a consumer test; it does not upload binaries to JitPack. JitPack builds independently. A Gradle read timeout during the first request may mean the JitPack build has not finished. Check the provider status first. If needed, a future workflow revision can extend Gradle's HTTP timeouts (see [JitPack FAQ](https://docs.jitpack.io/faq/)). Sign in via GitHub only if you need maintainer controls such as rebuilding a failed JitPack build. No private repository permissions or JitPack secret are necessary for this public project. Do not rebuild a successfully published tag with changed source; use a new patch release.
+
+See [JitPack build docs](https://docs.jitpack.io/building/) and [API docs](https://docs.jitpack.io/api/).
+
+## 6. Consumer coordinates and verification
+
+| Module | Central group | JitPack group | Packaging |
+| --- | --- | --- | --- |
+| dropbox-sync-compose | io.github.actionanand.ar | com.github.actionanand.ar-dropbox-sync | AAR |
+| dropbox-sync | io.github.actionanand.ar | com.github.actionanand.ar-dropbox-sync | AAR |
+| sync-core | io.github.actionanand.ar | com.github.actionanand.ar-dropbox-sync | JAR |
+| sync-crypto | io.github.actionanand.ar | com.github.actionanand.ar-dropbox-sync | JAR |
+
+Choose one registry. Example Central dependency: `implementation("io.github.actionanand.ar:dropbox-sync-compose:1.0.0")`. Compose includes the other modules transitively. For JitPack use its group and add the JitPack Maven repository with a group filter. Consumers need no maintainer secrets. See [Installation](INSTALLATION.md).
+
+## 7. First-release operational record (8 December 2026, IST)
+
+- Version 1.0.0 tag and GitHub release created at `0a9d41f3a51f42fd3c0d8c805be97cbe06b5e532`.
+- [Master validation](https://github.com/actionanand/ar-dropbox-sync/actions/runs/47901975851) and [automatic master validation](https://github.com/actionanand/ar-dropbox-sync/actions/runs/47903676710) passed.
+- [Central staging](https://github.com/actionanand/ar-dropbox-sync/actions/runs/47902719776) passed. Portal final publication and anonymous resolution still require confirmation.
+- [JitPack consumer verification](https://github.com/actionanand/ar-dropbox-sync/actions/runs/47903357532) initially failed due to a read timeout retrieving the Compose POM. This is not an authentication error. Actual provider build result is not confirmed; inspect JitPack status/log before deciding whether a retry or new version is needed.
+- Live Dropbox verification is a separate release gate. A docs-only commit after tagging does not change the tagged source or require retagging.

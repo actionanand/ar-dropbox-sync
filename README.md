@@ -135,6 +135,7 @@ The [sample](sample-app/README.md) contains working application, Activity and ad
 | [Sample app](sample-app/README.md) | Keyless and live Dropbox examples |
 | [Architecture](documentation/ARCHITECTURE.md) | Modules, safety boundaries and concurrency |
 | [Publishing](documentation/PUBLISHING.md) | Release and consumption verification |
+| [Release runbook](documentation/RELEASE-RUNBOOK.md) | Secret formats, versioning, CI dispatch, Central approval and JitPack troubleshooting |
 | [Signing key management](documentation/SIGNING-KEYS.md) | Maintainer GPG setup, backup, recovery and rotation |
 | [CI and validation](documentation/CI-CD.md) | Automated checks and release gates |
 

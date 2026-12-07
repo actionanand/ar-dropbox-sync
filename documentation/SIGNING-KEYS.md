@@ -132,4 +132,4 @@ Enter token username, token password and the original signing-key passphrase at 
 - A lost private key cannot be reconstructed from the public key. Restore the verified backup or replace the key and revoke the old one if possible.
 - Key rotation does not require changing Maven coordinates or rewriting existing published versions. Revocation can affect verification of older signatures.
 
-See [Publishing](PUBLISHING.md) for release gates. Official references: [Central PGP requirements](https://central.sonatype.org/publish/requirements/gpg/), [GnuPG documentation](https://gnupg.org/documentation/manuals/gnupg/), and [GitHub CLI secret set](https://cli.github.com/manual/gh_secret_set).
+See [Publishing](PUBLISHING.md) for release gates and the [release runbook](RELEASE-RUNBOOK.md) for secret formats and routine deployment commands. Official references: [Central PGP requirements](https://central.sonatype.org/publish/requirements/gpg/), [GnuPG documentation](https://gnupg.org/documentation/manuals/gnupg/), and [GitHub CLI secret set](https://cli.github.com/manual/gh_secret_set).
