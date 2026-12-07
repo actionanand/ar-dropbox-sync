@@ -31,4 +31,4 @@ Existing consumers that relied on the former three-backup or `/ar-backups` defau
 
 ## UI language
 
-No independent language setting is required in `DropboxSyncConfig`. The optional Compose UI follows the active host resource locale. English, Tamil and Sanskrit are bundled; other languages use Android resource fallback. See [Localization](LOCALIZATION.md) for host configuration and new-language contributions.
+The optional Compose UI follows a supported primary host locale. `defaultLanguage` (default `DropboxLanguage.ENGLISH`) controls unsupported-language fallback, and `allowFallbackLanguageSelection` (default true) enables a persisted user choice in the panel only for unsupported host languages. When false, the configured fallback is fixed. Supported host languages always take priority. English, Tamil and Sanskrit are bundled. See [Localization](LOCALIZATION.md) for host configuration and new-language contributions.

@@ -66,4 +66,4 @@ The Compose schedule panel exposes immediate sync icons on Daily and Weekly rows
 
 ## Localization
 
-The Compose artifact includes English, Tamil and Sanskrit. It automatically follows the consuming app's resource locale. See the [localization guide](LOCALIZATION.md) for per-app and device-default language configuration, host label/error overrides, adapter messages, resource packaging and adding languages.
+The Compose artifact includes English, Tamil and Sanskrit. It automatically follows the consuming app's supported primary locale; unsupported languages use English by default or a configurable fallback, with optional user selection. See the [localization guide](LOCALIZATION.md) for per-app and device-default language configuration, host label/error overrides, adapter messages, resource packaging and adding languages.

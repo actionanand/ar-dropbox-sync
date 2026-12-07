@@ -105,4 +105,7 @@
     <string name="ar_dropbox_day_friday_short">வெள்</string>
     <string name="ar_dropbox_day_saturday">சனி</string>
     <string name="ar_dropbox_day_saturday_short">சனி</string>
+    <string name="ar_dropbox_language">Dropbox மொழி</string>
+    <string name="ar_dropbox_language_fallback">உங்கள் செயலியின் மொழி இங்கு ஆதரிக்கப்படவில்லை. Dropbox பகுதிக்கு மட்டும் ஒரு மொழியைத் தேர்ந்தெடுக்கவும்.</string>
+    <string name="ar_dropbox_language_reset">செயலி அமைத்த இயல்புநிலை மொழியைப் பயன்படுத்து</string>
 </resources>

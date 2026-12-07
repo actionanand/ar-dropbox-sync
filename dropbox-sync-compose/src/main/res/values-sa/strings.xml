@@ -105,4 +105,7 @@
     <string name="ar_dropbox_day_friday_short">शुक्र</string>
     <string name="ar_dropbox_day_saturday">शनिवासरः</string>
     <string name="ar_dropbox_day_saturday_short">शनि</string>
+    <string name="ar_dropbox_language">Dropbox-भाषा</string>
+    <string name="ar_dropbox_language_fallback">भवतः अनुप्रयोगस्य भाषा अत्र समर्थिता नास्ति। केवलं Dropbox-विभागाय भाषां चिनोतु।</string>
+    <string name="ar_dropbox_language_reset">अनुप्रयोगनिर्दिष्टां पूर्वनिर्धारितभाषां प्रयुङ्क्ताम्</string>
 </resources>

@@ -41,6 +41,19 @@ class ConfigPolicyTest {
         assertFailsWith<IllegalArgumentException> { config.copy(appFolderName = "Apps/Notes") }
     }
 
+    @Test fun languagePolicyUsesPrimaryHostLanguageOrConfiguredFallback() {
+        val config = DropboxSyncConfig("Example")
+        assertEquals(DropboxLanguage.ENGLISH, config.resolveLanguage("hi-IN"))
+        assertEquals(DropboxLanguage.ENGLISH, config.resolveLanguage(null))
+        assertEquals(DropboxLanguage.TAMIL, config.resolveLanguage("ta-IN", DropboxLanguage.ENGLISH))
+        assertEquals(DropboxLanguage.SANSKRIT, config.resolveLanguage("sa", DropboxLanguage.TAMIL))
+        assertEquals(DropboxLanguage.ENGLISH, config.resolveLanguage("en-GB", DropboxLanguage.TAMIL))
+        assertEquals(DropboxLanguage.TAMIL, config.resolveLanguage("hi", DropboxLanguage.TAMIL))
+        val custom = config.copy(defaultLanguage = DropboxLanguage.SANSKRIT, allowFallbackLanguageSelection = false)
+        assertEquals(DropboxLanguage.SANSKRIT, custom.resolveLanguage("ml", DropboxLanguage.TAMIL))
+        assertEquals(DropboxLanguage.TAMIL, custom.resolveLanguage("ta", DropboxLanguage.ENGLISH))
+    }
+
     @Test fun rejectsUnsafeConfigurations() {
         assertFailsWith<IllegalArgumentException> { DropboxSyncConfig("Example", "db-invalid") }
         assertFailsWith<IllegalArgumentException> { DropboxSyncConfig("Example", managedDirectory = "/one/../other") }
