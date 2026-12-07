@@ -7,6 +7,7 @@ The library is under development. Installation coordinates are proposed for the 
 - [Integration guide](documentation/INTEGRATION-GUIDE.md)
 - [Dropbox setup](documentation/DROPBOX-SETUP.md)
 - [Configuration reference](documentation/CONFIGURATION.md)
+- [Localization: English, Tamil, Sanskrit and adding languages](documentation/LOCALIZATION.md)
 - [Migration guide](documentation/LOCAL-TELL-MIGRATION.md)
 - [Publishing and artifact coordinates](documentation/PUBLISHING.md)
 - [Validation results](documentation/TEST-REPORT.md)

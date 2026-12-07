@@ -28,3 +28,7 @@ The installed package, App Key and namespace identify the saved authorization. T
 The limit covers each encoded or downloaded backup. The adapter also needs its own bounds for snapshots and serialization. Allow for more than one in-memory copy when encoding, verifying or encrypting large backups.
 
 Existing consumers that relied on the former three-backup or `/ar-backups` defaults must explicitly configure those values. Manual files outside the managed folder are not scanned or deleted. In root mode, ownership checks still protect unowned files.
+
+## UI language
+
+No independent language setting is required in `DropboxSyncConfig`. The optional Compose UI follows the active host resource locale. English, Tamil and Sanskrit are bundled; other languages use Android resource fallback. See [Localization](LOCALIZATION.md) for host configuration and new-language contributions.

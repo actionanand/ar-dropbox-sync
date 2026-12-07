@@ -24,7 +24,6 @@ import androidx.compose.ui.unit.dp
 import com.actionanand.ar.dropboxsync.*
 import java.time.DayOfWeek
 import java.time.LocalTime
-import java.time.format.TextStyle
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -71,7 +70,7 @@ fun DropboxScheduleDialog(
                 if (frequency == BackupFrequency.WEEKLY) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(label(R.string.ar_dropbox_weekday), style = MaterialTheme.typography.labelLarge)
-                        WeekdaySelector(day, locale, true) { day = it }
+                        WeekdaySelector(day, locale, true, label) { day = it }
                     }
                 }
                 Choice(label(R.string.ar_dropbox_network), network, BackupNetwork.entries, { network = it }) {
@@ -95,7 +94,8 @@ fun DropboxScheduleDialog(
 /** Compact, locale-ordered weekday chips. Selection follows the host Material theme. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun WeekdaySelector(selected: DayOfWeek, locale: Locale, enabled: Boolean, onSelect: (DayOfWeek) -> Unit) {
+internal fun WeekdaySelector(selected: DayOfWeek, locale: Locale, enabled: Boolean,
+    label: @Composable (Int) -> String, onSelect: (DayOfWeek) -> Unit) {
     val first = WeekFields.of(locale).firstDayOfWeek
     FlowRow(
         modifier = Modifier.fillMaxWidth().selectableGroup(),
@@ -103,12 +103,12 @@ internal fun WeekdaySelector(selected: DayOfWeek, locale: Locale, enabled: Boole
         verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
         (0L until 7L).map { first.plus(it) }.forEach { day ->
-            val name = day.getDisplayName(TextStyle.FULL, locale)
+            val name = label(day.resource(short = false))
             FilterChip(
                 selected = day == selected,
                 enabled = enabled,
                 onClick = { onSelect(day) },
-                label = { Text(day.getDisplayName(TextStyle.SHORT, locale)) },
+                label = { Text(label(day.resource(short = true))) },
                 modifier = Modifier.semantics { contentDescription = name },
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = MaterialTheme.colorScheme.primary,
@@ -160,7 +160,8 @@ fun DropboxPasswordDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(label(R.string.ar_dropbox_recovery))
                 if (confirmPassword) Text(if (minimumPasswordLength == null) label(R.string.ar_dropbox_password_rule)
-                    else label(R.string.ar_dropbox_password_minimum).format(minimumPasswordLength))
+                    else String.format(LocalConfiguration.current.locales[0] ?: Locale.getDefault(),
+                        label(R.string.ar_dropbox_password_minimum), minimumPasswordLength))
                 if (oldPassword) PasswordField(current, { current = it }, label(R.string.ar_dropbox_old_password), label)
                 PasswordField(value, { value = it }, label(R.string.ar_dropbox_password), label)
                 if (confirmPassword) PasswordField(repeated, { repeated = it }, label(R.string.ar_dropbox_confirmation), label)
@@ -209,4 +210,14 @@ private fun PasswordField(value: String, onChange: (String) -> Unit, title: Stri
         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
             keyboardType = androidx.compose.ui.text.input.KeyboardType.Password,
         ))
+}
+
+internal fun DayOfWeek.resource(short: Boolean): Int = when (this) {
+    DayOfWeek.SUNDAY -> if (short) R.string.ar_dropbox_day_sunday_short else R.string.ar_dropbox_day_sunday
+    DayOfWeek.MONDAY -> if (short) R.string.ar_dropbox_day_monday_short else R.string.ar_dropbox_day_monday
+    DayOfWeek.TUESDAY -> if (short) R.string.ar_dropbox_day_tuesday_short else R.string.ar_dropbox_day_tuesday
+    DayOfWeek.WEDNESDAY -> if (short) R.string.ar_dropbox_day_wednesday_short else R.string.ar_dropbox_day_wednesday
+    DayOfWeek.THURSDAY -> if (short) R.string.ar_dropbox_day_thursday_short else R.string.ar_dropbox_day_thursday
+    DayOfWeek.FRIDAY -> if (short) R.string.ar_dropbox_day_friday_short else R.string.ar_dropbox_day_friday
+    DayOfWeek.SATURDAY -> if (short) R.string.ar_dropbox_day_saturday_short else R.string.ar_dropbox_day_saturday
 }

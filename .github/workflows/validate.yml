@@ -24,6 +24,7 @@ jobs:
           accept-android-sdk-licenses: 'true'
           log-accepted-android-sdk-licenses: 'false'
           packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+      - run: python3 scripts/validate-translations.py
       - run: bash gradlew test lint assembleDebug assembleRelease :dropbox-sync:assembleDebugAndroidTest :sample-app:assembleDebugAndroidTest
       - run: bash gradlew publishToMavenLocal -Dmaven.repo.local="$RUNNER_TEMP/ar-m2"
       - run: bash scripts/validate-artifacts.sh "$RUNNER_TEMP/ar-m2"

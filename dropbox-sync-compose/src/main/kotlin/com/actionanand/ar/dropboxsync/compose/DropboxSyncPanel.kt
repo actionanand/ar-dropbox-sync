@@ -16,7 +16,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import java.time.ZonedDateTime
-import java.time.format.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.geometry.Offset
@@ -45,7 +44,7 @@ fun DropboxSyncPanel(
     activity: Activity,
     modifier: Modifier = Modifier,
     label: @Composable (Int) -> String = { stringResource(it) },
-    errorLabel: ((SyncError) -> String)? = null,
+    errorLabel: ((SyncError) -> String?)? = null,
     onRestore: (RestoreReport) -> Unit = {},
     showEnableControl: Boolean = true,
 ) {
@@ -140,7 +139,7 @@ fun DropboxSyncPanel(
                 state.lastRestoredAt?.let { Text(label(R.string.ar_dropbox_last_restored) + ": " + displayTime(it, locale), style = small) }
                 Text(label(R.string.ar_dropbox_backup_mode), fontWeight = FontWeight.SemiBold)
                 val timeText = state.schedule.time.format(DateTimeFormatter.ofPattern("h:mm a", locale))
-                val dayText = state.schedule.weekday.getDisplayName(TextStyle.FULL, locale)
+                val dayText = label(state.schedule.weekday.resource(short = false))
                 val next = SyncPolicy.nextWindow(state.schedule, ZonedDateTime.now())
                 Column(Modifier.selectableGroup()) {
                 for (frequency in BackupFrequency.entries) {
@@ -154,8 +153,8 @@ fun DropboxSyncPanel(
                             Text(when (frequency) {
                                 BackupFrequency.OFF -> label(R.string.ar_dropbox_off_help)
                                 BackupFrequency.MANUAL -> label(R.string.ar_dropbox_manual_help)
-                                BackupFrequency.DAILY -> label(R.string.ar_dropbox_daily_help).format(timeText)
-                                BackupFrequency.WEEKLY -> label(R.string.ar_dropbox_weekly_help).format(dayText, timeText)
+                                BackupFrequency.DAILY -> String.format(locale, label(R.string.ar_dropbox_daily_help), timeText)
+                                BackupFrequency.WEEKLY -> String.format(locale, label(R.string.ar_dropbox_weekly_help), dayText, timeText)
                             }, style = small)
                             if (chosen && next != null) Text(label(R.string.ar_dropbox_next_backup) + ": " +
                                 displayTime(next.toInstant().toEpochMilli(), locale), style = small)
@@ -173,7 +172,7 @@ fun DropboxSyncPanel(
                     if (frequency == BackupFrequency.WEEKLY && chosen) {
                         Column(Modifier.padding(start = 32.dp, bottom = 6.dp)) {
                             Text(label(R.string.ar_dropbox_weekday), style = MaterialTheme.typography.labelMedium)
-                            WeekdaySelector(state.schedule.weekday, locale, !state.busy) { day ->
+                            WeekdaySelector(state.schedule.weekday, locale, !state.busy, label) { day ->
                                 scope.launch { sync.setSchedule(state.schedule.copy(weekday = day)) }
                             }
                         }
