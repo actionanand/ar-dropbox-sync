@@ -96,6 +96,7 @@ fun DropboxSyncPanel(
                     state.diagnostic != null -> R.string.ar_dropbox_status_failed
                     state.change?.decision == SyncDecision.CONFLICT -> R.string.ar_dropbox_conflict
                     state.change?.decision == SyncDecision.RESTORE_AVAILABLE -> R.string.ar_dropbox_restore_available
+                    state.change?.decision == SyncDecision.CURRENT && state.change?.remote == null && !state.localDirty -> R.string.ar_dropbox_status_no_backup
                     state.change?.decision == SyncDecision.CURRENT && !state.localDirty -> R.string.ar_dropbox_status_current
                     state.localDirty -> R.string.ar_dropbox_local_changes
                     else -> R.string.ar_dropbox_status_unchecked

@@ -14,7 +14,11 @@ class BackupEngineTest {
     })
 
     @Test fun emptyLocalAndRemoteAreCurrent() = runBlocking {
-        assertEquals(SyncDecision.CURRENT, engine.sync(null).check.decision)
+        val outcome = engine.sync(null)
+        assertEquals(SyncDecision.CURRENT, outcome.check.decision)
+        assertNull(outcome.check.remote)
+        assertNull(outcome.uploaded)
+        assertNull(journal.value.lastSuccessAt)
         assertTrue(remote.files.isEmpty())
     }
 

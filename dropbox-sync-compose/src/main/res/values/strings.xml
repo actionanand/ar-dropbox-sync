@@ -46,6 +46,7 @@
     <string name="ar_dropbox_hide_password">Hide password</string>
     <string name="ar_dropbox_account_connected">Connected to Dropbox:</string>
     <string name="ar_dropbox_status_current">Up to date</string>
+    <string name="ar_dropbox_status_no_backup">No backup yet — nothing to back up</string>
     <string name="ar_dropbox_status_unchecked">Not yet checked</string>
     <string name="ar_dropbox_status_failed">Sync needs attention</string>
     <string name="ar_dropbox_never">Never</string>
