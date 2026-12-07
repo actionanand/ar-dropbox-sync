@@ -13,7 +13,7 @@ Declare `google()` and `mavenCentral()`. For JitPack, also declare `maven("https
 
 ## Maven Central
 
-Verify namespace ownership in Central Portal for io.github.actionanand and permission for the .ar subgroup. Confirm current Portal terms and requirements. Create a Publisher Portal token. Create an OpenPGP signing key and distribute its public key. Protect the GitHub environment `maven-central` with release reviewers.
+Verify namespace ownership in Central Portal for io.github.actionanand and permission for the .ar subgroup. Confirm current Portal terms and requirements. Create a Publisher Portal token. Create an OpenPGP signing key and distribute its public key. Protect the GitHub environment `maven-central` with release reviewers where available. See [Signing key management](SIGNING-KEYS.md) for key generation, backups, recovery and CI secrets.
 
 | GitHub secret | Purpose |
 | --- | --- |
