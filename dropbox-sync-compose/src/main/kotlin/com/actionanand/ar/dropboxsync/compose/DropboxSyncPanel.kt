@@ -173,7 +173,7 @@ fun DropboxSyncPanel(
                     if (frequency == BackupFrequency.WEEKLY && chosen) {
                         Column(Modifier.padding(start = 32.dp, bottom = 6.dp)) {
                             Text(label(R.string.ar_dropbox_weekday), style = MaterialTheme.typography.labelMedium)
-                            WeekdayRadioSelector(state.schedule.weekday, locale, !state.busy) { day ->
+                            WeekdaySelector(state.schedule.weekday, locale, !state.busy) { day ->
                                 scope.launch { sync.setSchedule(state.schedule.copy(weekday = day)) }
                             }
                         }
