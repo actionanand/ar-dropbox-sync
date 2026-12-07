@@ -23,4 +23,4 @@ Rotation saves the proposed password in a separate encrypted vault record. A dur
 
 Setup and rotation can save pending local state with the schedule OFF. Enable manual or scheduled sync and run sync to complete the upload. A deferred rotation returns `PENDING_UPLOAD`. Setting a password also queues an encryption upgrade when the current plaintext snapshot contains identical data.
 
-Review the managed folder when a receipt cannot be verified. Abandoning a pending upload keeps remote files and discards the proposed password. A verified rotation must be reconciled through sync. Ordinary encrypted retention still requires verified ownership and the ability to read a candidate with the active password.
+Review the managed folder when a receipt cannot be verified. Abandoning a pending upload keeps remote files and discards the proposed password. A verified rotation must be reconciled through sync. Encrypted retention requires candidate eligibility under the configured retention scope and the ability to verify the retained and candidate backups with the active password. Older backups encrypted with different passwords remain protected.

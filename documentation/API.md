@@ -1,0 +1,62 @@
+# Android facade API
+
+Import `com.actionanand.ar.dropboxsync.*`. Initialize `DropboxSync<T>` once per stable storage namespace from Application.onCreate. Register the same adapter for background work.
+
+| Operation | Purpose |
+| --- | --- |
+| initialize(context, config, adapter, ...) | Register the process-scoped instance; optional legacy mapping, previous naming and test provider |
+| state | StateFlow of connection, schedule, busy/stage, backups, change, restore, password, timestamps and diagnostics |
+| connect(activity) | Start OAuth from a user action |
+| finishAuthorization() | Handle pending OAuth on Activity resume |
+| refreshConnection() | Verify a saved session |
+| disconnect() | Invalidate work/session, best-effort revoke, clear local credentials; does not delete data |
+| setEnabled(enabled) | Persist feature switch and adjust work |
+| setSchedule(schedule) | Persist frequency, preferred time/day and network |
+| cancelPendingWork() | Cancel instance work |
+| checkForChanges() | Read-only comparison |
+| listBackups() | Read-only metadata, newest first |
+| syncNow() | Safe comparison-based sync |
+| manualBackup() | Force new backup only when comparison permits |
+| enqueueSync() | Durable WorkManager request |
+| keepLocal(conflict) | Explicit conflict resolution using current reviewed ticket |
+| previewRestore(file, password) | Validate/decode and return an in-memory restore ticket |
+| restore(ticket, mode) | Apply explicit MERGE or REPLACE transaction |
+| dismissRestore(ticket) | Clear exact prepared ticket without data changes |
+| claimAutomaticRestoreOffer(file) | UI-only one-time offer marker for empty-device restore |
+| setBackupPassword(password, confirmation) | Set/adopt a password |
+| changeBackupPassword(old, next, confirmation) | Rotate with durable receipt verification |
+| abandonPendingUpload() | Explicitly abandon ambiguous pending receipt after review, without deleting files |
+
+Operations are suspending unless initialization, state access, cancellation or the UI offer marker. Call from coroutines; the facade handles I/O. Do not block the main thread.
+
+## Results and conflict handling
+
+```kotlin
+when (val result = sync.syncNow()) {
+    is SyncResult.Success -> {
+        val outcome = result.value
+        when (outcome.check.decision) {
+            SyncDecision.CURRENT -> { /* verified current */ }
+            SyncDecision.UPLOAD -> { /* local changes still pending */ }
+            SyncDecision.RESTORE_AVAILABLE -> { /* offer review */ }
+            SyncDecision.CONFLICT -> { /* offer explicit resolution */ }
+        }
+        // cleanupWarning may coexist with a successful backup.
+    }
+    is SyncResult.Failure -> {
+        // Map result.error to a localized message. Respect retryAfterMillis.
+    }
+}
+```
+
+A successful result does not always mean an upload happened. Show timestamps from state rather than fabricating success. A cleanup warning means retention is incomplete, not that the already-verified backup failed.
+
+For a restore, select an exact BackupFile from listBackups or the current comparison. Call previewRestore, display its summary/details and allowed modes, then restore with the returned ticket only after consent. Tickets bind to the session, remote listing and local fingerprint; do not serialize them. On LOCAL_CHANGED or REMOTE_CHANGED, obtain a fresh preview. On PASSWORD_REQUIRED ask for the original backup password and retry preview. Clear password CharArrays after use, including on failure. A local restore does not automatically upload data; follow with an explicit sync if desired.
+
+For keep-local, use the ConflictTicket from the current ChangeCheck and pass it to keepLocal after confirmation. Never fabricate a ticket or treat a conflict as an ordinary upload.
+
+## Error handling
+
+Use typed SyncError values internally; never display enum names, stack traces, paths, tokens or raw provider responses. Network/rate limits can be retried with backoff. Authorization errors require reconnecting; permission and quota failures need user action. Invalid, oversized or unsupported encrypted files must not be treated as empty. Pending uploads require reconciliation; abandonment is explicit. Storage errors require retry or repair. Session changes/cancellation invalidate in-flight review.
+
+Use the optional Compose panel's label/errorLabel hooks for host-specific messages. A null errorLabel result falls back to the library translation. The host owns adapter-generated preview and completion text.

@@ -39,3 +39,25 @@ To enable password workflows in the live sample, add `-PsampleEncryption=true` t
 Set `appFolderName` to the App Console folder name for display. The Dropbox API already scopes paths to the authorized App Folder: omit `managedDirectory` to store backups at that root or specify an optional relative subfolder. Do not prepend `/Apps/<name>` to the API path.
 
 For automatic cleanup across devices, reserve a non-root subfolder exclusively for managed backups and set `retentionScope = RetentionScope.MANAGED_DIRECTORY` with a positive retention count. Manual exports outside that folder are not touched. Keep the default `OWNED_ONLY` policy when the folder is shared with manual files.
+
+
+## Host Gradle wiring example
+
+Use a single source for the public key and callback scheme in app/build.gradle.kts:
+
+```kotlin
+val dropboxKey = providers.environmentVariable("DROPBOX_APP_KEY")
+    .orElse(providers.gradleProperty("dropboxAppKey"))
+    .orElse("").get()
+require(dropboxKey.matches(Regex("[a-z0-9]{15}")))
+
+android {
+    buildFeatures { buildConfig = true }
+    defaultConfig {
+        buildConfigField("String", "DROPBOX_APP_KEY", "\"$dropboxKey\"")
+        manifestPlaceholders["dropboxCallbackScheme"] = "db-$dropboxKey"
+    }
+}
+```
+
+Use the manifest declaration above, and verify INTERNET and ACCESS_NETWORK_STATE in the merged manifest. Supply the actual key through your build environment (not an App Secret). For debug/release variants sharing a key, callback routing may be ambiguous when both are installed. Prefer a separate test registration where possible. Reauthorize when scopes change. Review Dropbox's current production-app approval/limits before distributing a live app; the library cannot grant app registration approval.

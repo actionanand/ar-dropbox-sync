@@ -9,3 +9,5 @@ Normal CI uses synthetic data and public dependencies. Live Dropbox verification
 Every GitHub Actions Android job sets up command-line tools and installs SDK 36 with the Android setup action. The standalone JitPack build installs the same SDK packages under the build user's home and handles license prompts before running Gradle.
 
 See [publishing](PUBLISHING.md) and [actual test results](TEST-REPORT.md).
+
+Release gates: all validation jobs must be green on the exact release commit; confirm a clean anonymous dependency build after publication. A failed dependency-resolution step is not a passing test run. Tag and registry publication are distinct from building artifacts locally.

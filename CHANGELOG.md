@@ -1,12 +1,14 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 (unreleased)
 
-- Independent Kotlin Android API for Dropbox account connections, sync, and confirmed restore.
-- Optional portable password-encrypted backup envelope and Keystore-backed device storage.
-- WorkManager scheduling, optional Material 3 components, and a synthetic notes sample.
-- Maven Central and JitPack build and validation configuration.
-- After a confirmed conflict restore or merge, the next safe sync appends a resolved snapshot so other devices can see it. Reconciliation preserves the existing backups.
-- GitHub Actions installs the Android SDK explicitly, and the standalone JitPack build bootstraps Google command-line tools and handles SDK licenses non-interactively.
-- Repository attributes enforce LF for source and build files and CRLF checkout for Windows batch files.
-- Local validation passed 42 unit tests, four Android API 26 instrumentation tests, lint, release assembly, and Maven-local sample consumption.
+- Independent Kotlin Android Dropbox facade and optional Material 3 UI.
+- OAuth PKCE, account-scoped secure state, revision/hash verification, explicit restore and conflict handling, pending upload recovery.
+- Manual/daily/weekly/off, configurable network, local time and day.
+- Optional managed directory, custom file naming and size limit; unlimited by default, fixed-name single backup, configurable newest-N retention with safe opt-in directory scope.
+- Optional password-protected backups and rotation, configurable minimum password length.
+- Host locale following with English, Tamil and Sanskrit; developer-configurable fallback.
+- Localized review and error messages, backup metadata cards, standard sync icons and accessible weekday selection.
+- Synthetic notes sample, fake transport, JVM/Android tests and Maven Central/JitPack publishing setup.
+
+Publication and latest CI verification pending.

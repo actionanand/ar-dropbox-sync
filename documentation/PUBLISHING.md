@@ -13,7 +13,7 @@ Declare `google()` and `mavenCentral()`. For JitPack, also declare `maven("https
 
 ## Maven Central
 
-Confirm free publishing eligibility and verify `io.github.actionanand` in the Portal for permission to publish in the `.ar` subgroup. Create a Publisher Portal token. Create an OpenPGP signing key and distribute its public key. Protect the GitHub environment `maven-central` with release reviewers.
+Verify namespace ownership in Central Portal for io.github.actionanand and permission for the .ar subgroup. Confirm current Portal terms and requirements. Create a Publisher Portal token. Create an OpenPGP signing key and distribute its public key. Protect the GitHub environment `maven-central` with release reviewers.
 
 | GitHub secret | Purpose |
 | --- | --- |
@@ -42,3 +42,30 @@ bash gradlew :sample-app:assembleDebug :sample-app:assembleRelease -PconsumeLoca
 JitPack runs a Maven-local install with its multi-module group. After an approved public tag exists, dispatch the JitPack verification workflow to build the sample with anonymous dependencies. Verify real Central Portal and JitPack availability at release time.
 
 [Central Portal setup](https://central.sonatype.org/register/central-portal/) · [Namespace registration](https://central.sonatype.org/register/namespace/) · [JitPack multi-module builds](https://docs.jitpack.io/building/) · [Portal Gradle plugin](https://vanniktech.github.io/gradle-maven-publish-plugin/central/)
+
+
+## Release checklist (maintainer)
+
+1. Ensure the exact candidate commit passes all CI jobs, including emulator, lint, translations, publication smoke tests and minified consumer builds.
+2. Review API defaults, docs, license, changelog and release version. Complete live Dropbox tests for OAuth, restore, retention and account changes using test data. Do not claim registry availability from Maven-local smoke tests.
+3. Merge the reviewed commit into the default branch. Verify its commit and clean CI before creating the immutable version tag. The version/tag must be exactly 1.0.0 (no v prefix).
+4. On a trusted machine with Git and authenticated GitHub CLI:
+
+```sh
+git switch master
+git pull --ff-only origin master
+git status --short
+git tag -a 1.0.0 -m "AR Dropbox Sync 1.0.0"
+git push origin refs/tags/1.0.0
+gh release create 1.0.0 --verify-tag --title "AR Dropbox Sync 1.0.0" --notes-file CHANGELOG.md
+gh workflow run jitpack.yml --ref 1.0.0
+gh workflow run maven-central.yml --ref 1.0.0
+```
+
+Only dispatch Central after the environment and signing secrets are configured. Inspect staging and validation; approve publication manually in Central Portal. Verify JitPack from a clean anonymous consumer; first resolution may trigger its build. Verify Central from a clean consumer after publication/indexing. Confirm all four modules resolve transitively. Never rewrite a published version; use a new patch version for fixes.
+
+5. Update README release status only after verifying actual availability. Consumers select one registry and do not need Portal or GitHub credentials.
+
+## Source checkout consumption
+
+For local development before publication, use an explicit composite build in your host settings or publish to an isolated Maven-local directory, as above. The group is io.github.actionanand.ar and version is arVersion. For a composite build use dependency substitution for all four modules (dropbox-sync, dropbox-sync-compose, sync-core, sync-crypto). Do not require a sibling checkout in ordinary published-dependency builds.

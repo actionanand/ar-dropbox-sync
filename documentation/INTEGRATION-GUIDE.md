@@ -62,7 +62,7 @@ DropboxSyncPanel(sync = app.dropbox, activity = this)
 
 The panel inherits Material 3. Supply a label resolver for translated resources and an error label function to customize typed errors. `DropboxConnectionControls`, `DropboxBackupList`, `DropboxScheduleDialog`, `DropboxRestoreDialog` and `DropboxPasswordDialog` are individually reusable. A View-based or Compose application can use the facade directly. Keep credential and password text out of saved instance state, diagnostics, and analytics.
 
-The Compose schedule panel exposes immediate sync icons on Daily and Weekly rows, matching the original LocalTell behaviour. These respect the currently selected backup mode (Off disables uploads). Weekly displays a locale-ordered horizontal single-selection chips inline and in the schedule/network settings dialog. The selected chip uses the host theme's primary color and the chips wrap on narrow screens; saving the dialog persists the selected weekday, time and network. Cancelling the dialog makes no changes.
+The Compose schedule panel exposes immediate sync icons on Daily and Weekly rows, using the standard Material sync icon. These respect the currently selected backup mode (Off disables uploads). Weekly displays locale-ordered horizontal single-selection chips inline and in the schedule/network settings dialog. The selected chip uses the host theme's primary color and the chips wrap on narrow screens; saving the dialog persists the selected weekday, time and network. Cancelling the dialog makes no changes.
 
 ## Localization
 
@@ -71,3 +71,30 @@ The Compose artifact includes English, Tamil and Sanskrit. It automatically foll
 Automatic restore review is offered only for an empty local dataset with a remote backup, once per remote revision in the connected library instance. Navigation, Activity recreation and locale changes do not repeat it. Nonempty conflicts remain visible and can be reviewed via explicit sync or the review action; manual backup-list selections remain available. Dismissing the exact ticket clears it without modifying either dataset. Backup-list cards show local date, AM/PM time and localized file size rather than raw filenames. Save actions are right-aligned, while restore review retains its Merge/Restore/Cancel layout.
 
 For dedicated app-managed backup directories, opt in to `RetentionScope.MANAGED_DIRECTORY` to count verified backups from older installs and other devices. See the configuration reference for its explicit deletion boundary and safety guarantees.
+
+
+## Complete host wiring checklist
+
+1. Add the dependency using the README. Enable Compose only if using the optional UI. Configure the app key and manifest as shown in Dropbox setup.
+2. Register the Application class using android:name in the application manifest. Supply your existing repository adapter in Application.onCreate, not in an Activity or Composable. This is required for scheduled workers after restart.
+3. Use lifecycleScope.launch { app.dropbox.finishAuthorization() } in the launching Activity's onResume. Do not pass an Activity into the adapter or retain one in the Application.
+4. Mount DropboxSyncPanel inside a scrollable settings page, with your MaterialTheme. The panel collects state and handles connection, review, password and scheduling dialogs. A headless consumer should collect state and render its own explicit confirmation actions.
+5. Keep the host's local export/import independent. Use stable logical fingerprints and transactional restore guards. The portable backup must exclude credentials, app secrets, passwords, ownership records and transient settings.
+6. Test with synthetic data before real OAuth. Test an empty device, a nonempty device, an older backup, duplicates, conflict, cancellation, network restriction, account switch, restart and retention.
+
+## Adapter design example
+
+The sample uses a bounded List<String> encoded as UTF-8 JSON, a SHA-256 fingerprint of its logical encoding, a mutex around snapshot and restore, and a single durable SharedPreferences commit. For Room or SQLite, use your database transaction instead. See the actual [NotesAdapter implementation](../sample-app/src/main/kotlin/com/actionanand/ar/dropboxsync/sample/NotesApplication.kt); copy the contract, not the sample data schema.
+
+| Method | When called | Required invariant |
+| --- | --- | --- |
+| snapshot | Comparison and transfer | Consistent immutable snapshot |
+| encode/decode | Upload and validated download | Bounded, compatible data format |
+| validate | Before accepting data | Reject unsupported schema and invalid records |
+| fingerprint | Compare, verify and guard | Stable for equivalent data |
+| isEmpty | Comparison | Reflect meaningful domain data |
+| previewRestore | Before consent | No writes; explain exact allowed actions |
+| applyRestore | After consent | Guard inside atomic transaction; return only after commit |
+| changes | After local writes | Emit notification without exposing data |
+
+Use canReplace=false when replacement of a nonempty dataset is prohibited by your app. Use canMerge=false if merging is unsupported or would exceed capacity. Do not display or enable a restore action the adapter cannot safely execute.

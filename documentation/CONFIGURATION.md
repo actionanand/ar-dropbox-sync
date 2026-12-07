@@ -3,8 +3,8 @@
 | Setting | Default and behavior |
 | --- | --- |
 | `appName` | Required display name. It has no effect on remote paths or storage. |
-| `applicationId` | Optional validation against Android's installed package name. |
-| `appKey` | Empty permits a keyless build. Live connection validates a 15-character lowercase alphanumeric key. |
+| `applicationId` | Null by default; optional validation against Android's installed package name. |
+| `appKey` | Empty string by default; permits a keyless build. Live connection validates a 15-character lowercase alphanumeric key. |
 | `callbackScheme` | Read-only `db-<appKey>` per the Dropbox Android SDK. Consumer registers the corresponding manifest filter. |
 | `enabled` | True. Hosts can disable cloud operations at initialization or with `setEnabled(false)`. |
 | `appFolderName` | Defaults to `appName`; display name of the Dropbox-authorized App Folder. The App Key determines actual access. |
@@ -17,6 +17,7 @@
 | `retentionScope` | `OWNED_ONLY` (default): only exact device-owned receipts. `MANAGED_DIRECTORY`: opt in to retaining the newest matching, valid backups across installations/devices in a dedicated non-root app-controlled directory. |
 | `maxBackupBytes` | Omitted means 20 MiB. Configurable from 1 KiB to 64 MiB including encryption overhead. |
 | `passwordProtectionEnabled` | False. Set true for password setup and rotation. Previously configured password protection and explicit encrypted restore remain supported. |
+| `defaultLanguage` | `DropboxLanguage.ENGLISH`; used only when the primary host locale is unsupported. |
 | `minimumPasswordLength` | Null by default: no app-level minimum beyond nonempty. Set a positive value (e.g. 12) to enforce the host minimum for new passwords. Old passwords remain usable for restore. |
 | `initialSchedule` | Manual, 03:00 local time, Sunday, any connected network. Saved user choices take precedence on subsequent starts. |
 | `storageNamespace` | `default`. Use a stable unique namespace per instance. |
@@ -28,7 +29,7 @@ The installed package, App Key and namespace identify the saved authorization. T
 
 The limit covers each encoded or downloaded backup. The adapter also needs its own bounds for snapshots and serialization. Allow for more than one in-memory copy when encoding, verifying or encrypting large backups.
 
-Existing consumers that relied on the former three-backup or `/ar-backups` defaults must explicitly configure those values. Manual files outside the managed folder are not scanned or deleted. In root mode, ownership checks still protect unowned files.
+Always explicitly set the retention count and folder when a particular policy is required. Manual files outside the managed folder are not scanned or deleted. In root mode, ownership checks still protect unowned files.
 
 ## UI language
 
@@ -39,3 +40,93 @@ The optional Compose UI follows a supported primary host locale. `defaultLanguag
 Use `retentionCount = 3` and `retentionScope = RetentionScope.MANAGED_DIRECTORY` only when the subdirectory is reserved exclusively for automatic backups. Matching backup names plus successful host-codec validation identify eligible snapshots, including legacy backups without local receipts. This mode cannot be enabled at the authorized App Folder root. Manual exports must be kept outside the managed directory or use a nonmatching filename; a valid matching manually copied backup inside the reserved folder is eligible. Cleanup runs on a successful sync (including an already-current sync), never on listing, language changes, read-only checks, unresolved conflicts or failed uploads. The newest retained backups are verified before any deletion, and each deletion checks the current listing and exact file revision. Invalid, differently encrypted or unrecognized backups are preserved. An interrupted cleanup can resume on the next safe sync. Omitted/nonpositive counts still disable all cleanup.
 
 A verified ordinary keep-local conflict resolution can prune older backups in managed-directory mode when at least two recovery points are retained; contested histories and rotation remain protected. Corrupt old candidates are preserved without blocking deletion of other valid old candidates, and the UI reports incomplete cleanup distinctly from backup failure. The cached backup listing is refreshed after synchronization.
+
+
+## Configuration examples
+
+Imports: `com.actionanand.ar.dropboxsync.*`, `java.time.LocalTime`, `java.time.DayOfWeek`.
+
+### Minimal plaintext / unlimited
+
+```kotlin
+DropboxSyncConfig(appName = "My App", appKey = BuildConfig.DROPBOX_APP_KEY)
+```
+
+Stores directly at the authorized root, creates uniquely named snapshots, never automatically deletes older backups, uses manual mode and any connected network.
+
+### Latest three in a dedicated folder
+
+```kotlin
+DropboxSyncConfig(
+    appName = "My App",
+    appKey = BuildConfig.DROPBOX_APP_KEY,
+    appFolderName = "My App",
+    managedDirectory = "/managed-backups",
+    backupFilePrefix = "MyApp",
+    backupFileExtension = "backup",
+    retentionCount = 3,
+    retentionEnabled = true,
+    retentionScope = RetentionScope.MANAGED_DIRECTORY,
+    maxBackupBytes = 12L * 1024 * 1024,
+    initialSchedule = BackupSchedule(
+        frequency = BackupFrequency.DAILY,
+        time = LocalTime.of(2, 0),
+        weekday = DayOfWeek.SUNDAY,
+        network = BackupNetwork.WIFI,
+    ),
+    storageNamespace = "primary",
+    defaultLanguage = DropboxLanguage.ENGLISH,
+)
+```
+
+Keep manually exported documents outside the dedicated folder. The three-backup limit is a safety-bounded target, not a guarantee if the folder contains protected, invalid or conflicting backups.
+
+### Fixed-name backup
+
+```kotlin
+DropboxSyncConfig(
+    appName = "My App",
+    appKey = BuildConfig.DROPBOX_APP_KEY,
+    managedDirectory = "/managed-backups",
+    backupFilePrefix = "MyApp",
+    retentionCount = 1,
+)
+```
+
+Creates MyApp.backup and uses revision-conditional replacement after comparison. Unowned older snapshots can remain with the default scope. An existing fixed-name file that is not the reviewed head is not silently replaced. Disable retention to disable fixed-name mode as well.
+
+### Encrypted weekly backup
+
+```kotlin
+DropboxSyncConfig(
+    appName = "My App",
+    appKey = BuildConfig.DROPBOX_APP_KEY,
+    managedDirectory = "/private-backups",
+    passwordProtectionEnabled = true,
+    minimumPasswordLength = 12,
+    retentionCount = 5,
+    initialSchedule = BackupSchedule(
+        frequency = BackupFrequency.WEEKLY,
+        time = LocalTime.of(2, 30),
+        weekday = DayOfWeek.SUNDAY,
+        network = BackupNetwork.UNMETERED,
+    ),
+    defaultLanguage = DropboxLanguage.TAMIL,
+)
+```
+
+Password setup must complete before an encrypted upload. The host locale still wins when supported. Saved schedules take precedence over initialSchedule on later starts.
+
+## Validation constraints
+
+- App key: empty for keyless builds or exactly 15 lowercase ASCII letters/digits. Live authorization needs a real key and callback.
+- Namespace: 1–64 ASCII letters, digits, underscores or hyphens. Keep stable across upgrades.
+- Prefix: 1–64 ASCII letters/digits/underscore/hyphen, starting with an alphanumeric. Extension: 1–16 ASCII alphanumerics, no dot.
+- Directory: at most 240 characters; each nonempty segment 1–64 ASCII letters/digits/underscore/dot/hyphen, starts with alphanumeric, underscore or hyphen; no trailing dot or traversal segments. Root disallows managed-directory retention.
+- Size: 1,024 through 67,108,864 bytes inclusive if explicitly configured. Includes stored encryption overhead.
+- Minimum password length: null or positive; measured in UTF-16 code units. See [encryption](ENCRYPTION.md) for technical limits.
+- App Folder name: display only, nonblank, no slash, backslash or control character; not . or ...
+
+## Runtime settings versus initialization
+
+Use setEnabled and setSchedule for user-selected settings. Never reinitialize on every recomposition or language change. Folder, namespace, key and naming settings are integration-time choices; changing them may require migration. Never switch namespaces merely to reset a failed sync.

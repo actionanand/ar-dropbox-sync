@@ -1,4 +1,7 @@
-# Implementation and validation report
+# Validation history
+
+Current results are recorded by [GitHub Actions](https://github.com/actionanand/ar-dropbox-sync/actions/workflows/validate.yml). Historical test counts below are not a claim about the latest commit. Latest retention and UI changes require fresh validation; a recent build stopped at Kotlin plugin resolution before tests. Live Dropbox and anonymous public registry consumption are separate release checks.
+
 
 ## SDK bootstrap and conflict-resolution follow-up
 
