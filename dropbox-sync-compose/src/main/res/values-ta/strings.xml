@@ -105,4 +105,5 @@
     <string name="ar_dropbox_day_friday_short">வெள்</string>
     <string name="ar_dropbox_day_saturday">சனி</string>
     <string name="ar_dropbox_day_saturday_short">சனி</string>
+    <string name="ar_dropbox_retention_incomplete">காப்புப்பிரதி பாதுகாப்பாக உள்ளது. சில பழைய காப்புப்பிரதிகளை நீக்க முடியவில்லை. மீண்டும் ஒத்திசைத்து முயலவும்.</string>
 </resources>

@@ -104,4 +104,5 @@
     <string name="ar_dropbox_day_friday_short">Fri</string>
     <string name="ar_dropbox_day_saturday">Saturday</string>
     <string name="ar_dropbox_day_saturday_short">Sat</string>
+    <string name="ar_dropbox_retention_incomplete">Backup is safe, but some older backups could not be removed. Sync again to retry cleanup.</string>
 </resources>

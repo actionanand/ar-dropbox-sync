@@ -317,6 +317,28 @@ class BackupEngineTest {
         assertEquals(old.toSet(), remote.list().toSet())
     }
 
+    @Test fun managedRetentionCleansAfterExplicitOrdinaryConflictResolution() = runBlocking {
+        val managed = BackupEngine(config.copy(retentionCount = 3, retentionScope = RetentionScope.MANAGED_DIRECTORY),
+            adapter, remote, journal, Plaintext(), {})
+        val old = (1..5).map { remote.seed("version $it") }
+        adapter.value = "keep my local data"
+        val conflict = assertNotNull(managed.check(null).conflict)
+        val result = managed.sync(null, chooseLocal = conflict)
+        assertNull(result.cleanupWarning)
+        assertEquals(setOf(old[3], old[4], assertNotNull(result.uploaded)), remote.list().toSet())
+    }
+
+    @Test fun corruptOldCandidateIsPreservedWithoutBlockingOtherOldBackups() = runBlocking {
+        val managed = BackupEngine(config.copy(retentionCount = 3, retentionScope = RetentionScope.MANAGED_DIRECTORY),
+            adapter, remote, journal, Plaintext(), {})
+        val old = (1..6).map { remote.seed("version $it") }
+        remote.files[old[0]] = "tampered".encodeToByteArray()
+        adapter.value = "version 6"
+        val result = managed.sync(null)
+        assertEquals(SyncError.INVALID_BACKUP, result.cleanupWarning)
+        assertEquals((listOf(old[0]) + old.takeLast(3)).toSet(), remote.list().toSet())
+    }
+
     @Test fun managedScopeWithUnlimitedRetentionDoesNotDelete() = runBlocking {
         val managed = BackupEngine(config.copy(retentionCount = 0, retentionScope = RetentionScope.MANAGED_DIRECTORY),
             adapter, remote, journal, Plaintext(), {})

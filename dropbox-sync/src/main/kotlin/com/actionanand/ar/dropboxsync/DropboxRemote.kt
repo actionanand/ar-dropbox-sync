@@ -124,6 +124,7 @@ internal class DropboxRemote(
         if (current.file() != file) throw SyncException(SyncError.REMOTE_CHANGED)
         currentCoroutineContext().ensureActive()
         active()
+        beforeUpload() // Cleanup must obey the same configured network policy as uploads.
         client.files().deleteV2(file.id, file.revision)
         Unit
     }

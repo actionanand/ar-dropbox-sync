@@ -144,7 +144,9 @@ class BackupEngine<T : Any>(
         val withReceipt = pending.copy(receipt = uploaded)
         save(journal.read().copy(pending = withReceipt))
         val cleanupWarning = finish(withReceipt, uploaded, targetPassword, own = true,
-            allowCleanup = newPassword == null && chooseLocal == null && !inspection.reviewedConflict,
+            allowCleanup = newPassword == null && !inspection.reviewedConflict &&
+                (chooseLocal == null || (config.retentionScope == RetentionScope.MANAGED_DIRECTORY &&
+                    (config.effectiveRetentionCount ?: 0) >= 2 && journal.read().contestedUploads.isEmpty())),
             commitPassword = commitPassword)
         val localChanged = try {
             fingerprint(validated(adapter.snapshot())) != logical
@@ -344,8 +346,13 @@ class BackupEngine<T : Any>(
             if (!canPrune(file, password)) fail(SyncError.INVALID_BACKUP)
         }
         // Delete oldest first; validate each candidate with the host codec and exact revision.
+        var protected = false
         for (file in candidates.asReversed()) {
-            if (!canPrune(file, password)) continue
+            val valid = try { canPrune(file, password) } catch (error: SyncException) {
+                if (error.error !in setOf(SyncError.INVALID_BACKUP, SyncError.TOO_LARGE)) throw error
+                false
+            }
+            if (!valid) { protected = true; continue }
             checkpoint(SyncStage.RETENTION)
             if (list() != expected) fail(SyncError.REMOTE_CHANGED)
             remote.deleteIfCurrent(file)
@@ -353,6 +360,7 @@ class BackupEngine<T : Any>(
             val state = journal.read()
             save(state.copy(owned = state.owned - file, remoteToken = remoteToken(expected)))
         }
+        if (protected) fail(SyncError.INVALID_BACKUP)
     }
 
     private suspend fun readVerified(file: BackupFile): ByteArray {

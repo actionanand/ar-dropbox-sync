@@ -167,6 +167,7 @@ private fun DropboxSyncPanelContent(
             if (state.connection.status == ConnectionStatus.VERIFIED) {
                 val status = when {
                     state.busy -> R.string.ar_dropbox_progress
+                    state.diagnostic?.stage == SyncStage.RETENTION && state.change?.decision == SyncDecision.CURRENT -> R.string.ar_dropbox_status_current
                     state.diagnostic != null -> R.string.ar_dropbox_status_failed
                     state.change?.decision == SyncDecision.CONFLICT -> R.string.ar_dropbox_conflict
                     state.change?.decision == SyncDecision.RESTORE_AVAILABLE -> R.string.ar_dropbox_restore_available
@@ -180,7 +181,11 @@ private fun DropboxSyncPanelContent(
                     TextButton({ inspect(file) }, enabled = !state.busy) { Text(label(R.string.ar_dropbox_restore)) }
                     review.conflict?.let { conflict -> TextButton({ keepLocal = conflict }, enabled = !state.busy) { Text(label(R.string.ar_dropbox_keep_local)) } }
                 }
-                state.diagnostic?.let { Text(errorLabel?.invoke(it.error) ?: label(it.error.resource()), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                state.diagnostic?.let {
+                    Text(if (it.stage == SyncStage.RETENTION) label(R.string.ar_dropbox_retention_incomplete)
+                        else errorLabel?.invoke(it.error) ?: label(it.error.resource()),
+                        color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
                 val small = MaterialTheme.typography.bodySmall
                 Text(label(R.string.ar_dropbox_last_success) + ": " +
                     (state.lastSuccessAt?.let { displayTime(it, locale) } ?: label(R.string.ar_dropbox_never)), style = small)

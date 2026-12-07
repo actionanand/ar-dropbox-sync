@@ -80,6 +80,33 @@ class DemoSyncTest {
         }
     }
 
+    @Test fun managedRetentionRefreshesListedBackupsAfterSync() = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as NotesApplication
+        val notes = NotesAdapter(app, "retention-test-notes")
+        val remote = SampleRemote(app, "retention-test-files")
+        val sync = DropboxSync.initialize(app, DropboxSyncConfig("Retention test",
+            storageNamespace = "retention-test", managedDirectory = "/sample-notes", backupFilePrefix = "Notes",
+            retentionCount = 3, retentionScope = RetentionScope.MANAGED_DIRECTORY), notes, demonstrationRemote = remote)
+        ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
+            lateinit var activity: NotesActivity
+            scenario.onActivity { activity = it }
+            success(sync.connect(activity))
+            notes.clear()
+            repeat(5) { index ->
+                remote.simulateRemoteChange(notes.encode(listOf("Cloud note $index")))
+                kotlinx.coroutines.delay(10)
+            }
+            notes.add("Cloud note 4")
+            assertEquals(5, success(sync.listBackups()).size)
+            val result = success(sync.syncNow())
+            assertEquals(SyncDecision.CURRENT, result.check.decision)
+            assertNull(result.cleanupWarning)
+            assertEquals(3, remote.list().size)
+            assertEquals(3, sync.state.value.backups.size)
+            success(sync.disconnect())
+        }
+    }
+
     @Test fun workManagerUsesTheRegisteredAdapter() = runBlocking {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as NotesApplication
         val notes = NotesAdapter(app, "worker-test-notes")

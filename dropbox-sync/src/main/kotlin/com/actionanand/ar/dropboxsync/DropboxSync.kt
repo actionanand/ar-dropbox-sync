@@ -446,6 +446,13 @@ class DropboxSync<T : Any> private constructor(
             if ((current != null || committed) && result.uploaded != null) store.setEncryptionPending(account, false)
             publishPassword(binding)
             publishOutcome(binding, result)
+            // Refresh visible metadata after upload/cleanup; do not turn a verified backup
+            // into a failed sync solely because the subsequent listing could not be refreshed.
+            try {
+                val files = engine.list()
+                mutable.update { it.copy(backups = files) }
+            } catch (error: kotlinx.coroutines.CancellationException) { throw error }
+            catch (_: Exception) { mutable.update { it.copy(backups = emptyList()) } }
             if (next != null && !committed) fail(SyncError.PENDING_UPLOAD)
             result
         } finally {
