@@ -11,3 +11,7 @@ Every GitHub Actions Android job sets up command-line tools and installs SDK 36 
 See [publishing](PUBLISHING.md) and [actual test results](TEST-REPORT.md).
 
 Release gates: all validation jobs must be green on the exact release commit; confirm a clean anonymous dependency build after publication. A failed dependency-resolution step is not a passing test run. Tag and registry publication are distinct from building artifacts locally.
+
+## Release orchestration
+
+The manual `release.yml` workflow runs on master, validates the exact version and commit through reusable `validate.yml`, requires live-check confirmation, creates the tag and release and dispatches the independent registry workflows. Both are selected by default. Validate-only mode creates no release and dispatches no publishing jobs. Inspect downstream results and approve Central publication manually. See [Release runbook](RELEASE-RUNBOOK.md).

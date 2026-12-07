@@ -48,6 +48,8 @@ JitPack runs a Maven-local install with its multi-module group. After an approve
 
 ## Release checklist (maintainer)
 
+Preferred: use the [single release workflow](https://github.com/actionanand/ar-dropbox-sync/actions/workflows/release.yml). It validates the prepared version, creates the tag/release and dispatches both registries by default. The commands below are the manual fallback. Never use both paths for the same tag.
+
 1. Ensure the exact candidate commit passes all CI jobs, including emulator, lint, translations, publication smoke tests and minified consumer builds.
 2. Review API defaults, docs, license, changelog and release version. Complete live Dropbox tests for OAuth, restore, retention and account changes using test data. Do not claim registry availability from Maven-local smoke tests.
 3. Merge the reviewed commit into the default branch. Verify its commit and clean CI before creating the immutable version tag. The version/tag must be exactly 1.0.0 (no v prefix).

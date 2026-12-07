@@ -34,6 +34,44 @@ The secret list shows names only. The private key signs release binaries and met
 
 GitHub Actions receives these values at runtime and installs Java 17, Gradle and Android SDK itself. After setup, any authenticated machine with Git and GitHub CLI can create tags and dispatch workflows. Dispatching by repository and ref does not require a local clone, GPG, JDK, Android SDK, or Central credentials. Local Gradle builds do require a suitable Java and Android environment. Do not run local publishing commands in addition to CI.
 
+## Preferred: single GitHub Actions release
+
+Open [Release AR Dropbox Sync](https://github.com/actionanand/ar-dropbox-sync/actions/workflows/release.yml), select Run workflow, choose master and enter:
+
+| Input | Example / default |
+| --- | --- |
+| version | 1.0.1 (must match arVersion) |
+| release_title | Optional; AR Dropbox Sync + version by default |
+| release_notes | Optional; CHANGELOG.md by default |
+| publish_maven | true |
+| verify_jitpack | true |
+| live_checks_confirmed | false; enable only after completing live Dropbox release checks |
+| validate_only | false; enable for a dry run with no release or registry dispatch |
+
+Prepare and merge the desired version first. Example for a future, untagged 1.0.1:
+
+```bash
+gh workflow run release.yml --ref master \
+    --repo actionanand/ar-dropbox-sync \
+    -f version=1.0.1 \
+    -f release_title="AR Dropbox Sync 1.0.1" \
+    -f publish_maven=true \
+    -f verify_jitpack=true \
+    -f live_checks_confirmed=true
+```
+
+The workflow requires master, version agreement, live-check confirmation and tag absence. It invokes full reusable validation against the dispatch commit and checks that master did not advance during validation before creating a tag and GitHub release. It explicitly dispatches both registry workflows by default with the built-in GITHUB_TOKEN. Repository policies can restrict tag creation or dispatch. Check the downstream runs independently. Central requires manual Portal approval; JitPack builds on demand. No extra secrets are necessary.
+
+Safe dry run of the existing version (no tags, releases or publishing):
+
+```bash
+gh workflow run release.yml --ref master \
+    --repo actionanand/ar-dropbox-sync \
+    -f version=1.0.0 -f validate_only=true
+```
+
+Dry runs test source validation, not actual write permissions or registry publication. Never rerun the full release workflow for an existing tag. Retry only the failed registry workflow, checking the Central Portal before any staging retry. If tag creation succeeded but GitHub Release creation failed, verify the tag and create the missing GitHub Release manually, then dispatch only missing jobs.
+
 ## 2. Prepare a new version
 
 The sole source of the library version is `arVersion` in `gradle.properties`. For example, after 1.0.0 use 1.0.1 for a compatible fix, 1.1.0 for compatible features or 2.0.0 for breaking changes. Update CHANGELOG.md and versioned installation examples as needed, commit on a feature branch, review and validate, then merge to master. Never overwrite a published version or move its tag.
@@ -119,6 +157,36 @@ gh run rerun FAILED_RUN_ID --failed --repo actionanand/ar-dropbox-sync
 The GitHub job is a consumer test; it does not upload binaries to JitPack. JitPack builds independently. A Gradle read timeout during the first request may mean the JitPack build has not finished. Check the provider status first. If needed, a future workflow revision can extend Gradle's HTTP timeouts (see [JitPack FAQ](https://docs.jitpack.io/faq/)). Sign in via GitHub only if you need maintainer controls such as rebuilding a failed JitPack build. No private repository permissions or JitPack secret are necessary for this public project. Do not rebuild a successfully published tag with changed source; use a new patch release.
 
 See [JitPack build docs](https://docs.jitpack.io/building/) and [API docs](https://docs.jitpack.io/api/).
+
+## Complete manual fallback (future 1.0.1 example)
+
+Use only if the orchestrator is unavailable. Prepare and merge version 1.0.1, ensure the exact commit passed all validation and live checks, and confirm the tag is absent.
+
+```bash
+git switch master
+git pull --ff-only origin master
+git status --short
+git tag -a 1.0.1 -m "AR Dropbox Sync 1.0.1"
+git push origin refs/tags/1.0.1
+
+gh release create 1.0.1 \
+    --verify-tag \
+    --title "AR Dropbox Sync 1.0.1" \
+    --notes-file CHANGELOG.md
+
+gh workflow run maven-central.yml --ref 1.0.1
+gh workflow run jitpack.yml --ref 1.0.1
+```
+
+The first release used identical commands with 1.0.0. Do not repeat them for the existing tag. GitHub Actions internally executes:
+
+```bash
+bash gradlew publishToMavenCentral \
+    -PcentralRelease \
+    --no-configuration-cache
+```
+
+This is not an extra local command. After staging, approve in Central Portal and verify both registries separately.
 
 ## 6. Consumer coordinates and verification
 

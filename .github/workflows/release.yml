@@ -1,0 +1,144 @@
+name: Release AR Dropbox Sync
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (must equal arVersion, e.g. 1.0.1)'
+        type: string
+        required: true
+      release_title:
+        description: 'GitHub release title (optional)'
+        type: string
+        required: false
+      release_notes:
+        description: 'Custom release notes (empty uses CHANGELOG.md)'
+        type: string
+        required: false
+      publish_maven:
+        description: 'Stage Maven Central (manual Portal approval required)'
+        type: boolean
+        default: true
+      verify_jitpack:
+        description: 'Request and verify JitPack artifacts'
+        type: boolean
+        default: true
+      live_checks_confirmed:
+        description: 'I completed the live Dropbox release checks'
+        type: boolean
+        default: false
+      validate_only:
+        description: 'Dry run: validation only, no tag, release or dispatch'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ar-dropbox-sync-release
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Verify release request
+        env:
+          VERSION: ${{ inputs.version }}
+          VALIDATE_ONLY: ${{ inputs.validate_only }}
+          LIVE_CHECKS: ${{ inputs.live_checks_confirmed }}
+          PUBLISH_MAVEN: ${{ inputs.publish_maven }}
+          VERIFY_JITPACK: ${{ inputs.verify_jitpack }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/master ]] || { echo 'Run only from master.'; exit 1; }
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo 'Invalid release version.'; exit 1; }
+          actual="$(sed -n 's/^arVersion=//p' gradle.properties | tr -d '\r')"
+          [[ "$actual" == "$VERSION" ]] || { echo 'Version must equal arVersion.'; exit 1; }
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(git ls-remote origin refs/heads/master | cut -f1)" == "$GITHUB_SHA" ]] || { echo 'Master changed; start a fresh run.'; exit 1; }
+          if [[ "$VALIDATE_ONLY" != true ]]; then
+            [[ "$LIVE_CHECKS" == true ]] || { echo 'Confirm live Dropbox checks first.'; exit 1; }
+            [[ "$PUBLISH_MAVEN" == true || "$VERIFY_JITPACK" == true ]] || { echo 'Select at least one registry.'; exit 1; }
+            refs="$(git ls-remote --tags origin "refs/tags/$VERSION")"
+            [[ -z "$refs" ]] || { echo 'Tag exists. Use separate registry workflows for retries.'; exit 1; }
+          fi
+
+  validate:
+    needs: preflight
+    uses: ./.github/workflows/validate.yml
+    permissions:
+      contents: read
+
+  create_release:
+    needs: validate
+    if: ${{ !inputs.validate_only }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+      - name: Create immutable tag and GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          RELEASE_TITLE: ${{ inputs.release_title }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(git ls-remote origin refs/heads/master | cut -f1)" == "$GITHUB_SHA" ]] || { echo 'Master changed during validation; start a fresh run.'; exit 1; }
+          refs="$(git ls-remote --tags origin "refs/tags/$VERSION")"
+          [[ -z "$refs" ]] || { echo 'Tag exists; refusing to overwrite.'; exit 1; }
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git tag -a "$VERSION" "$GITHUB_SHA" -m "AR Dropbox Sync $VERSION"
+          git push origin "refs/tags/$VERSION"
+          if [[ -z "$RELEASE_TITLE" ]]; then RELEASE_TITLE="AR Dropbox Sync $VERSION"; fi
+          if [[ -n "$RELEASE_NOTES" ]]; then
+            notes="$(mktemp)"
+            printf '%s\n' "$RELEASE_NOTES" > "$notes"
+          else
+            notes=CHANGELOG.md
+          fi
+          gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$RELEASE_TITLE" --notes-file "$notes"
+          printf '### GitHub release created\n\n[%s](%s/%s/releases/tag/%s)\n' "$VERSION" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$VERSION" >> "$GITHUB_STEP_SUMMARY"
+
+  dispatch_maven:
+    needs: create_release
+    if: ${{ inputs.publish_maven && !inputs.validate_only }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Dispatch Maven Central staging on release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          gh workflow run maven-central.yml --ref "$VERSION" --repo "$GITHUB_REPOSITORY"
+          printf '### Maven Central staging requested\n\n[Workflow runs](%s/%s/actions/workflows/maven-central.yml)\n\n[Central Portal - manual approval](https://central.sonatype.com/publishing/deployments)\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" >> "$GITHUB_STEP_SUMMARY"
+
+  dispatch_jitpack:
+    needs: create_release
+    if: ${{ inputs.verify_jitpack && !inputs.validate_only }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Dispatch JitPack consumer verification on release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          gh workflow run jitpack.yml --ref "$VERSION" --repo "$GITHUB_REPOSITORY"
+          printf '### JitPack verification requested\n\n[Workflow runs](%s/%s/actions/workflows/jitpack.yml)\n\n[JitPack project](https://jitpack.io/#%s/%s)\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_REPOSITORY" "$VERSION" >> "$GITHUB_STEP_SUMMARY"

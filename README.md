@@ -2,7 +2,7 @@
 
 Reusable, open-source Dropbox backup, restore and snapshot synchronization for Kotlin Android applications. Your app supplies its data format and transactional restore logic; the library manages Dropbox OAuth, snapshot comparison, verified transfers, scheduling, retention and optional encryption. Use the Material 3 Compose UI or build your own.
 
-**Release status:** First stable release `1.0.0` is being prepared. The coordinates below are intended for public distribution; availability must be verified after publishing.
+**Release status:** GitHub release `1.0.0` is tagged and Maven Central staging passed. Check actual public availability separately for each registry: [Maven Central](https://central.sonatype.com/namespace/io.github.actionanand.ar) · [JitPack](https://jitpack.io/#actionanand/ar-dropbox-sync) · [GitHub releases](https://github.com/actionanand/ar-dropbox-sync/releases).
 
 [CI validation](https://github.com/actionanand/ar-dropbox-sync/actions/workflows/validate.yml) · [Apache 2.0 license](LICENSE)
 
@@ -27,7 +27,7 @@ See [installation and compatibility](documentation/INSTALLATION.md) for minimum 
 
 ## Installation
 
-After the first public release, choose **one** distribution source. Consumers do not need the maintainer's credentials. Each app needs its own Dropbox App Key and each user authorizes their own Dropbox account.
+Choose **one** distribution source after confirming the desired version is available there. These examples pin version `1.0.0`; replace it with a newer published version when upgrading. Consumers do not need the maintainer's credentials. Each app needs its own Dropbox App Key and each user authorizes their own Dropbox account.
 
 ### Maven Central (preferred)
 
@@ -52,24 +52,46 @@ dependencies {
 }
 ```
 
-### JitPack
+### JitPack (alternative)
 
-Add the following to the existing repositories block:
+In the host's `settings.gradle.kts`:
 
 ```kotlin
-maven("https://jitpack.io") {
-    content { includeGroup("com.github.actionanand.ar-dropbox-sync") }
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+        maven("https://jitpack.io") {
+            content { includeGroup("com.github.actionanand.ar-dropbox-sync") }
+        }
+    }
 }
 ```
+
+In the host's `app/build.gradle.kts`:
 
 ```kotlin
 dependencies {
     implementation("com.github.actionanand.ar-dropbox-sync:dropbox-sync-compose:1.0.0")
-    // Or: com.github.actionanand.ar-dropbox-sync:dropbox-sync:1.0.0
+    // For a custom UI, use only:
+    // implementation("com.github.actionanand.ar-dropbox-sync:dropbox-sync:1.0.0")
 }
 ```
 
-Compose includes the Android module, which includes core and crypto transitively. Do not mix groups. For pre-release source or Maven-local consumption, see [publishing](documentation/PUBLISHING.md).
+### All versioned artifact coordinates
+
+| Module | Maven Central | JitPack |
+| --- | --- | --- |
+| Compose UI | `io.github.actionanand.ar:dropbox-sync-compose:1.0.0` | `com.github.actionanand.ar-dropbox-sync:dropbox-sync-compose:1.0.0` |
+| Android facade | `io.github.actionanand.ar:dropbox-sync:1.0.0` | `com.github.actionanand.ar-dropbox-sync:dropbox-sync:1.0.0` |
+| Kotlin core | `io.github.actionanand.ar:sync-core:1.0.0` | `com.github.actionanand.ar-dropbox-sync:sync-core:1.0.0` |
+| Encryption | `io.github.actionanand.ar:sync-crypto:1.0.0` | `com.github.actionanand.ar-dropbox-sync:sync-crypto:1.0.0` |
+
+Compose includes the Android module, which includes core and crypto transitively. Do not mix groups. Both registries use the same plain numeric release version. Consumers need no publisher credentials. For pre-release source or Maven-local consumption, see [publishing](documentation/PUBLISHING.md).
+
+## Maintainer releases
+
+Use [Release AR Dropbox Sync](https://github.com/actionanand/ar-dropbox-sync/actions/workflows/release.yml) from master. Enter the version matching arVersion, optional title and release notes, confirm live tests, and select the registries (both selected by default). The workflow runs full validation, creates an immutable tag and GitHub release, then dispatches the independent registry workflows. Maven Central retains manual Portal approval. A green orchestration run confirms dispatch, not public artifact availability. See the [release runbook](documentation/RELEASE-RUNBOOK.md) for dry-run, retry and manual commands.
 
 ## Quick start
 
