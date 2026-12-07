@@ -105,5 +105,11 @@
     <string name="ar_dropbox_day_friday_short">शुक्र</string>
     <string name="ar_dropbox_day_saturday">शनिवासरः</string>
     <string name="ar_dropbox_day_saturday_short">शनि</string>
-    <string name="ar_dropbox_retention_incomplete">सुरक्षाप्रतिलिपिः सुरक्षिता अस्ति। काश्चन पुरातनप्रतिलिपयः निष्कासयितुं न शकिताः। पुनः समन्वययतु।</string>
+    <string name="ar_dropbox_retention_incomplete">सुरक्षाप्रतिलिपिः सुरक्षिता अस्ति। काश्चन पुरातनप्रतिलिपयः निष्कासयितुं न शकिताः। अग्रिमस्य सत्यापितस्य आरोपणस्य अनन्तरं पुनः प्रयतितुं शक्यते।</string>
+    <string name="ar_dropbox_hide_backups">सुरक्षाप्रतिलिपीः गोपयतु</string>
+    <string name="ar_dropbox_refresh_backups">सुरक्षाप्रतिलिपिसूचीं नवीकरोतु</string>
+    <string name="ar_dropbox_backup_list_stale">सुरक्षाप्रतिलिपिसूची नवीकर्तुं न शकिता। पूर्वसूची पुरातनी स्यात्।</string>
+    <string name="ar_dropbox_review_selected_title">चयनितां सुरक्षाप्रतिलिपिं समीक्षताम्?</string>
+    <string name="ar_dropbox_review_selected_message">इमां सुरक्षाप्रतिलिपिम् अवारोप्य समीक्षताम्? पुनःस्थापनस्य वा संयोजनस्य पृथक् पुष्टिं विना स्थानीयदत्तांशः न परिवर्तते।</string>
+    <string name="ar_dropbox_continue">अग्रे गच्छतु</string>
 </resources>

@@ -267,7 +267,7 @@ class BackupEngineTest {
         assertEquals(0, remote.downloads)
     }
 
-    @Test fun dedicatedFolderKeepsNewestThreeAcrossInstallationsWithoutNewUpload() = runBlocking {
+    @Test fun unchangedSyncNeverDeletesEvenWhenManagedFolderExceedsRetention() = runBlocking {
         val managed = BackupEngine(config.copy(retentionCount = 3, retentionScope = RetentionScope.MANAGED_DIRECTORY),
             adapter, remote, journal, Plaintext(), {})
         val old = (1..15).map { remote.seed("version $it") }
@@ -280,7 +280,7 @@ class BackupEngineTest {
         val result = managed.sync(null)
         assertNull(result.uploaded)
         assertNull(result.cleanupWarning)
-        assertEquals(old.takeLast(3).toSet(), remote.list().toSet())
+        assertEquals(old.toSet(), remote.list().toSet())
         assertTrue(manual in remote.files)
         assertTrue(other in remote.files)
     }
@@ -296,6 +296,26 @@ class BackupEngineTest {
         assertEquals(setOf(old[3], old[4], uploaded), remote.list().toSet())
     }
 
+    @Test fun retentionPreservesEveryBackupTiedAtCutoff() = runBlocking {
+        val managed = BackupEngine(config.copy(retentionCount = 3, retentionScope = RetentionScope.MANAGED_DIRECTORY),
+            adapter, remote, journal, Plaintext(), {})
+        val oldest = remote.seed("oldest")
+        val tied = (1..3).map { index ->
+            val original = remote.seed("tied $index")
+            val updated = original.copy(modifiedAtMillis = 10)
+            remote.files[updated] = requireNotNull(remote.files.remove(original))
+            updated
+        }
+        remote.counter = 20
+        val head = remote.seed("latest")
+        adapter.value = "latest"
+        assertNull(managed.sync(null).uploaded)
+        adapter.value = "new version"
+        val uploaded = assertNotNull(managed.sync(null).uploaded)
+        assertEquals((tied + head + uploaded).toSet(), remote.list().toSet())
+        assertFalse(oldest in remote.files)
+    }
+
     @Test fun managedRetentionPreservesAllWhenRetainedBackupCannotBeVerified() = runBlocking {
         val managed = BackupEngine(config.copy(retentionCount = 3, retentionScope = RetentionScope.MANAGED_DIRECTORY),
             adapter, remote, journal, Plaintext(), {})
@@ -303,9 +323,11 @@ class BackupEngineTest {
         // Corrupt the second newest retained payload without changing its metadata.
         remote.files[old[3]] = "tampered".encodeToByteArray()
         adapter.value = "version 5"
+        assertNull(managed.sync(null).uploaded)
+        adapter.value = "new local version"
         val result = managed.sync(null)
         assertEquals(SyncError.INVALID_BACKUP, result.cleanupWarning)
-        assertEquals(old.toSet(), remote.list().toSet())
+        assertEquals((old + assertNotNull(result.uploaded)).toSet(), remote.list().toSet())
     }
 
     @Test fun managedRetentionDoesNotDeleteDuringUnresolvedConflict() = runBlocking {
@@ -334,9 +356,11 @@ class BackupEngineTest {
         val old = (1..6).map { remote.seed("version $it") }
         remote.files[old[0]] = "tampered".encodeToByteArray()
         adapter.value = "version 6"
+        assertNull(managed.sync(null).uploaded)
+        adapter.value = "new local version"
         val result = managed.sync(null)
         assertEquals(SyncError.INVALID_BACKUP, result.cleanupWarning)
-        assertEquals((listOf(old[0]) + old.takeLast(3)).toSet(), remote.list().toSet())
+        assertEquals((listOf(old[0]) + old.takeLast(2) + assertNotNull(result.uploaded)).toSet(), remote.list().toSet())
     }
 
     @Test fun managedScopeWithUnlimitedRetentionDoesNotDelete() = runBlocking {
@@ -454,7 +478,7 @@ class BackupEngineTest {
         var beforeReplace: suspend () -> Unit = {}
         var afterDownload: () -> Unit = {}
         val files = linkedMapOf<BackupFile, ByteArray>()
-        private var counter = 0L
+        var counter = 0L
 
         var hideFromListing: Set<BackupFile> = emptySet()
         override suspend fun list() = files.keys.filterNot { it in hideFromListing }

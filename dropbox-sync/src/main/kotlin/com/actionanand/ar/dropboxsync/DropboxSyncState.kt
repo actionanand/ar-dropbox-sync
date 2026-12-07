@@ -21,4 +21,6 @@ data class DropboxSyncState(
     val diagnostic: SyncDiagnostic? = null,
     val lastAttemptAt: Long? = null,
     val lastRestoredAt: Long? = null,
+    /** True when the last metadata refresh failed; cached entries must not be presented as current. */
+    val backupListStale: Boolean = false,
 )

@@ -108,13 +108,9 @@ class BackupEngine<T : Any>(
                 save(journal.read().copy(baseline = fingerprint(inspection.local), lastSuccessAt = System.currentTimeMillis(),
                     remoteToken = remoteToken(inspection.files)))
             }
-            val current = journal.read()
-            val cleanup = if (check.decision == SyncDecision.CURRENT && inspection.latest != null &&
-                current.contestedUploads.isEmpty() && current.pending == null && !inspection.reviewedConflict) {
-                try { prune(inspection.files, current.owned, password); null }
-                catch (error: SyncException) { error.error }
-            } else null
-            return BackupOutcome(check, cleanupWarning = cleanup)
+            // A comparison is read-only on Dropbox. Retention may delete files only
+            // after this operation has uploaded and verified a fresh recovery point.
+            return BackupOutcome(check)
         }
         val targetPassword = newPassword ?: password
         if (targetPassword == null && config.passwordProtectionEnabled) fail(SyncError.SETUP_REQUIRED)
@@ -319,14 +315,14 @@ class BackupEngine<T : Any>(
         // Protect the full prior set during password rotation, including older passwords.
         if (!own || file != files.firstOrNull() || !allowCleanup) return null
         return try {
-            prune(files, owned, password)
+            prune(files, owned, password, file)
             null
         } catch (error: SyncException) {
             error.error
         }
     }
 
-    private suspend fun prune(files: List<BackupFile>, owned: List<BackupFile>, password: CharArray?) {
+    private suspend fun prune(files: List<BackupFile>, owned: List<BackupFile>, password: CharArray?, uploaded: BackupFile) {
         val keep = config.effectiveRetentionCount ?: return
         var expected = files
         // The opt-in scope includes valid matching snapshots from other devices and prior installs,
@@ -337,7 +333,14 @@ class BackupEngine<T : Any>(
         val retained = if (config.singleBackupMode) {
             files.firstOrNull { it.path.equals(config.fixedBackupPath, ignoreCase = true) }?.let { listOf(it) }
                 ?: return
-        } else eligible.take(keep)
+        } else {
+            val cutoff = eligible.getOrNull(keep - 1)?.modifiedAtMillis ?: return
+            // Provider timestamps may have only second precision. Keep every file
+            // tied at the cutoff instead of deleting by arbitrary filename order.
+            eligible.filter { it.modifiedAtMillis >= cutoff }
+        }
+        // Never prune unless the verified upload itself is among the retained files.
+        if (uploaded !in retained) fail(SyncError.REMOTE_CHANGED)
         val candidates = eligible.filterNot { it in retained }
         if (candidates.isEmpty()) return
         // Verify every retained recovery point before removing any old one.

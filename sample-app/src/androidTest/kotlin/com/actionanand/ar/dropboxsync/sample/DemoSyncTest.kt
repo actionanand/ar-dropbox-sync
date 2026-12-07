@@ -101,6 +101,12 @@ class DemoSyncTest {
             val result = success(sync.syncNow())
             assertEquals(SyncDecision.CURRENT, result.check.decision)
             assertNull(result.cleanupWarning)
+            assertNull(result.uploaded)
+            assertEquals(5, remote.list().size)
+            assertEquals(5, sync.state.value.backups.size)
+            notes.add("New local note")
+            kotlinx.coroutines.delay(1100) // Ensure a distinct provider timestamp for the new head.
+            assertNotNull(success(sync.syncNow()).uploaded)
             assertEquals(3, remote.list().size)
             assertEquals(3, sync.state.value.backups.size)
             success(sync.disconnect())

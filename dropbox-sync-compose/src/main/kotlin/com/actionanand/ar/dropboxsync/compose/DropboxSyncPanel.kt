@@ -87,7 +87,8 @@ private fun DropboxSyncPanelContent(
     var passwordAction by remember { mutableStateOf<PasswordAction?>(null) }
     var selected by remember { mutableStateOf<BackupFile?>(null) }
     var advanced by remember { mutableStateOf(false) }
-    var listed by remember(state.connection) { mutableStateOf(false) }
+    var listed by remember(state.connection, state.enabled) { mutableStateOf(false) }
+    var pendingSelection by remember(state.connection, state.enabled) { mutableStateOf<BackupFile?>(null) }
 
     LaunchedEffect(state.enabled, state.connection.status, state.password) {
         if (sync.config.passwordProtectionEnabled && state.enabled &&
@@ -133,10 +134,10 @@ private fun DropboxSyncPanelContent(
         if (state.enabled && state.connection.status == ConnectionStatus.VERIFIED) sync.checkForChanges()
     }
     val review = state.change?.takeIf { it.decision == SyncDecision.RESTORE_AVAILABLE || it.decision == SyncDecision.CONFLICT }
-    LaunchedEffect(review?.remote, review?.decision, state.busy, explicitSync, passwordAction, schedule) {
+    LaunchedEffect(review?.remote, review?.decision, state.busy, explicitSync, passwordAction, schedule, pendingSelection) {
         val file = review?.remote ?: return@LaunchedEffect
         if (review?.decision == SyncDecision.RESTORE_AVAILABLE && !explicitSync && !state.busy &&
-            state.diagnostic == null && passwordAction == null && schedule == null &&
+            state.diagnostic == null && passwordAction == null && schedule == null && pendingSelection == null &&
             sync.claimAutomaticRestoreOffer(file)) {
             // Launch in the panel scope so the busy-state transition does not cancel the preview.
             inspect(file)
@@ -259,10 +260,26 @@ private fun DropboxSyncPanelContent(
                     if (state.password == PasswordStatus.ENCRYPTION_PENDING) Text(label(R.string.ar_dropbox_encryption_pending))
                     if (state.password == PasswordStatus.ROTATION_PENDING) Text(label(R.string.ar_dropbox_rotation_pending))
                 }
-                TextButton({ listed = true; scope.launch { sync.listBackups() } }, enabled = !state.busy) {
-                    Text(label(R.string.ar_dropbox_list))
+                TextButton({
+                    listed = !listed
+                    if (listed) scope.launch { sync.listBackups() }
+                    else pendingSelection = null
+                }, enabled = listed || !state.busy) {
+                    Text(label(if (listed) R.string.ar_dropbox_hide_backups else R.string.ar_dropbox_list))
                 }
-                if (listed) DropboxBackupList(state.backups, state.busy, ::inspect, label)
+                if (listed) {
+                    if (state.backupListStale) {
+                        Text(label(R.string.ar_dropbox_backup_list_stale), style = small,
+                            color = MaterialTheme.colorScheme.error)
+                        TextButton({ scope.launch { sync.listBackups() } }, enabled = !state.busy) {
+                            Text(label(R.string.ar_dropbox_refresh_backups))
+                        }
+                    }
+                    if (!state.backupListStale || state.backups.isNotEmpty()) {
+                        DropboxBackupList(state.backups, state.busy || state.backupListStale,
+                            { file -> pendingSelection = file }, label)
+                    }
+                }
                 TextButton({ advanced = !advanced }) {
                     Text(label(if (advanced) R.string.ar_dropbox_hide_advanced else R.string.ar_dropbox_advanced))
                 }
@@ -294,6 +311,13 @@ private fun DropboxSyncPanelContent(
         }
     }
 
+    pendingSelection?.let { file ->
+        DropboxBackupSelectionDialog(file, { pendingSelection = null }, {
+            pendingSelection = null
+            if (!sync.state.value.busy && !sync.state.value.backupListStale &&
+                file in sync.state.value.backups && sync.state.value.connection == state.connection) inspect(file)
+        }, label, enabled = !state.busy && !state.backupListStale && file in state.backups)
+    }
     if (disconnect) Confirm(label(R.string.ar_dropbox_disconnect_confirm), label(R.string.ar_dropbox_disconnect),
         { disconnect = false }, { disconnect = false; scope.launch { sync.disconnect() } }, label)
     if (pending) Confirm(label(R.string.ar_dropbox_pending_confirm), label(R.string.ar_dropbox_save),
@@ -418,6 +442,34 @@ fun DropboxBackupList(
             TextButton({ shown += 25 }) { Text(label(R.string.ar_dropbox_show_more)) }
         }
     }
+}
+
+/** Confirm selection before downloading or asking for the backup password. */
+@Composable
+fun DropboxBackupSelectionDialog(
+    file: BackupFile,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+    label: @Composable (Int) -> String = { stringResource(it) },
+    enabled: Boolean = true,
+) {
+    val locale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(label(R.string.ar_dropbox_review_selected_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(displayTime(file.modifiedAtMillis, locale), fontWeight = FontWeight.Medium)
+                Text(Formatter.formatShortFileSize(context, file.size))
+                Text(label(R.string.ar_dropbox_review_selected_message))
+            }
+        },
+        dismissButton = { TextButton(onDismiss) { Text(label(R.string.ar_dropbox_cancel)) } },
+        confirmButton = {
+            TextButton(onConfirm, enabled = enabled) { Text(label(R.string.ar_dropbox_continue)) }
+        },
+    )
 }
 
 @Composable

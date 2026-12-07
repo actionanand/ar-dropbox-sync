@@ -14,7 +14,7 @@ Import `com.actionanand.ar.dropboxsync.*`. Initialize `DropboxSync<T>` once per 
 | setSchedule(schedule) | Persist frequency, preferred time/day and network |
 | cancelPendingWork() | Cancel instance work |
 | checkForChanges() | Read-only comparison |
-| listBackups() | Read-only metadata, newest first |
+| listBackups() | Read-only metadata, newest first; failed refresh marks the previous list stale |
 | syncNow() | Safe comparison-based sync |
 | manualBackup() | Force new backup only when comparison permits |
 | enqueueSync() | Durable WorkManager request |
@@ -49,7 +49,7 @@ when (val result = sync.syncNow()) {
 }
 ```
 
-A successful result does not always mean an upload happened. Show timestamps from state rather than fabricating success. A cleanup warning means retention is incomplete, not that the already-verified backup failed.
+A successful result does not always mean an upload happened. Show timestamps from state rather than fabricating success. A cleanup warning means retention is incomplete, not that the already-verified backup failed. No-change sync never prunes; cleanup can retry after a fresh verified upload. The state backupListStale flag distinguishes cached entries from a successful metadata refresh.
 
 For a restore, select an exact BackupFile from listBackups or the current comparison. Call previewRestore, display its summary/details and allowed modes, then restore with the returned ticket only after consent. Tickets bind to the session, remote listing and local fingerprint; do not serialize them. On LOCAL_CHANGED or REMOTE_CHANGED, obtain a fresh preview. On PASSWORD_REQUIRED ask for the original backup password and retry preview. Clear password CharArrays after use, including on failure. A local restore does not automatically upload data; follow with an explicit sync if desired.
 

@@ -105,5 +105,11 @@
     <string name="ar_dropbox_day_friday_short">வெள்</string>
     <string name="ar_dropbox_day_saturday">சனி</string>
     <string name="ar_dropbox_day_saturday_short">சனி</string>
-    <string name="ar_dropbox_retention_incomplete">காப்புப்பிரதி பாதுகாப்பாக உள்ளது. சில பழைய காப்புப்பிரதிகளை நீக்க முடியவில்லை. மீண்டும் ஒத்திசைத்து முயலவும்.</string>
+    <string name="ar_dropbox_retention_incomplete">காப்புப்பிரதி பாதுகாப்பாக உள்ளது. சில பழைய காப்புப்பிரதிகளை நீக்க முடியவில்லை. அடுத்த சரிபார்க்கப்பட்ட பதிவேற்றத்திற்குப் பிறகு மீண்டும் முயலலாம்.</string>
+    <string name="ar_dropbox_hide_backups">காப்புப்பிரதிகளை மறை</string>
+    <string name="ar_dropbox_refresh_backups">காப்புப்பிரதிகளைப் புதுப்பி</string>
+    <string name="ar_dropbox_backup_list_stale">காப்புப்பிரதிப் பட்டியலைப் புதுப்பிக்க முடியவில்லை. முன்பு காட்டப்பட்ட பட்டியல் பழையதாக இருக்கலாம்.</string>
+    <string name="ar_dropbox_review_selected_title">தேர்ந்தெடுத்த காப்புப்பிரதியை மதிப்பாய்வு செய்யவா?</string>
+    <string name="ar_dropbox_review_selected_message">இந்தக் காப்புப்பிரதியைப் பதிவிறக்கி மதிப்பாய்வு செய்யவா? மீட்டமைப்பு அல்லது இணைப்பைத் தனியாக உறுதிப்படுத்தும் வரை உங்கள் உள்ளூர்த் தரவு மாறாது.</string>
+    <string name="ar_dropbox_continue">தொடரவும்</string>
 </resources>

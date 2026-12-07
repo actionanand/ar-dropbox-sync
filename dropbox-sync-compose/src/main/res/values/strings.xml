@@ -104,5 +104,11 @@
     <string name="ar_dropbox_day_friday_short">Fri</string>
     <string name="ar_dropbox_day_saturday">Saturday</string>
     <string name="ar_dropbox_day_saturday_short">Sat</string>
-    <string name="ar_dropbox_retention_incomplete">Backup is safe, but some older backups could not be removed. Sync again to retry cleanup.</string>
+    <string name="ar_dropbox_retention_incomplete">Backup is safe, but some older backups could not be removed. Cleanup can be retried after the next verified upload.</string>
+    <string name="ar_dropbox_hide_backups">Hide backups</string>
+    <string name="ar_dropbox_refresh_backups">Refresh backups</string>
+    <string name="ar_dropbox_backup_list_stale">Backup list could not be refreshed. Previously listed backups may be out of date.</string>
+    <string name="ar_dropbox_review_selected_title">Review selected backup?</string>
+    <string name="ar_dropbox_review_selected_message">Download and review this backup? Your local data will not change until you separately confirm the restore or merge.</string>
+    <string name="ar_dropbox_continue">Continue</string>
 </resources>

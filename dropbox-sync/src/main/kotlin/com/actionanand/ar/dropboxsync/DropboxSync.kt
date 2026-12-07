@@ -193,7 +193,7 @@ class DropboxSync<T : Any> private constructor(
             if (!next.enabled) {
                 clearAuthorization()
                 scheduler.cancelAll()
-                mutable.update { it.copy(backups = emptyList(), change = null) }
+                mutable.update { it.copy(backups = emptyList(), change = null, backupListStale = false) }
             } else {
                 identity.binding()?.let { scheduler.configure(next.schedule, it.generation) }
             }
@@ -213,7 +213,13 @@ class DropboxSync<T : Any> private constructor(
     }
 
     suspend fun listBackups(): SyncResult<List<BackupFile>> = withEngine { _, engine ->
-        engine.list().also { files -> mutable.update { it.copy(backups = files) } }
+        try {
+            engine.list().also { files -> mutable.update { it.copy(backups = files, backupListStale = false) } }
+        } catch (error: kotlinx.coroutines.CancellationException) { throw error }
+        catch (error: Exception) {
+            mutable.update { it.copy(backupListStale = true) }
+            throw error
+        }
     }
 
     suspend fun checkForChanges(): SyncResult<ChangeCheck> = withEngine { binding, engine ->
@@ -450,9 +456,9 @@ class DropboxSync<T : Any> private constructor(
             // into a failed sync solely because the subsequent listing could not be refreshed.
             try {
                 val files = engine.list()
-                mutable.update { it.copy(backups = files) }
+                mutable.update { it.copy(backups = files, backupListStale = false) }
             } catch (error: kotlinx.coroutines.CancellationException) { throw error }
-            catch (_: Exception) { mutable.update { it.copy(backups = emptyList()) } }
+            catch (_: Exception) { mutable.update { it.copy(backupListStale = true) } }
             if (next != null && !committed) fail(SyncError.PENDING_UPLOAD)
             result
         } finally {
@@ -502,7 +508,7 @@ class DropboxSync<T : Any> private constructor(
         val history = binding?.let { store.journal(it.account).read() }
         mutable.update {
             it.copy(connection = if (binding == null) ConnectionState() else ConnectionState(ConnectionStatus.VERIFIED, binding.name),
-                backups = emptyList(), change = null, lastRestore = null, lastSuccessAt = history?.lastSuccessAt,
+                backups = emptyList(), backupListStale = false, change = null, lastRestore = null, lastSuccessAt = history?.lastSuccessAt,
                 lastAttemptAt = history?.lastAttemptAt, lastRestoredAt = history?.lastRestoredAt,
                 password = if (status) PasswordStatus.READY else PasswordStatus.NOT_CONFIGURED)
         }
