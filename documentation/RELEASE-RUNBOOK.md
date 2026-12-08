@@ -60,7 +60,7 @@ gh workflow run release.yml --ref master \
     -f live_checks_confirmed=true
 ```
 
-The workflow requires master, version agreement, live-check confirmation and tag absence. It invokes full reusable validation against the dispatch commit and checks that master did not advance during validation before creating a tag and GitHub release. It explicitly dispatches both registry workflows by default with the built-in GITHUB_TOKEN. Repository policies can restrict tag creation or dispatch. Check the downstream runs independently. Central requires manual Portal approval; JitPack builds on demand. No extra secrets are necessary.
+The workflow requires master, version agreement, live-check confirmation and tag absence. It invokes full reusable validation against the dispatch commit and checks that master did not advance during validation before creating a tag and GitHub release. It explicitly dispatches both registry workflows by default with the built-in GITHUB_TOKEN: Maven Central from the tag and JitPack verification from master with the release tag as input. Repository policies can restrict tag creation or dispatch. Check the downstream runs independently. Central requires manual Portal approval; JitPack builds on demand. No extra secrets are necessary.
 
 Safe dry run of the existing version (no tags, releases or publishing):
 
@@ -212,17 +212,17 @@ curl -fsSL --max-time 60 "https://jitpack.io/api/builds/com.github.actionanand/a
 curl -fsSL --max-time 120 "https://jitpack.io/com/github/actionanand/ar-dropbox-sync/$VERSION/build.log"
 ```
 
-3. After JitPack's build succeeds, trigger or rerun the consumer verification:
+3. Run the current verification workflow from master against an existing immutable release tag. It requests the provider build, polls for all four POMs and binaries for up to 20 minutes, reports provider failures and builds both consumer variants using extended HTTP timeouts:
 
 ```bash
-gh workflow run jitpack.yml --ref "$VERSION" --repo actionanand/ar-dropbox-sync
+gh workflow run jitpack.yml --ref master --repo actionanand/ar-dropbox-sync -f version="$VERSION"
 gh run list --workflow jitpack.yml --repo actionanand/ar-dropbox-sync --limit 5
 gh run watch RUN_ID --repo actionanand/ar-dropbox-sync --exit-status
 # To retry a failed consumer run instead:
 gh run rerun FAILED_RUN_ID --failed --repo actionanand/ar-dropbox-sync
 ```
 
-The GitHub job is a consumer test; it does not upload binaries to JitPack. JitPack builds independently. A Gradle read timeout during the first request may mean the JitPack build has not finished. Check the provider status first. If needed, a future workflow revision can extend Gradle's HTTP timeouts (see [JitPack FAQ](https://docs.jitpack.io/faq/)). Sign in via GitHub only if you need maintainer controls such as rebuilding a failed JitPack build. No private repository permissions or JitPack secret are necessary for this public project. Do not rebuild a successfully published tag with changed source; use a new patch release.
+The GitHub job is a consumer test; it does not upload binaries to JitPack. JitPack builds independently. A Gradle read timeout during the first request may mean the JitPack build has not finished. Check the provider status first. The master-based workflow extends Gradle HTTP timeouts (see [JitPack FAQ](https://docs.jitpack.io/faq/)) and can verify old tags without changing their source. For old tag-based runs, dispatch a fresh master-based run instead of rerunning the obsolete workflow. Sign in via GitHub only if you need maintainer controls such as rebuilding a failed JitPack build. No private repository permissions or JitPack secret are necessary for this public project. Do not rebuild a successfully published tag with changed source; use a new patch release.
 
 See [JitPack build docs](https://docs.jitpack.io/building/) and [API docs](https://docs.jitpack.io/api/).
 
@@ -243,7 +243,7 @@ gh release create 1.0.1 \
     --notes-file CHANGELOG.md
 
 gh workflow run maven-central.yml --ref 1.0.1
-gh workflow run jitpack.yml --ref 1.0.1
+gh workflow run jitpack.yml --ref master -f version=1.0.1
 ```
 
 The first release used identical commands with 1.0.0. Do not repeat them for the existing tag. GitHub Actions internally executes:

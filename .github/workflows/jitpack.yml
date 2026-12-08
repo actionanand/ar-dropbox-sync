@@ -1,29 +1,82 @@
 name: Verify public JitPack artifacts
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Existing numeric release tag (e.g. 1.0.1)'
+        required: true
+        type: string
 
 permissions:
   contents: read
 
+concurrency:
+  group: jitpack-verify-${{ inputs.version }}
+  cancel-in-progress: false
+
 jobs:
   consume:
-    if: github.ref_type == 'tag'
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@v5
-      - name: Verify version
+        with:
+          persist-credentials: false
+      - name: Validate existing release tag
         run: |
-          version="$(sed -n 's/^arVersion=//p' gradle.properties | tr -d '\r')"
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$GITHUB_REF_NAME" == "$version" ]]
+          set -euo pipefail
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo 'Invalid version'; exit 1; }
+          git ls-remote --exit-code --tags origin "refs/tags/$VERSION"
+      - name: Check out immutable release source
+        uses: actions/checkout@v5
+        with:
+          ref: refs/tags/${{ inputs.version }}
+          path: release-source
+          persist-credentials: false
+      - name: Verify source version
+        working-directory: release-source
+        run: |
+          set -euo pipefail
+          actual="$(sed -n 's/^arVersion=//p' gradle.properties | tr -d '\r')"
+          [[ "$actual" == "$VERSION" ]] || { echo 'Tag and arVersion differ'; exit 1; }
+      - name: Request JitPack build and await public artifacts
+        run: bash scripts/verify-jitpack.sh "$VERSION"
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v5
+        with:
+          cache-read-only: true
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
           accept-android-sdk-licenses: 'true'
           log-accepted-android-sdk-licenses: 'false'
           packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
-      - run: bash gradlew :sample-app:assembleDebug :sample-app:assembleRelease -PconsumeJitPack
+      - name: Restrict JitPack to the library group in the consumer checkout
+        working-directory: release-source
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("settings.gradle.kts")
+          source = p.read_text()
+          old = 'maven("https://jitpack.io")'
+          new = 'maven("https://jitpack.io") { content { includeGroup("com.github.actionanand.ar-dropbox-sync") } }'
+          if new not in source:
+              if source.count(old) != 1:
+                  raise SystemExit("Unexpected JitPack repository declaration")
+              p.write_text(source.replace(old, new))
+          PY
+      - name: Build debug and minified release consumers
+        working-directory: release-source
+        run: |
+          bash gradlew :sample-app:assembleDebug :sample-app:assembleRelease -PconsumeJitPack \
+            -Dorg.gradle.internal.http.connectionTimeout=180000 \
+            -Dorg.gradle.internal.http.socketTimeout=180000
+      - name: Record verification
+        run: |
+          printf '### JitPack %s verified\nAll four public POMs and binaries resolved; debug and minified release consumer builds passed.\n' "$VERSION" >> "$GITHUB_STEP_SUMMARY"
