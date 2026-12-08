@@ -134,11 +134,11 @@ jobs:
       actions: write
       contents: read
     steps:
-      - name: Dispatch JitPack consumer verification on release tag
+      - name: Dispatch JitPack verification from master for release tag
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          gh workflow run jitpack.yml --ref "$VERSION" --repo "$GITHUB_REPOSITORY"
+          gh workflow run jitpack.yml --ref master --repo "$GITHUB_REPOSITORY" -f version="$VERSION"
           printf '### JitPack verification requested\n\n[Workflow runs](%s/%s/actions/workflows/jitpack.yml)\n\n[JitPack project](https://jitpack.io/#%s/%s)\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_REPOSITORY" "$VERSION" >> "$GITHUB_STEP_SUMMARY"
