@@ -113,6 +113,47 @@ class DemoSyncTest {
         }
     }
 
+    @Test fun changingScheduleDoesNotTriggerSyncOrReportFailure() = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as NotesApplication
+        val notes = NotesAdapter(app, "schedule-test-notes")
+        val remote = SampleRemote(app, "schedule-test-files")
+        val sync = DropboxSync.initialize(app, DropboxSyncConfig("Schedule test",
+            storageNamespace = "schedule-test", managedDirectory = "/sample-notes"), notes, demonstrationRemote = remote)
+        ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
+            lateinit var activity: NotesActivity
+            scenario.onActivity { activity = it }
+            success(sync.connect(activity))
+            try {
+                notes.clear()
+                notes.add("Initial schedule test note")
+                success(sync.syncNow())
+                val before = sync.state.value
+                val count = remote.list().size
+                notes.add("Unsynced schedule test note")
+                val time = java.time.LocalTime.now().plusHours(2).withSecond(0).withNano(0)
+                val daily = BackupSchedule(BackupFrequency.DAILY, time)
+                val schedules = listOf(daily, daily.copy(time = time.plusHours(1)),
+                    daily.copy(network = BackupNetwork.WIFI),
+                    daily.copy(frequency = BackupFrequency.WEEKLY, weekday = java.time.DayOfWeek.FRIDAY),
+                    daily.copy(frequency = BackupFrequency.MANUAL), daily,
+                    daily.copy(frequency = BackupFrequency.OFF), daily)
+                for (schedule in schedules) {
+                    success(sync.setSchedule(schedule))
+                    assertEquals(schedule, sync.state.value.schedule)
+                    assertNull(sync.state.value.diagnostic)
+                    assertEquals(before.lastAttemptAt, sync.state.value.lastAttemptAt)
+                    assertEquals(before.lastSuccessAt, sync.state.value.lastSuccessAt)
+                    assertEquals(count, remote.list().size)
+                }
+                success(sync.syncNow())
+                assertNull(sync.state.value.diagnostic)
+                assertNotNull(sync.state.value.lastSuccessAt)
+            } finally {
+                success(sync.disconnect())
+            }
+        }
+    }
+
     @Test fun workManagerUsesTheRegisteredAdapter() = runBlocking {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as NotesApplication
         val notes = NotesAdapter(app, "worker-test-notes")

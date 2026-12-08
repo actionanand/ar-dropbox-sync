@@ -1,6 +1,12 @@
 # Changelog
 
-## 1.0.0 (unreleased)
+## 1.0.1
+
+- Fix daily and weekly schedule changes and clock/timezone rescheduling by updating the existing WorkManager periodic request with its next-run override rather than cancelling and replacing it.
+- Await scheduling operations so failures are reported; ignore obsolete workers after automatic backup is turned off or switched to manual mode.
+- Add Android regression tests for schedule changes, network policy changes, cancellation and no unintended sync.
+
+## 1.0.0
 
 - Independent Kotlin Android Dropbox facade and optional Material 3 UI.
 - OAuth PKCE, account-scoped secure state, revision/hash verification, explicit restore and conflict handling, pending upload recovery.
