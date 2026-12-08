@@ -204,7 +204,7 @@ class DropboxSync<T : Any> private constructor(
         requireEnabled()
         writeSettings(settings().copy(schedule = schedule, selectedAt = System.currentTimeMillis(), window = 0, retryAt = 0))
         val binding = identity.binding()
-        if (binding == null) scheduler.cancelAll() else scheduler.configure(schedule, binding.generation, replace = true)
+        if (binding == null) scheduler.cancelAll() else scheduler.configure(schedule, binding.generation)
     }
 
     fun cancelPendingWork() {
@@ -332,7 +332,11 @@ class DropboxSync<T : Any> private constructor(
     internal suspend fun performWork(generation: String, automatic: Boolean): SyncResult<Unit> = operation { active ->
         val binding = identity.binding()
         if (binding?.generation != generation) return@operation
-        val settings = requireSync()
+        val settings = settings()
+        // A queued worker may arrive after the user disables or changes the schedule.
+        // Treat obsolete work as a no-op, not a failed Dropbox operation.
+        if (!settings.enabled || settings.schedule.frequency == BackupFrequency.OFF) return@operation
+        if (automatic && settings.schedule.frequency == BackupFrequency.MANUAL) return@operation
         val now = System.currentTimeMillis()
         val window = if (automatic) latestScheduleWindow(settings.schedule) else null
         if (automatic && (window == null || window <= settings.window || window < settings.selectedAt)) {
@@ -375,7 +379,7 @@ class DropboxSync<T : Any> private constructor(
                 val now = System.currentTimeMillis()
                 val adjusted = if (current.window > now) current.copy(window = 0, selectedAt = now, retryAt = 0) else current
                 if (adjusted != current) writeSettings(adjusted)
-                scheduler.configure(adjusted.schedule, binding.generation, replace = true, nextAttemptAt = catchUpAt(adjusted))
+                scheduler.configure(adjusted.schedule, binding.generation, nextAttemptAt = catchUpAt(adjusted))
             }
         }
     }
@@ -492,7 +496,7 @@ class DropboxSync<T : Any> private constructor(
         return Binding(credential, sha256(account.accountId), account.name.displayName, generation())
     }
 
-    private fun activate(binding: Binding) {
+    private suspend fun activate(binding: Binding) {
         offeredRestore.set(null)
         scheduler.cancelAll()
         identity.saveBinding(binding)

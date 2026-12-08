@@ -9,3 +9,5 @@ WorkManager persists work through process death and reboot. Register the same in
 Clock and timezone changes cause calendar scheduling to be reevaluated. A new Dropbox account sets a fresh worker generation. Disconnect and disablement invalidate active operations and cancel queued work. A namespaced periodic request targets each next calendar occurrence, with an hourly fallback. Edits during an automatic upload leave the window open for a follow-up. Actual execution times are inexact.
 
 The default preferred time is 03:00 local and the default weekday is Sunday; the default network is CONNECTED. Retention deletion also rechecks the configured network policy. Listing and explicit restore review are read operations, not scheduled upload work.
+
+Changing backup frequency, time, weekday or network updates the scheduled worker without starting a new upload. The scheduler awaits WorkManager's update before reporting success; an obsolete worker rechecks current settings before attempting a backup.

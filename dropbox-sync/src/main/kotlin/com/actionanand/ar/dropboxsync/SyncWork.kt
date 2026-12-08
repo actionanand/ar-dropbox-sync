@@ -25,17 +25,16 @@ internal class SyncWork(private val context: Context, private val id: String) {
         manager.enqueueUniqueWork(manual, ExistingWorkPolicy.KEEP, request)
     }
 
-    fun configure(
+    suspend fun configure(
         schedule: BackupSchedule,
         generation: String,
-        replace: Boolean = false,
         nextAttemptAt: Long? = null,
         retrying: Boolean = false,
     ) {
         val next = SyncPolicy.nextWindow(schedule, ZonedDateTime.now())
         if (next == null) {
-            manager.cancelUniqueWork(automatic)
-            if (schedule.frequency == BackupFrequency.OFF) manager.cancelUniqueWork(manual)
+            manager.cancelUniqueWork(automatic).await()
+            if (schedule.frequency == BackupFrequency.OFF) manager.cancelUniqueWork(manual).await()
             return
         }
         val builder = PeriodicWorkRequestBuilder<DropboxSyncWorker>(1, TimeUnit.HOURS)
@@ -43,9 +42,9 @@ internal class SyncWork(private val context: Context, private val id: String) {
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
         if (retrying) builder.clearNextScheduleTimeOverride()
         else builder.setNextScheduleTimeOverride(nextAttemptAt ?: next.toInstant().toEpochMilli())
-        manager.enqueueUniquePeriodicWork(automatic,
-            if (replace) ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE else ExistingPeriodicWorkPolicy.UPDATE,
-            builder.build())
+        // Schedule overrides require UPDATE; replacement policies reject the request.
+        // Await the operation so callers observe scheduling failures instead of false success.
+        manager.enqueueUniquePeriodicWork(automatic, ExistingPeriodicWorkPolicy.UPDATE, builder.build()).await()
     }
 
     fun cancelAll() {
