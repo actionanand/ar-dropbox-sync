@@ -40,7 +40,9 @@ class NotesApplication : Application() {
                 initialSchedule = BackupSchedule(time = LocalTime.of(2, 30)),
             )
         }
-        sync = DropboxSync.initialize(this, config, notes, demonstrationRemote = demo)
+        sync = if (demo == null) DropboxSync.initialize(this, config, notes)
+        else DropboxSync.initializeWithPreferences(this, config, notes,
+            BackupPreferencePolicy(allowSizeChanges = true, allowRetentionChanges = true), demonstrationRemote = demo)
     }
 }
 

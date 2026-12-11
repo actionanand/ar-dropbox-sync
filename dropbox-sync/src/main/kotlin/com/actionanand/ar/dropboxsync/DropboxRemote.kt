@@ -9,6 +9,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.ByteArrayOutputStream
 import java.io.FilterInputStream
+import java.io.File
+import java.io.InputStream
 import java.io.IOException
 import java.io.OutputStream
 
@@ -18,7 +20,15 @@ internal class DropboxRemote(
     private val active: () -> Unit,
     private val beforeUpload: () -> Unit = {},
     private val previousNames: PreviousBackupNaming? = null,
-) : BackupRemote {
+    private val privateDirectory: File,
+    private val progress: (BackupTransferProgress) -> Unit = {},
+) : FileBackupRemote {
+    override fun temporaryBackup(): File = try {
+        File.createTempFile("ar-sync-", ".work", privateDirectory)
+    } catch (_: IOException) {
+        throw SyncException(SyncError.STORAGE)
+    }
+
     override suspend fun list(): List<BackupFile> = provider {
         active()
         var page = try {
@@ -47,6 +57,20 @@ internal class DropboxRemote(
 
     override suspend fun download(file: BackupFile, limit: Long): ByteArray = provider {
         if (file.size !in 0..limit) throw SyncException(SyncError.TOO_LARGE)
+        if (file.size > DropboxSyncConfig.MAX_BYTES) throw SyncException(SyncError.CAPACITY_OR_ADAPTER)
+        val contents = ByteArrayOutputStream(minOf(file.size, 65536).toInt())
+        downloadInto(file, contents)
+        contents.toByteArray()
+    }
+
+    override suspend fun downloadTo(file: BackupFile, limit: Long, destination: File) {
+        if (file.size !in 0..limit) throw SyncException(SyncError.TOO_LARGE)
+        if (file.size > (destination.parentFile?.usableSpace ?: 0)) throw SyncException(SyncError.STORAGE)
+        destination.outputStream().use { output -> downloadInto(file, output) }
+    }
+
+    private suspend fun downloadInto(file: BackupFile, contents: OutputStream) = provider {
+        progress(BackupTransferProgress(SyncStage.DOWNLOADING, 0, file.size))
         if (!file.revision.matches(Regex("[0-9a-f]{9,128}"))) throw SyncException(SyncError.INVALID_BACKUP)
         val coroutine = currentCoroutineContext()
         active()
@@ -54,64 +78,132 @@ internal class DropboxRemote(
             val received = download.result
             if (received.id != file.id || received.rev != file.revision || received.size != file.size ||
                 received.contentHash != file.contentHash) throw SyncException(SyncError.REMOTE_CHANGED)
-            val contents = ByteArrayOutputStream(minOf(file.size, 65536).toInt())
             val bounded = object : OutputStream() {
+                private var written = 0L
                 override fun write(value: Int) {
                     check(1)
-                    contents.write(value)
+                    writeLocally { contents.write(value) }
                 }
 
                 override fun write(buffer: ByteArray, offset: Int, length: Int) {
                     check(length)
-                    contents.write(buffer, offset, length)
+                    writeLocally { contents.write(buffer, offset, length) }
                 }
 
                 private fun check(length: Int) {
                     coroutine.ensureActive()
                     active()
-                    if (length.toLong() + contents.size() > file.size) throw SyncException(SyncError.TOO_LARGE)
+                    if (length > file.size - written) throw SyncException(SyncError.TOO_LARGE)
+                    written += length
+                }
+
+                private inline fun writeLocally(write: () -> Unit) {
+                    try {
+                        write()
+                    } catch (_: IOException) {
+                        throw SyncException(SyncError.STORAGE)
+                    }
+                    progress(BackupTransferProgress(SyncStage.DOWNLOADING, written, file.size))
                 }
             }
             download.download(bounded)
-            contents.toByteArray()
         }
     }
 
-    override suspend fun uploadNew(path: String, bytes: ByteArray): BackupFile = upload(path, bytes, WriteMode.ADD)
+    override suspend fun uploadNew(path: String, bytes: ByteArray): BackupFile =
+        upload(path, bytes.inputStream(), bytes.size.toLong(), WriteMode.ADD)
+
+    override suspend fun uploadNew(path: String, source: File): BackupFile =
+        source.inputStream().use { upload(path, it, source.length(), WriteMode.ADD) }
 
     override suspend fun replaceIfCurrent(file: BackupFile, bytes: ByteArray): BackupFile = provider {
+        verifyReplacement(file)
+        upload(file.path, bytes.inputStream(), bytes.size.toLong(), WriteMode.update(file.revision))
+    }
+
+    override suspend fun replaceIfCurrent(file: BackupFile, source: File): BackupFile = provider {
+        verifyReplacement(file)
+        source.inputStream().use { upload(file.path, it, source.length(), WriteMode.update(file.revision)) }
+    }
+
+    private fun verifyReplacement(file: BackupFile) {
         active()
         val current = client.files().getMetadata(file.id) as? FileMetadata ?: throw SyncException(SyncError.REMOTE_CHANGED)
         if (current.file() != file || !file.path.equals(config.fixedBackupPath, ignoreCase = true))
             throw SyncException(SyncError.REMOTE_CHANGED)
-        upload(file.path, bytes, WriteMode.update(file.revision))
     }
 
-    private suspend fun upload(path: String, bytes: ByteArray, mode: WriteMode): BackupFile = provider {
+    private suspend fun upload(path: String, source: InputStream, size: Long, mode: WriteMode): BackupFile = provider {
         val coroutine = currentCoroutineContext()
         beforeUpload()
         prepareFolders()
         coroutine.ensureActive()
         active()
-        val input = object : FilterInputStream(bytes.inputStream()) {
+        progress(BackupTransferProgress(SyncStage.UPLOADING, 0, size))
+        val input = object : FilterInputStream(source) {
+            private var transferred = 0L
+            private fun report(count: Int) {
+                if (count > 0) {
+                    transferred += count
+                    progress(BackupTransferProgress(SyncStage.UPLOADING, transferred, size))
+                }
+            }
             override fun read(): Int {
                 beforeUpload()
                 coroutine.ensureActive()
                 active()
-                return super.read()
+                return super.read().also { if (it >= 0) report(1) }
             }
 
             override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
                 beforeUpload()
                 coroutine.ensureActive()
                 active()
-                return super.read(buffer, offset, length)
+                return super.read(buffer, offset, length).also(::report)
             }
         }
         input.use {
-            client.files().uploadBuilder(path).withMode(mode).withAutorename(false)
-                .withStrictConflict(true).uploadAndFinish(it).file()
+            if (size <= 128L * 1024 * 1024) {
+                client.files().uploadBuilder(path).withMode(mode).withAutorename(false)
+                    .withStrictConflict(true).uploadAndFinish(it).file()
+            } else uploadSession(path, mode, it, size)
         }
+    }
+
+    private fun uploadSession(path: String, mode: WriteMode, input: InputStream, size: Long): BackupFile {
+        val requests = client.files()
+        val buffer = ByteArray(8 * 1024 * 1024)
+        val session = requests.uploadSessionStart().uploadAndFinish(ByteArray(0).inputStream()).sessionId
+        val source = java.io.DataInputStream(input)
+        var offset = 0L
+        while (offset < size) {
+            val count = minOf(buffer.size.toLong(), size - offset).toInt()
+            source.readFully(buffer, 0, count)
+            val cursor = UploadSessionCursor(session, offset)
+            fun append() {
+                beforeUpload()
+                active()
+                requests.uploadSessionAppendV2(cursor).uploadAndFinish(buffer.inputStream(0, count))
+            }
+            try {
+                append()
+            } catch (_: NetworkIOException) {
+                // A lost response may still have advanced the server cursor.
+                try {
+                    append()
+                } catch (error: UploadSessionAppendErrorException) {
+                    if (!error.errorValue.isIncorrectOffset ||
+                        error.errorValue.incorrectOffsetValue.correctOffset != offset + count) throw error
+                }
+            }
+            offset += count
+        }
+        if (source.read() != -1) throw SyncException(SyncError.INVALID_BACKUP)
+        beforeUpload()
+        active()
+        val commit = CommitInfo.newBuilder(path).withMode(mode).withAutorename(false).withStrictConflict(true).build()
+        return requests.uploadSessionFinish(UploadSessionCursor(session, offset), commit)
+            .uploadAndFinish(ByteArray(0).inputStream()).file()
     }
 
     override suspend fun deleteIfCurrent(file: BackupFile) = provider {

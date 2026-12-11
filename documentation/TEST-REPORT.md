@@ -1,6 +1,57 @@
 # Validation history
 
-Current results are recorded by [GitHub Actions](https://github.com/actionanand/ar-dropbox-sync/actions/workflows/validate.yml). Historical test counts below are not a claim about the latest commit. Latest retention and UI changes require fresh validation; a recent build stopped at Kotlin plugin resolution before tests. Live Dropbox and anonymous public registry consumption are separate release checks.
+## 1.1.0 candidate
+
+Validated locally on 11 December 2026 on `feature/large-backup-capacitor-support`. LocalTell's opt-in candidate change is on `feature/dropbox-sync-1-1-0`.
+
+- `gradlew.bat --offline --console=plain --max-workers=3 test lint assembleDebug assembleRelease :dropbox-sync:assembleDebugAndroidTest :sample-app:assembleDebugAndroidTest publishToMavenLocal -Dmaven.repo.local=<isolated-repository>` succeeded. There were 63 unit tests across core, configuration, large-file support, crypto and OAuth. Android lint, debug assembly, minified release assembly and both instrumentation APK builds passed.
+- `java -Xmx96m -cp <test-runtime-classpath> org.junit.runner.JUnitCore com.actionanand.ar.dropboxsync.LargeBackupTest` passed all three tests, including sync and restore of a synthetic 256 MiB file through a filesystem fake remote. The fake rejects ByteArray transfers. The heap cap tests bounded processing in this fixture. Peak memory and live Dropbox throughput were not measured.
+- `gradlew.bat --offline :sample-app:assembleDebug :sample-app:assembleRelease -PconsumeLocal -Dmaven.repo.local=<isolated-repository>` built the sample from the candidate Maven artifacts, including R8 release assembly.
+- `gradlew.bat --offline publishToMavenLocal -Pjitpack -Dmaven.repo.local=<separate-isolated-repository>` succeeded. Both local coordinate groups contain the four binaries, POMs, source JARs and documentation JARs. Dokka reported unavailable external package-list URLs in offline mode. The JitPack group was verified on disk.
+- The baseline attempt in offline mode lacked a Compose dependency. The release build later resolved the missing dependency with network approval, and the final validation was offline.
+- Instrumentation APKs include tests for staged snapshot reopening, stale-source rejection and runtime preference validation. ADB could not start in the sandbox, so those tests were not executed. Automatic approval review rejected the escalated LocalTell and release-verification requests when its usage limit was reached. LocalTell's build and app-data upgrade are unverified.
+- Live Dropbox behavior and cross-registry availability still need verification. Durable mid-session restart, encrypted streaming beyond the v1 compatibility boundary, and automatic last-uploaded revision tracking for prepared snapshots remain unimplemented. The existing Dropbox listing guards still stop at 1,000 pages or 10,000 matched files.
+
+The LocalTell diff is limited to `app/build.gradle.kts` and `settings.gradle.kts`. The production artifact version stays at 1.0.1 unless the isolated repository property is supplied. The codec remains capped at 12 MiB.
+
+### Library changed-file inventory
+
+```text
+CHANGELOG.md
+README.md
+documentation/API.md
+documentation/BACKUP-PROTOCOL.md
+documentation/CONFIGURATION.md
+documentation/FILE-BACKUPS.md
+documentation/INSTALLATION.md
+documentation/MIGRATION.md
+documentation/PUBLISHING.md
+documentation/RELEASE-RUNBOOK.md
+documentation/TEST-REPORT.md
+dropbox-sync-compose/src/main/kotlin/com/actionanand/ar/dropboxsync/compose/BackupPreferenceControls.kt
+dropbox-sync-compose/src/main/kotlin/com/actionanand/ar/dropboxsync/compose/DropboxSyncPanel.kt
+dropbox-sync-compose/src/main/res/values-sa/strings.xml
+dropbox-sync-compose/src/main/res/values-ta/strings.xml
+dropbox-sync-compose/src/main/res/values/strings.xml
+dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/DropboxRemote.kt
+dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/DropboxSync.kt
+dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/DropboxSyncState.kt
+dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/PreparedSnapshotStore.kt
+gradle.properties
+sample-app/src/androidTest/kotlin/com/actionanand/ar/dropboxsync/sample/DemoSyncTest.kt
+sample-app/src/main/kotlin/com/actionanand/ar/dropboxsync/sample/NotesApplication.kt
+sync-core/src/main/kotlin/com/actionanand/ar/dropboxsync/BackupEngine.kt
+sync-core/src/main/kotlin/com/actionanand/ar/dropboxsync/BackupModels.kt
+sync-core/src/main/kotlin/com/actionanand/ar/dropboxsync/BackupPreferences.kt
+sync-core/src/main/kotlin/com/actionanand/ar/dropboxsync/FileBackup.kt
+sync-core/src/main/kotlin/com/actionanand/ar/dropboxsync/SyncPolicy.kt
+sync-core/src/test/kotlin/com/actionanand/ar/dropboxsync/ConfigPolicyTest.kt
+sync-core/src/test/kotlin/com/actionanand/ar/dropboxsync/LargeBackupTest.kt
+sync-crypto/src/test/kotlin/com/actionanand/ar/dropboxsync/crypto/PasswordEnvelopeTest.kt
+sync-crypto/src/test/resources/ards-v1-unicode.properties
+```
+
+Historical results appear below. Hosted validation is tracked in [GitHub Actions](https://github.com/actionanand/ar-dropbox-sync/actions/workflows/validate.yml).
 
 
 ## SDK bootstrap and conflict-resolution follow-up

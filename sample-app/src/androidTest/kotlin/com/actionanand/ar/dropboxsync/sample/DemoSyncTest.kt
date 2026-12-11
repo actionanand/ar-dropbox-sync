@@ -15,6 +15,47 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class DemoSyncTest {
+    @Test fun preparedSnapshotSurvivesReopeningAndRejectsStaleSource() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val namespace = java.util.UUID.randomUUID().toString()
+        val store = PreparedSnapshotStore(context, namespace)
+        val payload = "A complete synthetic snapshot".toByteArray()
+        store.markSourceRevision("revision-1")
+        val snapshot = payload.inputStream().use { store.stage("revision-1", "notes-v1", it) }
+        val reopened = PreparedSnapshotStore(context, namespace)
+        val destination = java.io.File.createTempFile("prepared-test", ".tmp", context.cacheDir)
+        try {
+            assertEquals(snapshot, reopened.copyCurrentTo(destination))
+            assertArrayEquals(payload, destination.readBytes())
+            reopened.markSourceRevision("revision-2")
+            assertTrue(store.status().isStale)
+            try {
+                store.copyCurrentTo(destination)
+                fail("A stale stage was copied")
+            } catch (error: SyncException) {
+                assertEquals(SyncError.LOCAL_CHANGED, error.error)
+            }
+        } finally {
+            destination.delete()
+        }
+    }
+
+    @Test fun preferenceChangesRequireAuthorizationAndDoNotUpload() = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as NotesApplication
+        val id = java.util.UUID.randomUUID().toString()
+        val remote = SampleRemote(app, id)
+        val sync = DropboxSync.initializeWithPreferences(app, DropboxSyncConfig("Preference test", storageNamespace = id),
+            NotesAdapter(app, id), BackupPreferencePolicy(true, true, hardMaxBackupBytes = 1000),
+            demonstrationRemote = remote)
+        assertEquals(SyncResult.Failure(SyncError.INVALID_SELECTION), sync.setBackupSizeLimit(null))
+        assertEquals(750L, success(sync.setBackupSizeLimit(750)).maxBackupBytes)
+        assertEquals(SyncResult.Failure(SyncError.INVALID_SELECTION), sync.setBackupRetention(1))
+        assertEquals(1, success(sync.setBackupRetention(1, confirmCleanup = true)).retentionCount)
+        assertEquals(5000, success(sync.setBackupRetention(5000)).retentionCount)
+        assertNull(success(sync.setBackupRetention(null)).retentionCount)
+        assertTrue(remote.list().isEmpty())
+    }
+
     @Test fun localeFollowsHostLanguageChangesAndDeveloperFallback() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val config = DropboxSyncConfig("Locale test", storageNamespace = "locale-test")

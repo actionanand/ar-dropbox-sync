@@ -93,7 +93,7 @@ class BackupEngine<T : Any>(
         }
         val canForce = check.decision == SyncDecision.CURRENT || check.decision == SyncDecision.UPLOAD
         val activateEncryption = canForce && password != null && inspection.latest?.let {
-            !protection.encrypted(readVerified(it))
+            !isEncrypted(it)
         } == true
         val needsFixedName = config.singleBackupMode && inspection.latest != null &&
             !inspection.latest.path.equals(config.fixedBackupPath, ignoreCase = true)
@@ -115,44 +115,74 @@ class BackupEngine<T : Any>(
         val targetPassword = newPassword ?: password
         if (targetPassword == null && config.passwordProtectionEnabled) fail(SyncError.SETUP_REQUIRED)
         val logical = fingerprint(inspection.local)
-        val data = adapter.encode(inspection.local)
-        validateSize(data.size.toLong())
-        val payload = protection.encode(data, targetPassword)
-        validateSize(payload.size.toLong())
-        if (fingerprint(validated(adapter.decode(data))) != logical) fail(SyncError.INVALID_BACKUP)
-        val name = if (config.singleBackupMode) config.fixedBackupName else
-            "${config.backupFilePrefix}-${System.currentTimeMillis()}-${UUID.randomUUID()}.${config.backupFileExtension}"
-        val path = "${config.dropboxDirectory}/$name"
-        val replaced = if (config.singleBackupMode) inspection.files.singleOrNull {
-            it.path.equals(path, ignoreCase = true)
-        } else null
-        // A fixed-name file other than the reviewed head must not be silently overwritten.
-        if (replaced != null && replaced != inspection.latest) fail(SyncError.REMOTE_CHANGED)
-        if (list() != inspection.files) fail(SyncError.REMOTE_CHANGED)
-        if (fingerprint(adapter.snapshot()) != logical) fail(SyncError.LOCAL_CHANGED)
-        val pending = PendingBackup(path, DropboxContentHash.of(payload), payload.size.toLong(), logical,
-            inspection.files, rotation = newPassword != null)
-        save(journal.read().copy(pending = pending))
-        checkpoint(SyncStage.UPLOADING)
-        val uploaded = if (replaced == null) remote.uploadNew(path, payload)
-            else remote.replaceIfCurrent(replaced, payload)
-        requireReceipt(pending, uploaded)
-        val withReceipt = pending.copy(receipt = uploaded)
-        save(journal.read().copy(pending = withReceipt))
-        val cleanupWarning = finish(withReceipt, uploaded, targetPassword, own = true,
-            allowCleanup = newPassword == null && !inspection.reviewedConflict &&
-                (chooseLocal == null || (config.retentionScope == RetentionScope.MANAGED_DIRECTORY &&
-                    (config.effectiveRetentionCount ?: 0) >= 2 && journal.read().contestedUploads.isEmpty())),
-            commitPassword = commitPassword)
-        val localChanged = try {
-            fingerprint(validated(adapter.snapshot())) != logical
-        } catch (error: kotlinx.coroutines.CancellationException) {
-            throw error
-        } catch (_: Exception) {
-            true
+        return withPayload(inspection.local, logical, targetPassword) { size, hash, upload ->
+            val name = if (config.singleBackupMode) config.fixedBackupName else
+                "${config.backupFilePrefix}-${System.currentTimeMillis()}-${UUID.randomUUID()}.${config.backupFileExtension}"
+            val path = "${config.dropboxDirectory}/$name"
+            val replaced = if (config.singleBackupMode) inspection.files.singleOrNull {
+                it.path.equals(path, ignoreCase = true)
+            } else null
+            // A fixed-name file other than the reviewed head must not be silently overwritten.
+            if (replaced != null && replaced != inspection.latest) fail(SyncError.REMOTE_CHANGED)
+            if (list() != inspection.files) fail(SyncError.REMOTE_CHANGED)
+            if (fingerprint(adapter.snapshot()) != logical) fail(SyncError.LOCAL_CHANGED)
+            val pending = PendingBackup(path, hash, size, logical,
+                inspection.files, rotation = newPassword != null)
+            save(journal.read().copy(pending = pending))
+            checkpoint(SyncStage.UPLOADING)
+            val uploaded = upload(path, replaced)
+            requireReceipt(pending, uploaded)
+            val withReceipt = pending.copy(receipt = uploaded)
+            save(journal.read().copy(pending = withReceipt))
+            val cleanupWarning = finish(withReceipt, uploaded, targetPassword, own = true,
+                allowCleanup = newPassword == null && !inspection.reviewedConflict &&
+                    (chooseLocal == null || (config.retentionScope == RetentionScope.MANAGED_DIRECTORY &&
+                        (config.effectiveRetentionCount ?: 0) >= 2 && journal.read().contestedUploads.isEmpty())),
+                commitPassword = commitPassword)
+            val localChanged = try {
+                fingerprint(validated(adapter.snapshot())) != logical
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                true
+            }
+            val decision = if (localChanged) SyncDecision.UPLOAD else SyncDecision.CURRENT
+            BackupOutcome(ChangeCheck(decision, uploaded), uploaded, cleanupWarning)        }
+    }
+
+    private suspend fun withPayload(
+        snapshot: T, logical: String, password: CharArray?,
+        action: suspend (Long, String, suspend (String, BackupFile?) -> BackupFile) -> BackupOutcome,
+    ): BackupOutcome {
+        val transport = remote as? FileBackupRemote
+        if (adapter is FileBackupDataAdapter<T>) {
+            if (transport == null) fail(SyncError.CAPACITY_OR_ADAPTER)
+            return withTemporary(transport) { file ->
+                adapter.encodeTo(snapshot, file)
+                validateSize(file.length())
+                if (password != null) validateArraySize(file.length())
+                if (encryptedPrefix(file) || fingerprint(validated(adapter.decodeFrom(file))) != logical)
+                    fail(SyncError.INVALID_BACKUP)
+                if (password != null) {
+                    val plaintext = file.readBytes()
+                    val encrypted = try { protection.encode(plaintext, password) } finally { plaintext.fill(0) }
+                    validateArraySize(encrypted.size.toLong())
+                    file.writeBytes(encrypted)
+                }
+                val size = file.length()
+                action(size, hashFile(file)) { path, replaced ->
+                    if (replaced == null) transport.uploadNew(path, file) else transport.replaceIfCurrent(replaced, file)
+                }
+            }
         }
-        val decision = if (localChanged) SyncDecision.UPLOAD else SyncDecision.CURRENT
-        return BackupOutcome(ChangeCheck(decision, uploaded), uploaded, cleanupWarning)
+        val data = adapter.encode(snapshot)
+        validateArraySize(data.size.toLong())
+        val payload = protection.encode(data, password)
+        validateArraySize(payload.size.toLong())
+        if (fingerprint(validated(adapter.decode(data))) != logical) fail(SyncError.INVALID_BACKUP)
+        return action(payload.size.toLong(), DropboxContentHash.of(payload)) { path, replaced ->
+            if (replaced == null) remote.uploadNew(path, payload) else remote.replaceIfCurrent(replaced, payload)
+        }
     }
 
     suspend fun preview(file: BackupFile, password: CharArray?): PreparedRestore<T> {
@@ -368,20 +398,28 @@ class BackupEngine<T : Any>(
 
     private suspend fun readVerified(file: BackupFile): ByteArray {
         checkpoint(SyncStage.DOWNLOADING)
-        validateSize(file.size)
-        val bytes = remote.download(file, config.effectiveMaxBackupBytes)
+        validateArraySize(file.size)
+        val bytes = remote.download(file, minOf(config.effectiveMaxBackupBytes, DropboxSyncConfig.MAX_BYTES))
         if (bytes.size.toLong() != file.size || DropboxContentHash.of(bytes) != file.contentHash) fail(SyncError.INVALID_BACKUP)
         return bytes
     }
 
     private suspend fun canPrune(file: BackupFile, password: CharArray?): Boolean {
-        val bytes = readVerified(file)
-        val encrypted = protection.encrypted(bytes)
-        // Preserve snapshots protected by a different password or protection mode.
-        if (encrypted != (password != null)) return false
         return try {
-            validated(adapter.decode(protection.decode(bytes, password)))
-            true
+            if (adapter is FileBackupDataAdapter<T>) withVerifiedFile(file) { source ->
+                if (encryptedPrefix(source) != (password != null)) false else {
+                    decodeFileEnvelope(source, password)
+                    validated(adapter.decodeFrom(source))
+                    true
+                }
+            } else {
+                val bytes = readVerified(file)
+                // Preserve snapshots protected by a different password or protection mode.
+                if (protection.encrypted(bytes) != (password != null)) false else {
+                    validated(adapter.decode(protection.decode(bytes, password)))
+                    true
+                }
+            }
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
         } catch (error: SyncException) {
@@ -394,9 +432,11 @@ class BackupEngine<T : Any>(
     }
 
     private suspend fun decode(file: BackupFile, password: CharArray?): T {
-        val payload = protection.decode(readVerified(file), password)
         return try {
-            validated(adapter.decode(payload))
+            if (adapter is FileBackupDataAdapter<T>) withVerifiedFile(file) { source ->
+                decodeFileEnvelope(source, password)
+                validated(adapter.decodeFrom(source))
+            } else validated(adapter.decode(protection.decode(readVerified(file), password)))
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
         } catch (error: SyncException) {
@@ -404,6 +444,61 @@ class BackupEngine<T : Any>(
         } catch (_: Exception) {
             fail(SyncError.INVALID_BACKUP)
         }
+    }
+
+    private fun decodeFileEnvelope(source: java.io.File, password: CharArray?) {
+        if (!encryptedPrefix(source)) return
+        if (password == null) fail(SyncError.PASSWORD_REQUIRED)
+        validateArraySize(source.length())
+        val plaintext = protection.decode(source.readBytes(), password)
+        try {
+            source.writeBytes(plaintext)
+        } finally {
+            plaintext.fill(0)
+        }
+    }
+
+    private suspend fun isEncrypted(file: BackupFile): Boolean =
+        if (adapter is FileBackupDataAdapter<T>) withVerifiedFile(file, ::encryptedPrefix)
+        else protection.encrypted(readVerified(file))
+
+    private fun encryptedPrefix(source: java.io.File): Boolean {
+        if (source.length() < 8) return false
+        val header = ByteArray(8)
+        java.io.DataInputStream(source.inputStream()).use { it.readFully(header) }
+        return protection.encrypted(header)
+    }
+
+    private suspend fun <R> withVerifiedFile(file: BackupFile, action: suspend (java.io.File) -> R): R {
+        val transport = remote as? FileBackupRemote ?: fail(SyncError.CAPACITY_OR_ADAPTER)
+        checkpoint(SyncStage.DOWNLOADING)
+        validateSize(file.size)
+        return withTemporary(transport) {
+            transport.downloadTo(file, config.effectiveMaxBackupBytes, it)
+            if (it.length() != file.size || hashFile(it) != file.contentHash) fail(SyncError.INVALID_BACKUP)
+            action(it)
+        }
+    }
+
+    private suspend fun hashFile(file: java.io.File): String {
+        val coroutine = currentCoroutineContext()
+        return file.inputStream().use { DropboxContentHash.of(it) { coroutine.ensureActive(); active() } }
+    }
+
+    private inline fun <R> withTemporary(transport: FileBackupRemote, action: (java.io.File) -> R): R {
+        val file = transport.temporaryBackup()
+        try {
+            return action(file)
+        } catch (_: java.io.IOException) {
+            fail(SyncError.STORAGE)
+        } finally {
+            file.delete()
+        }
+    }
+
+    private fun validateArraySize(size: Long) {
+        validateSize(size)
+        if (size > DropboxSyncConfig.MAX_BYTES) fail(SyncError.CAPACITY_OR_ADAPTER)
     }
 
     private fun remoteToken(files: List<BackupFile>): String {

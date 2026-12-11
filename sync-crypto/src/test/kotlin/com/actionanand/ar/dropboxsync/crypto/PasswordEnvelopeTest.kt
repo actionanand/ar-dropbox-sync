@@ -7,6 +7,20 @@ class PasswordEnvelopeTest {
     private val bytes = "independent sample records".toByteArray()
     private val limit = 2048L
 
+    @OptIn(ExperimentalStdlibApi::class)
+    @Test fun decryptsIndependentUnicodeCompatibilityVector() {
+        val fixture = java.util.Properties().apply {
+            requireNotNull(PasswordEnvelopeTest::class.java.getResourceAsStream("/ards-v1-unicode.properties")).use(::load)
+        }
+        val password = fixture.getProperty("passwordUtf8").hexToByteArray().decodeToString().toCharArray()
+        try {
+            assertContentEquals(fixture.getProperty("plaintext").hexToByteArray(),
+                PasswordEnvelope.decrypt(fixture.getProperty("envelope").hexToByteArray(), password, limit))
+        } finally {
+            password.fill('\u0000')
+        }
+    }
+
     @Test fun passwordPolicy() {
         assertTrue(PasswordEnvelope.validNewPassword("a".toCharArray()))
         assertFalse(PasswordEnvelope.validNewPassword(charArrayOf()))

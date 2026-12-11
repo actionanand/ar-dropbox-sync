@@ -2,14 +2,14 @@
 
 For the step-by-step maintainer workflow, exact secret value formats, new-version commands and JitPack troubleshooting, see the [release runbook](RELEASE-RUNBOOK.md).
 
-The release version is centralized as `arVersion` in `gradle.properties`. These are the proposed first-release coordinates. Anonymous availability depends on a successful public release.
+The release version is centralized as `arVersion` in `gradle.properties`. These are the proposed 1.1.0 coordinates. Anonymous availability depends on a successful public release.
 
 | Artifact | Maven Central | JitPack |
 | --- | --- | --- |
-| Android | `io.github.actionanand.ar:dropbox-sync:1.0.0` | `com.github.actionanand.ar-dropbox-sync:dropbox-sync:1.0.0` |
-| Compose | `io.github.actionanand.ar:dropbox-sync-compose:1.0.0` | `com.github.actionanand.ar-dropbox-sync:dropbox-sync-compose:1.0.0` |
-| Kotlin core | `io.github.actionanand.ar:sync-core:1.0.0` | `com.github.actionanand.ar-dropbox-sync:sync-core:1.0.0` |
-| Encryption | `io.github.actionanand.ar:sync-crypto:1.0.0` | `com.github.actionanand.ar-dropbox-sync:sync-crypto:1.0.0` |
+| Android | `io.github.actionanand.ar:dropbox-sync:1.1.0` | `com.github.actionanand.ar-dropbox-sync:dropbox-sync:1.1.0` |
+| Compose | `io.github.actionanand.ar:dropbox-sync-compose:1.1.0` | `com.github.actionanand.ar-dropbox-sync:dropbox-sync-compose:1.1.0` |
+| Kotlin core | `io.github.actionanand.ar:sync-core:1.1.0` | `com.github.actionanand.ar-dropbox-sync:sync-core:1.1.0` |
+| Encryption | `io.github.actionanand.ar:sync-crypto:1.1.0` | `com.github.actionanand.ar-dropbox-sync:sync-crypto:1.1.0` |
 
 Declare `google()` and `mavenCentral()`. For JitPack, also declare `maven("https://jitpack.io")`, preferably with a content filter on the JitPack group. Depend on the Android or Compose module. Compose includes the Android artifact transitively. Choose one distribution source. The JitPack multi-module group includes the repository name. See [Installation and compatibility](INSTALLATION.md) for complete consumer setup; consumers do not need signing or publishing plugins.
 
@@ -52,18 +52,18 @@ Preferred: use the [single release workflow](https://github.com/actionanand/ar-d
 
 1. Ensure the exact candidate commit passes all CI jobs, including emulator, lint, translations, publication smoke tests and minified consumer builds.
 2. Review API defaults, docs, license, changelog and release version. Complete live Dropbox tests for OAuth, restore, retention and account changes using test data. Do not claim registry availability from Maven-local smoke tests.
-3. Merge the reviewed commit into the default branch. Verify its commit and clean CI before creating the immutable version tag. The version/tag must be exactly 1.0.0 (no v prefix).
+3. Merge the reviewed commit into the default branch. Verify its commit and clean CI before creating the immutable version tag. The version/tag must be exactly 1.1.0 (no v prefix).
 4. On a trusted machine with Git and authenticated GitHub CLI:
 
 ```sh
 git switch master
 git pull --ff-only origin master
 git status --short
-git tag -a 1.0.0 -m "AR Dropbox Sync 1.0.0"
-git push origin refs/tags/1.0.0
-gh release create 1.0.0 --verify-tag --title "AR Dropbox Sync 1.0.0" --notes-file CHANGELOG.md
-gh workflow run jitpack.yml --ref 1.0.0
-gh workflow run maven-central.yml --ref 1.0.0
+git tag -a 1.1.0 -m "AR Dropbox Sync 1.1.0"
+git push origin refs/tags/1.1.0
+gh release create 1.1.0 --verify-tag --title "AR Dropbox Sync 1.1.0" --notes-file CHANGELOG.md
+gh workflow run jitpack.yml --ref master -f version=1.1.0
+gh workflow run maven-central.yml --ref 1.1.0
 ```
 
 Only dispatch Central after the environment and signing secrets are configured. Inspect staging and validation; approve publication manually in Central Portal. Verify JitPack from a clean anonymous consumer; first resolution may trigger its build. Verify Central from a clean consumer after publication/indexing. Confirm all four modules resolve transitively. Never rewrite a published version; use a new patch version for fixes.

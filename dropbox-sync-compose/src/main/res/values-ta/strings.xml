@@ -112,4 +112,10 @@
     <string name="ar_dropbox_review_selected_title">தேர்ந்தெடுத்த காப்புப்பிரதியை மதிப்பாய்வு செய்யவா?</string>
     <string name="ar_dropbox_review_selected_message">இந்தக் காப்புப்பிரதியைப் பதிவிறக்கி மதிப்பாய்வு செய்யவா? மீட்டமைப்பு அல்லது இணைப்பைத் தனியாக உறுதிப்படுத்தும் வரை உங்கள் உள்ளூர்த் தரவு மாறாது.</string>
     <string name="ar_dropbox_continue">தொடரவும்</string>
+    <string name="ar_dropbox_retention_limit">காப்புப்பிரதிகள் தக்கவைப்பு</string>
+    <string name="ar_dropbox_size_limit">காப்புப்பிரதியின் அளவு வரம்பு</string>
+    <string name="ar_dropbox_unlimited">வரம்பற்றது</string>
+    <string name="ar_dropbox_custom_count">விருப்பமான காப்புப்பிரதி எண்ணிக்கை</string>
+    <string name="ar_dropbox_custom_bytes">பைட்டுகளில் விருப்ப வரம்பு</string>
+    <string name="ar_dropbox_confirm_retention">புதிய காப்புப்பிரதி சரிபார்க்கப்பட்ட பின் தகுதியுள்ள பழைய காப்புப்பிரதிகளை நீக்க அனுமதிக்கவும்.</string>
 </resources>

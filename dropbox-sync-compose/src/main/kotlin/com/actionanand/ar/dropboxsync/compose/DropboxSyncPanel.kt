@@ -75,6 +75,7 @@ private fun DropboxSyncPanelContent(
     showEnableControl: Boolean,
 ) {
     val state by sync.state.collectAsStateWithLifecycle()
+    val transfer by sync.transferProgress.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var disconnect by remember { mutableStateOf(false) }
     var schedule by remember { mutableStateOf<BackupSchedule?>(null) }
@@ -162,7 +163,16 @@ private fun DropboxSyncPanelContent(
 
             if (state.busy) {
                 val description = label(R.string.ar_dropbox_progress)
-                LinearProgressIndicator(Modifier.fillMaxWidth().semantics { contentDescription = description })
+                val modifier = Modifier.fillMaxWidth().semantics { contentDescription = description }
+                val activeTransfer = transfer
+                if (activeTransfer != null && activeTransfer.totalBytes > 0) {
+                    val fraction = (activeTransfer.bytesTransferred.toDouble() / activeTransfer.totalBytes)
+                        .coerceIn(0.0, 1.0).toFloat()
+                    LinearProgressIndicator(progress = { fraction }, modifier = modifier)
+                    if (state.stage == SyncStage.UPLOADING || state.stage == SyncStage.DOWNLOADING) {
+                        TextButton(sync::cancelActiveTransfer) { Text(label(R.string.ar_dropbox_cancel)) }
+                    }
+                } else LinearProgressIndicator(modifier)
             }
 
             if (state.connection.status == ConnectionStatus.VERIFIED) {
@@ -247,6 +257,7 @@ private fun DropboxSyncPanelContent(
                 TextButton({ schedule = state.schedule }, enabled = !state.busy) {
                     Text(label(R.string.ar_dropbox_schedule_settings))
                 }
+                BackupPreferenceControls(sync, state.busy, label)
                 if (sync.config.passwordProtectionEnabled) {
                     val action = when (state.password) {
                         PasswordStatus.NOT_CONFIGURED -> PasswordAction.SET

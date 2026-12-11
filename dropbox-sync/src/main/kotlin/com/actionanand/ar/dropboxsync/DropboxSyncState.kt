@@ -5,6 +5,7 @@ enum class PasswordStatus { NOT_CONFIGURED, READY, REQUIRED, ENCRYPTION_PENDING,
 
 data class ConnectionState(val status: ConnectionStatus = ConnectionStatus.DISCONNECTED, val accountName: String? = null)
 data class SyncDiagnostic(val stage: SyncStage, val error: SyncError, val timeMillis: Long)
+data class BackupTransferProgress(val stage: SyncStage, val bytesTransferred: Long, val totalBytes: Long)
 data class DropboxSyncState(
     val enabled: Boolean,
     val schedule: BackupSchedule,

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.0 candidate
+
+- Add a disk-backed adapter and chunked Dropbox uploads alongside the existing ByteArray interface.
+- Treat missing and nonpositive size limits as unlimited at the application level.
+- Add opt-in persisted size and retention preferences, transfer progress, and private prepared snapshots.
+- Document the shared backup protocol and add an independent ARDS v1 Unicode test vector. Encrypted backups retain the 64 MiB compatibility boundary.
+
 ## 1.0.1
 
 - Fix daily and weekly schedule changes and clock/timezone rescheduling by updating the existing WorkManager periodic request with its next-run override rather than cancelling and replacing it.

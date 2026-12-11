@@ -111,4 +111,10 @@
     <string name="ar_dropbox_review_selected_title">Review selected backup?</string>
     <string name="ar_dropbox_review_selected_message">Download and review this backup? Your local data will not change until you separately confirm the restore or merge.</string>
     <string name="ar_dropbox_continue">Continue</string>
+    <string name="ar_dropbox_retention_limit">Backup retention</string>
+    <string name="ar_dropbox_size_limit">Backup size limit</string>
+    <string name="ar_dropbox_unlimited">Unlimited</string>
+    <string name="ar_dropbox_custom_count">Custom backup count</string>
+    <string name="ar_dropbox_custom_bytes">Custom limit in bytes</string>
+    <string name="ar_dropbox_confirm_retention">Allow older eligible backups to be removed after a new backup is verified.</string>
 </resources>
