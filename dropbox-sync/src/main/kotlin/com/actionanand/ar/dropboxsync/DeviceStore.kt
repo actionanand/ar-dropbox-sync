@@ -49,6 +49,23 @@ internal class DeviceStore(private val context: Context, private val scope: Stri
 
     fun write(name: String, value: JSONObject) = guarded { writeBytes(name, value.toString().toByteArray()) }
 
+    fun uploadState(account: String): JSONObject? = readSecret("upload-$account")?.let { bytes ->
+        guarded {
+            try { JSONObject(bytes.toString(Charsets.UTF_8)) } finally { bytes.fill(0) }
+        }
+    }
+
+    fun saveUploadState(account: String, value: JSONObject) {
+        val bytes = value.toString().toByteArray(Charsets.UTF_8)
+        try { writeSecret("upload-$account", bytes) } finally { bytes.fill(0) }
+    }
+
+    fun clearUploadState(account: String) = guarded {
+        val state = file("upload-$account")
+        state.delete()
+        check(!state.baseFile.exists())
+    }
+
     fun binding(): Binding? = readSecret("session")?.let { bytes ->
         guarded {
             try {
@@ -132,7 +149,8 @@ internal class DeviceStore(private val context: Context, private val scope: Stri
     fun journal(account: String): SyncJournal = object : SyncJournal {
         private val name = "journal-" + account
         override fun read(): JournalState = guarded {
-            val json = read(name) ?: return@guarded JournalState()
+            val bytes = readBytes(name, limit = Int.MAX_VALUE) ?: return@guarded JournalState()
+            val json = JSONObject(bytes.toString(Charsets.UTF_8))
             require(json.getInt("version") == 1)
             JournalState(
                 baseline = if (json.isNull("baseline")) null else json.getString("baseline"),
@@ -161,13 +179,14 @@ internal class DeviceStore(private val context: Context, private val scope: Stri
                     .put("rotation", it.rotation)
                     .put("verifiedRotation", it.verifiedRotation)
             }
-            write(name, JSONObject().put("version", 1).put("baseline", state.baseline ?: JSONObject.NULL)
+            val json = JSONObject().put("version", 1).put("baseline", state.baseline ?: JSONObject.NULL)
                 .put("lastSuccess", state.lastSuccessAt ?: JSONObject.NULL).put("owned", state.owned.json())
                 .put("pending", pending ?: JSONObject.NULL).put("remoteToken", state.remoteToken ?: JSONObject.NULL)
                 .put("contested", JSONArray(state.contestedUploads.toList()))
                 .put("reviewedConflict", state.reviewedConflictToken ?: JSONObject.NULL)
                 .put("lastAttempt", state.lastAttemptAt ?: JSONObject.NULL)
-                .put("lastRestored", state.lastRestoredAt ?: JSONObject.NULL))
+                .put("lastRestored", state.lastRestoredAt ?: JSONObject.NULL)
+            guarded { writeBytes(name, json.toString().toByteArray(Charsets.UTF_8), limit = Int.MAX_VALUE) }
         }
     }
 
@@ -203,10 +222,10 @@ internal class DeviceStore(private val context: Context, private val scope: Stri
         return AtomicFile(File(root, name))
     }
 
-    private fun readBytes(name: String): ByteArray? = try {
+    private fun readBytes(name: String, limit: Int = MAX_RECORD): ByteArray? = try {
         file(name).openRead().use {
             val size = it.channel.size()
-            require(size in 1..MAX_RECORD.toLong())
+            require(size in 1..limit.toLong())
             it.readBytes()
         }
     } catch (error: java.io.FileNotFoundException) {
@@ -214,8 +233,8 @@ internal class DeviceStore(private val context: Context, private val scope: Stri
         null
     }
 
-    private fun writeBytes(name: String, bytes: ByteArray) {
-        require(bytes.size <= MAX_RECORD)
+    private fun writeBytes(name: String, bytes: ByteArray, limit: Int = MAX_RECORD) {
+        require(bytes.size <= limit)
         check(root.isDirectory || root.mkdirs())
         val atomic = file(name)
         val output = atomic.startWrite()

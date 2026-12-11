@@ -2,6 +2,8 @@
 
 For the 1.1.0 candidate, use the source or isolated Maven-local workflow in [Publishing](PUBLISHING.md) until public resolution is verified. No publisher account, signing key, App Secret or private repository credential is required to consume released artifacts.
 
+For isolated sample validation, use `-PconsumeLocal` with the Central-form repository. Add `-PconsumeJitPack` to build against the JitPack-form coordinates in a separate local repository.
+
 ## Requirements and compatibility
 
 | Component | Recommended / reference configuration | Minimum and maximum guidance |

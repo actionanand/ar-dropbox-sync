@@ -1,6 +1,82 @@
 # Validation history
 
-## 1.1.0 candidate
+## 1.1.0 streaming and restart recovery
+
+The candidate remains on `feature/large-backup-capacitor-support`. The LocalTell integration remains on `feature/dropbox-sync-1-1-0`. Tests used synthetic data and an Android API 26 emulator. Local Maven installations use separate directories for the two coordinate groups.
+
+- The final library source build passed all 72 JVM tests, lint, debug assembly, minified release assembly and both instrumentation APK builds. Five library and eight sample Android instrumentation tests passed on API 26, covering JCE ARDS v2, prepared revisions, password activation and rotation, restore, scheduling and migration. The first sample run exposed stale emulator fixture state and timestamp ties. The passing rerun used unique fixture namespaces and distinct file timestamps. Dokka generated documentation with offline external-link warnings.
+- The final restricted JVM run passed all six large-backup tests with a 96 MiB maximum heap. The suite took 24.188 seconds and included a 256 MiB encrypted file-adapter upload and restore. The fixture checked the restored bytes, logical data identity and Dropbox content hash through a filesystem provider. It does not measure Dropbox throughput or device memory.
+- Node Web Crypto generated and decrypted the Unicode ARDS v2 fixture. The JVM independently read the same bytes and rejected wrong passwords, substituted and missing records, and damaged terminal authentication. Existing ARDS v1 tests passed. The streamed format details and fixture are in [Backup protocol](BACKUP-PROTOCOL.md).
+- The history regression feeds 10,501 distinct metadata entries across more than 1,000 synthetic cursor transitions. It also covers identical duplicates, divergent metadata and a repeated cursor. Discovery, comparison and journal state still require memory proportional to metadata volume.
+- The engine fixture reopens the journal and retained payload, refuses a changed source revision, then resumes a matching upload. The Android upload-session state machine has separate deterministic tests for a persisted offset, lost append response and expired session. Live Dropbox process termination, reboot, authentication refresh and rate limits remain device checks.
+- Source and staged revisions remain distinct from the last verified revision across store reopening and source changes. The Compose sample uses a local provider. LocalTell candidate settings are gated by its isolated debug option.
+- LocalTell's ordinary debug build resolved `io.github.actionanand.ar:dropbox-sync-compose:1.0.1`. Installing the isolated 1.1.0 debug APK over that same-signature build with `adb install -r` preserved a synthetic app-private marker. The seven Dropbox instrumentation tests passed on API 26, including saved-place and custom-name fixtures, transactional restoration and the candidate preference policy. This is an app-data preservation smoke test. A signed production-version upgrade with seeded account, settings and archives remains to be exercised.
+- LocalTell rebuilt against the final isolated 1.1.0 artifacts. Unit tests reported 303 passed and one skipped. Lint passed with zero errors and 157 warnings. Debug, minified release and Android test APK assembly succeeded, and all seven Dropbox instrumentation tests passed again on API 26.
+- Both local coordinate groups passed the repository artifact validator for all four binaries, POMs, source JARs and documentation JARs. The sample assembled in debug and minified release modes against each group of packaged artifacts. A separate non-Compose Android consumer assembled against the Central-form Android artifact, and its debug runtime dependency tree contained no Compose libraries. Git whitespace checks passed in both repositories.
+
+### Reproduction commands
+
+Use JDK 17 and Android SDK 36 for the library. Install Android SDK 37 for LocalTell. Start an API 26 emulator or use a dedicated test device. The `gradlew.bat` commands below are from the corresponding checkout. On Unix use `./gradlew`.
+
+```text
+gradlew.bat --offline test lint assembleDebug assembleRelease :dropbox-sync:assembleDebugAndroidTest :sample-app:assembleDebugAndroidTest
+gradlew.bat --offline -I heap-limit.init.gradle :sync-core:test --tests '*LargeBackupTest'
+node scripts/ards-v2-vector.mjs
+python scripts/validate-translations.py
+gradlew.bat --offline publishToMavenLocal -Dmaven.repo.local=<central-test-repository>
+gradlew.bat --offline publishToMavenLocal -Pjitpack -Dmaven.repo.local=<jitpack-test-repository>
+bash scripts/validate-artifacts.sh <central-test-repository>
+bash scripts/validate-artifacts.sh <jitpack-test-repository> com/github/actionanand/ar-dropbox-sync
+gradlew.bat --offline :sample-app:assembleDebug :sample-app:assembleRelease -PconsumeLocal -Dmaven.repo.local=<central-test-repository>
+gradlew.bat --offline :sample-app:assembleDebug :sample-app:assembleRelease -PconsumeLocal -PconsumeJitPack -Dmaven.repo.local=<jitpack-test-repository>
+gradlew.bat --offline -p <non-compose-smoke-project> assembleDebug dependencies --configuration debugRuntimeClasspath -Dmaven.repo.local=<central-test-repository>
+gradlew.bat :dropbox-sync:connectedDebugAndroidTest :sample-app:connectedDebugAndroidTest
+adb -s <emulator-serial> shell am instrument -w -r com.actionanand.ar.dropboxsync.test/androidx.test.runner.AndroidJUnitRunner
+adb -s <emulator-serial> shell am instrument -w -r com.actionanand.ar.dropboxsync.sample.test/androidx.test.runner.AndroidJUnitRunner
+git diff --check
+```
+
+The Gradle init file contains `allprojects { tasks.withType(Test).configureEach { maxHeapSize = '96m' } }`.
+
+From LocalTell, set `DROPBOX_APP_KEY` to a synthetic alphanumeric value for offline tests that never connect to Dropbox. Run the following against the Central-form repository produced above.
+
+```text
+gradlew.bat :app:testDebugUnitTest :app:lint :app:assembleDebug :app:assembleRelease :app:assembleDebugAndroidTest -ParDropboxSyncMaven=<central-test-repository> -PlocaltellDropboxTestEncryption=true
+gradlew.bat :app:connectedDebugAndroidTest -ParDropboxSyncMaven=<central-test-repository> -PlocaltellDropboxTestEncryption=true
+gradlew.bat :app:assembleDebug :app:dependencyInsight --dependency dropbox-sync-compose --configuration debugRuntimeClasspath
+adb -s <emulator-serial> install -r <ordinary-debug-apk>
+adb -s <emulator-serial> install -r <candidate-debug-apk>
+adb -s <emulator-serial> shell am instrument -w -r -e package com.actionanand.localtell.app.dropbox com.actionanand.localtell.app.debug.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+### Live Dropbox and upgrade checks
+
+1. In a dedicated Dropbox test account and folder, upload synthetic encrypted data above 150 MB. Verify the stored size and Dropbox content hash, download it, and compare the complete restored bytes and logical fingerprint.
+2. Interrupt an append, kill the process and retry on WorkManager with the same account. Repeat across reboot, transient network loss and refreshed credentials. Check offset continuity and preserve the prior verified backup throughout.
+3. Use an expired session and separately lose the final response. Verify an expired session restarts from the original payload and that a committed file gets verified by its revision without another upload. Change the source revision and account in separate trials and verify the old session is not resumed.
+4. Use two devices in the test folder. Exercise competing backups, restore and merge conflict resolution, single-backup mode, rotation, and retention cleanup after a new verified recovery point. Include a protection mismatch and an unrelated file.
+5. Install a previous, same-signature LocalTell build on the test device. Seed custom names, saved places, backup settings, an account and schedules using test data. Install the candidate over it with `adb install -r` and preserve its data. Check all settings and restore an old `.bklt`, then make and restore a new one. In the isolated debug build, open the size and retention dialogs and confirm the changed settings without using any production folder.
+
+### API compatibility and change inventory
+
+The completion changes add optional interfaces and types. Existing `BackupDataAdapter`, `FileBackupDataAdapter`, `BackupProtection`, `FileBackupRemote` and `PreparedSnapshotStatus` signatures remain available. The prepared store adds a separate upload status type. The coordinates and version stay at 1.1.0 for the candidate. Large ARDS v2 archives require a version 2 reader. A targeted `javap -public -s` comparison against the baseline Maven artifacts found all prior public JVM member signatures across 19 checked classes, excluding compiler-generated accessors for private implementation. This was a targeted check alongside consumer compilation.
+
+Library files changed since `82022c6`. Kotlin names below appear under their module's existing package.
+
+| Area | Files |
+| --- | --- |
+| Android production | `AndroidProtection.kt`, `DeviceStore.kt`, `DropboxRemote.kt`, `DropboxSync.kt`, `PreparedSnapshotStore.kt`, `UploadSessionTransfer.kt` |
+| Android tests | `PreparedSnapshotTest.kt`, `UploadSessionTransferTest.kt` |
+| Core | `sync-core/build.gradle.kts`, `BackupEngine.kt`, `BackupListing.kt`, `FileBackup.kt`, `LargeBackupTest.kt` |
+| Crypto | `StreamingEnvelope.kt`, `StreamingEnvelopeTest.kt`, `scripts/ards-v2-vector.mjs` |
+| Sample | `sample-app/build.gradle.kts`, `DemoSyncTest.kt` |
+| Documentation | `CHANGELOG.md`, `API.md`, `BACKUP-PROTOCOL.md`, `CONFIGURATION.md`, `ENCRYPTION.md`, `FILE-BACKUPS.md`, `INSTALLATION.md`, `INTEGRATION-GUIDE.md`, `MIGRATION.md`, `TEST-REPORT.md` |
+
+LocalTell candidate files are `app/build.gradle.kts`, `settings.gradle.kts`, `app/src/main/.../LibraryDropboxIntegration.kt`, `app/src/dropboxStable/.../LocalTellDropboxInitializer.kt`, `app/src/dropboxCandidate/.../LocalTellDropboxInitializer.kt`, and `app/src/dropboxCandidateAndroidTest/.../DropboxCandidatePreferencesTest.kt`.
+
+Suggested library commit message is `Complete streamed backups and durable upload recovery`. Suggested LocalTell commit message is `Validate optional Dropbox Sync 1.1.0 integration`.
+
+## 1.1.0 baseline at 82022c6
 
 Validated locally on 11 December 2026 on `feature/large-backup-capacitor-support`. LocalTell's opt-in candidate change is on `feature/dropbox-sync-1-1-0`.
 

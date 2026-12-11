@@ -26,6 +26,15 @@ data class PreparedSnapshotStatus(val latestSourceRevision: String?, val staged:
     val isStale: Boolean get() = staged != null && latestSourceRevision != staged.sourceRevision
 }
 
+data class PreparedUploadStatus(
+    val source: PreparedSnapshotStatus,
+    val uploadingRevision: String?,
+    val lastUploadedRevision: String?,
+    val lastSuccessfulUploadAt: Long?,
+) {
+    val pendingChanges: Boolean get() = source.latestSourceRevision != lastUploadedRevision
+}
+
 /** Private native handoff for a host adapter that can run without an Activity or a WebView. */
 class PreparedSnapshotStore(context: Context, namespace: String) {
     private val directory = File(context.noBackupFilesDir, "ar-prepared/" + sha256(namespace))
@@ -34,6 +43,40 @@ class PreparedSnapshotStore(context: Context, namespace: String) {
     init { require(namespace.isNotBlank() && namespace.length <= 512) }
 
     suspend fun status(): PreparedSnapshotStatus = access { record().status() }
+
+    suspend fun uploadStatus(): PreparedUploadStatus = access {
+        val current = record()
+        PreparedUploadStatus(current.status(), current.optString("uploading").takeIf(String::isNotEmpty),
+            current.optString("uploaded").takeIf(String::isNotEmpty),
+            current.optLong("uploadedAt").takeIf { it > 0 })
+    }
+
+    /** Delegate this from a file adapter whose logical fingerprint equals its stable source revision. */
+    fun uploadObserver(): BackupUploadObserver = object : BackupUploadObserver {
+        override suspend fun onUploadStarted(fingerprint: String) = access {
+            val current = record()
+            val status = current.status()
+            if (status.isStale || status.staged?.sourceRevision != fingerprint)
+                throw SyncException(SyncError.LOCAL_CHANGED)
+            save(current.put("uploading", fingerprint))
+        }
+
+        override suspend fun onUploadVerified(fingerprint: String, timestampMillis: Long) = access {
+            val current = record()
+            if (current.optString("uploading") == fingerprint) {
+                current.remove("uploading")
+                save(current.put("uploaded", fingerprint).put("uploadedAt", timestampMillis))
+            }
+        }
+
+        override suspend fun onUploadAbandoned(fingerprint: String) = access {
+            val current = record()
+            if (current.optString("uploading") == fingerprint) {
+                current.remove("uploading")
+                save(current)
+            }
+        }
+    }
 
     /** The host must call this when its source changes, even if a new export is not available yet. */
     suspend fun markSourceRevision(revision: String) = access {
@@ -49,6 +92,11 @@ class PreparedSnapshotStore(context: Context, namespace: String) {
         val previous = current.status()
         if (previous.latestSourceRevision != null && previous.latestSourceRevision != revision)
             throw SyncException(SyncError.LOCAL_CHANGED)
+        val activeName = previous.staged?.let { dataFile(it.id).name }
+        directory.listFiles()?.forEach { file ->
+            ensureActive()
+            if (file.name != activeName && snapshotName.matches(file.name)) file.delete()
+        }
         val id = UUID.randomUUID().toString()
         val destination = dataFile(id)
         var publishing = false
@@ -149,5 +197,8 @@ class PreparedSnapshotStore(context: Context, namespace: String) {
         }
     }
 
-    private companion object { val lock = Mutex() }
+    private companion object {
+        val lock = Mutex()
+        val snapshotName = Regex("[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\\.snapshot")
+    }
 }

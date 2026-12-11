@@ -2,7 +2,7 @@
 
 Import `com.actionanand.ar.dropboxsync.*`. Initialize `DropboxSync<T>` once per stable storage namespace from Application.onCreate. Register the same adapter for background work.
 
-The 1.1.0 candidate adds `initializeWithPreferences`, `backupPreferences`, `setBackupSizeLimit`, `setBackupRetention`, `transferProgress` and `cancelActiveTransfer`. A headless host can pair `FileBackupDataAdapter` with `PreparedSnapshotStore`. See [the integration example](FILE-BACKUPS.md).
+The 1.1.0 candidate adds `initializeWithPreferences`, `backupPreferences`, `setBackupSizeLimit`, `setBackupRetention`, `transferProgress` and `cancelActiveTransfer`. A headless host can pair `FileBackupDataAdapter` with `PreparedSnapshotStore` and delegate `BackupUploadObserver` to `uploadObserver()`. Read the verified and pending source revisions with `uploadStatus()`. See [the integration example](FILE-BACKUPS.md).
 
 | Operation | Purpose |
 | --- | --- |

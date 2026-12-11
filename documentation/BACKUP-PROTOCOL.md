@@ -21,3 +21,29 @@ The library journal records the compared listing, pending path and expected cont
 Encode the password as UTF-8 without Unicode normalization and derive exactly 32 bytes with PBKDF2-HMAC-SHA256. Reject invalid Unicode rather than substituting characters. All 41 header bytes are GCM additional authenticated data. The tag is appended to the ciphertext. Require the exact version and cost before derivation. A wrong password or tampered authentication tag produces `INCORRECT_PASSWORD_OR_TAMPERED`; unsupported versions produce `UNSUPPORTED_ENCRYPTION`; malformed payloads, configured size limits and adapter capacity have separate typed failures. Authenticate the entire payload before applying data. An independent Unicode vector is in `sync-crypto/src/test/resources/ards-v1-unicode.properties`.
 
 Password rotation keeps the old password active until a new encrypted snapshot is verified. Use `SyncError` enum names and optional retry timing at the bridge boundary. Recover a lost final response by comparing the pending receipt against Dropbox. Never infer success from transfer progress alone.
+
+## ARDS version 2 binary layout
+
+All integers use big-endian encoding. Writers use version 2 for encrypted file-adapter payloads whose version 1 envelope would exceed 64 MiB. Readers with file support accept both versions.
+
+| Offset | Length | Meaning |
+| ---: | ---: | --- |
+| 0 | 8 | Magic `41 52 44 53 0d 0a 1a 0a` |
+| 8 | 1 | Version `02` |
+| 9 | 4 | PBKDF2 cost `00 09 27 c0` (600000) |
+| 13 | 16 | Fresh random salt |
+| 29 | 8 | Fresh random nonce prefix |
+| 37 | 8 | Plaintext byte length |
+| 45 | Variable | Authenticated records followed by an authenticated empty terminal record |
+
+Encode the validated password as UTF-8 without normalization. Run PBKDF2-HMAC-SHA256 with `ASCII("ARDS-v2") || salt` and derive a 32-byte key. For each consecutive 1,048,576-byte plaintext segment, using a shorter final segment when needed, append AES-256-GCM ciphertext and its 16-byte tag. Each record uses the complete 45-byte header as additional authenticated data, and the nonce is the 8-byte prefix followed by the zero-based 32-bit record index. Seal the zero-length terminal segment at the next index, including for empty plaintext. Its record contains exactly the tag.
+
+The declared size must fit a nonnegative signed 64-bit value and at most `2^32 − 1` data records. The exact stored length is `45 + plaintextLength + 16 × (ceil(plaintextLength / 1048576) + 1)`. Reject invalid length, unsupported version or cost, absent or extra bytes, and any record that fails authentication. Keep decoded output in private scratch space and deliver it to the host only after terminal and EOF checks. Version 2 uses standard browser Web Crypto primitives. The [Google Tink streaming AEAD overview](https://developers.google.com/tink/streaming-aead) describes segmented authenticated encryption.
+
+Run `node scripts/ards-v2-vector.mjs` to generate and decrypt the Unicode fixture independently with Web Crypto. The JVM reads the same bytes in `StreamingEnvelopeTest`.
+
+```text
+Password: Sól-सुरक्षित-🔒-backup
+Plaintext: AR Dropbox Sync 🔒 followed by LF
+Envelope: 415244530d0a1a0a02000927c0000102030405060708090a0b0c0d0e0f101112131415161700000000000000153cf3d2e117c32330c6d902264b77dfcfd5995e0882bad74b64a7930187144a965d5a0c3d427ecae9c438f8e399f03283ba9352b735
+```

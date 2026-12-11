@@ -22,3 +22,16 @@ interface FileBackupRemote : BackupRemote {
     suspend fun uploadNew(path: String, source: File): BackupFile
     suspend fun replaceIfCurrent(file: BackupFile, source: File): BackupFile
 }
+
+interface RecoverableFileBackupRemote : FileBackupRemote {
+    suspend fun uploadPending(pending: PendingBackup, source: File): BackupFile
+    suspend fun resumePending(pending: PendingBackup): BackupFile?
+    fun discardPending(pending: PendingBackup)
+}
+
+/** Optional durable host bookkeeping. The callbacks identify the exact logical snapshot sent. */
+interface BackupUploadObserver {
+    suspend fun onUploadStarted(fingerprint: String)
+    suspend fun onUploadVerified(fingerprint: String, timestampMillis: Long)
+    suspend fun onUploadAbandoned(fingerprint: String)
+}

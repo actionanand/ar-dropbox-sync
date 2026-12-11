@@ -36,6 +36,7 @@ class DropboxSync<T : Any> private constructor(
     val preferencePolicy: BackupPreferencePolicy,
 ) {
     private val appId = context.packageName
+    private val datasetScope = datasetId
     private val store = DeviceStore(context, datasetId)
     private val identity = DeviceStore(context, identityId)
     private val oauthStore = DeviceStore(context, sha256(appId + "/oauth"))
@@ -429,7 +430,9 @@ class DropboxSync<T : Any> private constructor(
         val protectionLimit = minOf(effective.effectiveMaxBackupBytes, DropboxSyncConfig.MAX_BYTES)
         return BackupEngine(effective, adapter, demonstration ?: DropboxRemote(checkNotNull(client), effective, active,
             beforeUpload = { checkNetwork(network) }, previousNames = previousNames, privateDirectory = context.cacheDir,
-            progress = { transfers.value = it }),
+            progress = { transfers.value = it },
+            recoveryDirectory = java.io.File(context.noBackupFilesDir, "ar-upload-" + sha256(datasetScope + binding.account)),
+            recoveryStore = store, account = binding.account),
             store.journal(binding.account), AndroidProtection(protectionLimit), active) { stage ->
             mutable.update { it.copy(stage = stage) }
         }

@@ -4,9 +4,11 @@
 
 Opt in with `FileBackupDataAdapter<T>`. Implement the existing logical snapshot, validation, fingerprint, preview and restore methods and supply suspending `encodeTo(data, destination)` and `decodeFrom(source)`. The private files are borrowed for the call. A decoded value must not refer to the borrowed file. For large datasets, have it refer to a durable application snapshot or compact metadata supported by the host transaction. Use `RestorePreview(canMerge = false)` for replace-only operations. The host must bound decompression, record decoding and its own allocations, and call the restore guard before committing any transaction.
 
-Unencrypted file transfer has no application size ceiling unless explicitly configured. Dropbox documents a 150 MB request ceiling, a 350 GB upload-session ceiling and a seven-day session lifetime. Files up to 128 MiB use an ordinary upload. Larger files use a sequential Dropbox upload session with an 8 MiB buffer and a revision-conditional commit when replacing the fixed-name snapshot. A lost chunk response can retry the same offset and recognize that the server already accepted the chunk. Session IDs and offsets are currently in memory. A partially sent session cannot resume across a process restart. An uncertain final commit still uses the existing journal and remote size/hash verification. [Dropbox upload-session endpoint](https://opensource.dropbox.com/SwiftyDropbox/api-docs/latest/Classes/FilesRoutes.html)
+File transfer uses the configured size limit and the available device and provider resources. Dropbox documents a 150 MB request ceiling, a 350 GB upload-session ceiling and a seven-day session lifetime. Files up to 128 MiB use an ordinary upload. Larger files use a sequential Dropbox upload session with an 8 MiB buffer and a revision-conditional fixed-name commit. The Keystore-protected session record stores the last confirmed offset. The journal and a private retained payload bind recovery to the original account, scope, local fingerprint, Dropbox path, expected revision, size and hash. A lost chunk response can recover at the server's confirmed offset. A missing session restarts from the same stored bytes after the listing and source guards pass. An uncertain final commit is reconciled against the listing and verified by revision, size, hash and logical fingerprint. [Dropbox upload-session endpoint](https://opensource.dropbox.com/SwiftyDropbox/api-docs/latest/Classes/FilesRoutes.html)
 
-ARDS v1 encrypted file backups still use bounded authenticated decryption before giving bytes to the adapter. The 64 MiB compatibility boundary applies to the complete protected file. Large encrypted requests fail without sending plaintext. There is currently no alternate streaming encryption format.
+ARDS v1 readers retain the 64 MiB protected-file boundary. Large file-adapter backups use [ARDS v2 streaming encryption](BACKUP-PROTOCOL.md). Provision disk space for the export, encrypted payload, durable upload copy and verification scratch files. Large plaintext uploads also retain a private copy until the remote result is verified or the upload is explicitly abandoned.
+
+Transfer scratch files are removed when an operation unwinds. Android may retain app-private cache files after abrupt process termination until cache eviction. Staging removes orphan snapshots on a subsequent stage operation while preserving the manifest's active snapshot.
 
 ## Headless Android setup
 
@@ -34,6 +36,20 @@ payload.inputStream().use { prepared.stage("revision-42", "example-v1", it) }
 val staged = prepared.status()
 ```
 
-Call `markSourceRevision` whenever the application changes. Implement native adapter snapshot and export using `status()` and `copyCurrentTo(destination)`. Compare the returned stage ID with the snapshot being exported to detect a concurrent replacement. A stale source returns `LOCAL_CHANGED`. Staging publishes a fsynced payload with a source revision, timestamp, format, length and Dropbox hash through an atomic manifest. It can be reopened by WorkManager without a WebView. The host still supplies format validation and restore transactions. The staging store does not write a last-uploaded source revision. Hosts that need this distinction must record their source revision when a verified upload is reported.
+Call `markSourceRevision` whenever the application changes. Implement native adapter snapshot and export using `status()` and `copyCurrentTo(destination)`. Compare the returned stage ID with the snapshot being exported to detect a concurrent replacement. A stale source returns `LOCAL_CHANGED`. Staging publishes a fsynced payload with a source revision, timestamp, format, length and Dropbox hash through an atomic manifest. It can be reopened by WorkManager without a WebView. The host still supplies format validation and restore transactions.
+
+Delegate the observer from the adapter used to initialize `DropboxSync` in `Application.onCreate`. Its `fingerprint` must return the stable source revision for both locally exported and decoded snapshots.
+
+```kotlin
+class HeadlessAdapter(
+    private val codec: FileBackupDataAdapter<NativeSnapshot>,
+    prepared: PreparedSnapshotStore,
+) : FileBackupDataAdapter<NativeSnapshot> by codec,
+    BackupUploadObserver by prepared.uploadObserver()
+```
+
+`uploadStatus()` reports the source and staged revisions, active upload revision, last verified uploaded revision and timestamp. If the source changes during the transfer, the earlier uploaded revision can still be recorded and `pendingChanges` remains true. Export and manifest operations are serialized, and the engine sends a private copy of the selected stage.
+
+History discovery consumes the complete provider listing before sync or retention decisions. Cursor and identity checks use memory proportional to history size. Very large histories can still be limited by device memory and journal storage.
 
 For device checks, use synthetic data and an isolated Dropbox App Folder subdirectory. Compare a downloaded file above 150 MB with the source hash. Interrupt a chunk, cancel before final commit, and simulate loss of the final response. Compare the previous verified recovery point before retrying. Exercise custom preferences and single-file transitions with two devices. Mark a staged snapshot stale, terminate the UI process, and confirm the background worker reports pending source changes. Test password rotation and old ARDS v1 archives separately within the compatibility boundary.
