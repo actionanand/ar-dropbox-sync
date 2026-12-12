@@ -1,5 +1,118 @@
 # Validation history
 
+## 1.2.0 candidate
+
+Work is on `feature/password-policy-ui` in the library and `feature/dropbox-sync-1-2-0` in LocalTell. The initial library baseline completed tests, lint and debug and minified release assembly. The initial LocalTell offline baseline lacked cached Central 1.1.0 metadata. After fetching it, the baseline exposed an unresolved initializer in both app variants. The feature branch selects and compiles one version-specific initializer using AGP Kotlin source sets.
+
+The candidate passed all 78 JVM tests. Coverage includes default policy, Unicode and UTF-16 compatibility, each rule, LocalTell’s 7/8/18/19-character boundaries, common and substituted passwords, ARDS v1/v2, the synthetic 256 MiB encrypted restore, upload-session recovery, and the setup gate before forced upload. Fixtures use local providers or transport test doubles.
+
+The separate seven-test large-backup run passed with a 96 MiB test JVM heap. Both debug and minified release sample builds resolved the isolated Maven artifacts under each coordinate group. A standalone non-Compose Android consumer assembled with no Compose artifacts in its runtime dependency tree.
+
+`javap -public -s` preserved prior public members across 22 selected classes from all four artifacts, including the Compose dialog overloads and Kotlin default-argument methods. The comparison excluded synthetic accessors for private implementation and the synthetic bridge to the private Android facade constructor. Both local coordinate groups passed archive and metadata validation. A resource audit matched 133 English keys and positional format arguments in the Tamil and Sanskrit variants.
+
+The ordinary LocalTell debug build resolved Maven Central 1.1.0. The isolated candidate, rebuilt with the packaged keyboard fix and password gate, passed lint, debug, minified release and Android test APK builds. It passed 304 JVM tests with one skipped and all 12 API 26 instrumentation tests. Installing the candidate over the ordinary same-signature debug build preserved a synthetic app-private marker. A representative signed upgrade with an existing OAuth binding and production-format archives remains a separate check.
+
+The library passed six API 26 instrumentation tests, and the final sample suite passed all 15 with zero failures or skips. The sample tests cover native password creation, confirmation, plaintext-to-encrypted migration, and unlock and restore with short and over-maximum legacy passwords. The Compose tests used a 320 px-wide emulator, with screen captures in English, Tamil and Sanskrit. The keyboard regression opened the input method with enlarged Sanskrit text in dark mode. It verified that the focused field kept its full pre-keyboard height and that both action buttons remained above the keyboard. Earlier runs exposed overlapped controls and viewport/accessibility assumptions. The final implementation uses keyboard insets and scrolls the focused field after the viewport changes.
+
+The password-setup pause regressions cover a forced engine upload with a retained session, manual and scheduled worker calls on a newly opened persisted dataset, cancellation of the setup prompt, explicit restore of plaintext, and resumption with a verified encrypted backup. The Compose test dismisses the prompt, checks that a second manual sync does not reopen it, then opens it through **Set backup password**. The restart fixture seeds connection and schedule on disk before facade initialization, using a synthetic provider.
+
+### Reproduction commands
+
+Use Gradle 9.5.0 and JDK 17. Library builds use Android SDK 36 and LocalTell builds use SDK 37. `gradle` below refers to that installed Gradle. The library also supports `gradlew.bat`.
+
+The Windows run used `.gradle/ar-toolchain/gradle/gradle-9.5.0/bin/gradle.bat`, `--max-workers=3`, and `emulator-5582`. The final isolated repositories are `.gradle/ar-toolchain/12-pause-central-m2` and `.gradle/ar-toolchain/12-pause-jitpack-m2`. Emulator screenshots are in `.gradle/ar-toolchain/12-screenshots`.
+
+```text
+gradle --offline --max-workers=3 test lint assembleDebug assembleRelease :dropbox-sync:assembleDebugAndroidTest :sample-app:assembleDebugAndroidTest publishToMavenLocal -Dmaven.repo.local=<central-repo>
+gradle --offline --max-workers=3 :sample-app:assembleDebug :sample-app:assembleDebugAndroidTest :dropbox-sync-compose:lint
+gradle --offline --max-workers=3 assembleRelease publishToMavenLocal -Dmaven.repo.local=<central-repo>
+gradle --offline --max-workers=3 publishToMavenLocal -Pjitpack -Dmaven.repo.local=<jitpack-repo>
+bash scripts/validate-artifacts.sh <central-repo>
+bash scripts/validate-artifacts.sh <jitpack-repo> com/github/actionanand/ar-dropbox-sync
+gradle --offline :sample-app:assembleDebug :sample-app:assembleRelease -PconsumeLocal -Dmaven.repo.local=<central-repo>
+gradle --offline :sample-app:assembleDebug :sample-app:assembleRelease -PconsumeLocal -PconsumeJitPack -Dmaven.repo.local=<jitpack-repo>
+gradle --offline -I <heap-limit-init> :sync-core:test --tests '*LargeBackupTest'
+gradle --offline -p <non-compose-smoke-project> assembleDebug dependencies --configuration debugRuntimeClasspath -Dmaven.repo.local=<central-repo>
+gradle :dropbox-sync:connectedDebugAndroidTest :sample-app:connectedDebugAndroidTest
+adb -s <emulator-serial> shell am instrument -w -r -e class com.actionanand.ar.dropboxsync.sample.DropboxDialogsDeviceTest com.actionanand.ar.dropboxsync.sample.test/androidx.test.runner.AndroidJUnitRunner
+adb -s <emulator-serial> shell am instrument -w -r com.actionanand.ar.dropboxsync.sample.test/androidx.test.runner.AndroidJUnitRunner
+git diff --check
+```
+
+The heap-limit init script contains `allprojects { tasks.withType(Test).configureEach { maxHeapSize = '96m' } }`.
+
+For LocalTell use `DROPBOX_APP_KEY=arsynthetic0001` for tests that never connect to Dropbox. Run the following in the corresponding checkout. Use a dedicated registered key and account for live tests.
+
+```text
+gradle --offline :app:assembleDebug :app:dependencyInsight --dependency dropbox-sync-compose --configuration debugRuntimeClasspath
+gradle --offline :app:testDebugUnitTest :app:lint :app:assembleDebug :app:assembleRelease :app:assembleDebugAndroidTest -ParDropboxSyncMaven=<central-repo> -PlocaltellDropboxTestEncryption=true
+gradle :app:connectedDebugAndroidTest -ParDropboxSyncMaven=<central-repo> -PlocaltellDropboxTestEncryption=true
+```
+
+### Remaining live release checks
+
+1. On a dedicated Dropbox account and an isolated test folder, seed plaintext and ARDS archives from existing app builds. Include weak, short, and over-maximum passwords, a saved schedule, custom places and journey data.
+2. Install a same-signature production candidate over that synthetic installation. Verify connection and schedule retention, then open Backup & Restore. Confirm the configuration and the absence of size and retention editors in LocalTell.
+3. Verify that scheduled and manual writes cannot produce plaintext while setup is pending. Create a password, verify the new encrypted archive independently, and confirm the previous recovery point can still be restored. Unlock a separate dataset with its original password and rotate it.
+4. Interrupt encryption activation and rotation. Restart and retry on the configured network. Verify the existing recovery point and exact payload are preserved, and use explicit resolution if two devices upload competing backups.
+5. Exercise English, Tamil and Sanskrit on a narrow screen with enlarged fonts in both themes. Check the action row, field hit targets, dismiss and save behavior, and the first-time setup and legacy unlock prompts.
+6. Follow the [release runbook](RELEASE-RUNBOOK.md) after the above checks. Verify anonymous artifacts from each public registry before promoting LocalTell’s 1.2.0 dependency and source set.
+
+Suggested library commit message is `Add configurable backup password policy and refine Compose controls`. Suggested LocalTell commit message is `Integrate Dropbox Sync 1.2.0 password policy and lock backup preferences`.
+
+### Changed files
+
+Library candidate.
+
+```text
+CHANGELOG.md
+documentation/API.md
+documentation/CONFIGURATION.md
+documentation/ENCRYPTION.md
+documentation/INSTALLATION.md
+documentation/INTEGRATION-GUIDE.md
+documentation/MIGRATION.md
+documentation/PUBLISHING.md
+documentation/RELEASE-RUNBOOK.md
+documentation/TEST-REPORT.md
+dropbox-sync/src/androidTest/kotlin/com/actionanand/ar/dropboxsync/PasswordSetupPauseTest.kt
+dropbox-sync-compose/src/main/kotlin/com/actionanand/ar/dropboxsync/compose/DropboxDialogs.kt
+dropbox-sync-compose/src/main/kotlin/com/actionanand/ar/dropboxsync/compose/DropboxSyncPanel.kt
+dropbox-sync-compose/src/main/res/values-sa/strings.xml
+dropbox-sync-compose/src/main/res/values-ta/strings.xml
+dropbox-sync-compose/src/main/res/values/strings.xml
+dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/DropboxRemote.kt
+dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/DropboxSync.kt
+gradle.properties
+README.md
+sample-app/build.gradle.kts
+sample-app/src/androidTest/kotlin/com/actionanand/ar/dropboxsync/sample/DropboxDialogsDeviceTest.kt
+sample-app/src/androidTest/kotlin/com/actionanand/ar/dropboxsync/sample/PasswordPolicyDeviceTest.kt
+sample-app/src/main/kotlin/com/actionanand/ar/dropboxsync/sample/NotesApplication.kt
+sync-core/src/main/kotlin/com/actionanand/ar/dropboxsync/BackupEngine.kt
+sync-core/src/main/kotlin/com/actionanand/ar/dropboxsync/FileBackup.kt
+sync-core/src/main/kotlin/com/actionanand/ar/dropboxsync/PasswordPolicy.kt
+sync-core/src/main/kotlin/com/actionanand/ar/dropboxsync/WeakPasswords.kt
+sync-core/src/main/resources/ar-dropbox-sync/common-passwords.txt
+sync-core/src/main/resources/ar-dropbox-sync/LICENSE-SecLists.txt
+sync-core/src/test/kotlin/com/actionanand/ar/dropboxsync/LargeBackupTest.kt
+sync-core/src/test/kotlin/com/actionanand/ar/dropboxsync/PasswordPolicyTest.kt
+sync-crypto/src/main/kotlin/com/actionanand/ar/dropboxsync/crypto/PasswordEnvelope.kt
+```
+
+LocalTell candidate.
+
+```text
+app/build.gradle.kts
+app/src/androidTest/java/com/actionanand/localtell/app/dropbox/DropboxPreferencePolicyTest.kt
+app/src/dropboxCandidate/kotlin/com/actionanand/localtell/app/dropbox/LocalTellDropboxCandidate.kt
+app/src/dropboxCandidateAndroidTest/kotlin/com/actionanand/localtell/app/dropbox/DropboxCandidatePasswordTest.kt
+app/src/dropboxStable/kotlin/com/actionanand/localtell/app/dropbox/LocalTellDropboxStable.kt
+app/src/main/java/com/actionanand/localtell/app/dropbox/LibraryDropboxIntegration.kt
+app/src/main/java/com/actionanand/localtell/app/dropbox/LocalTellDropboxInitializer.kt
+settings.gradle.kts
+```
+
 ## 1.1.0 streaming and restart recovery
 
 The candidate remains on `feature/large-backup-capacitor-support`. The LocalTell integration remains on `feature/dropbox-sync-1-1-0`. Tests used synthetic data and an Android API 26 emulator. Local Maven installations use separate directories for the two coordinate groups.

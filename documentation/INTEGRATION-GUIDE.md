@@ -10,6 +10,21 @@ plugins { kotlin("jvm") version "2.4.20" apply false }
 
 Register one instance for each namespace in your application's default process. WorkManager may launch the process without opening an Activity.
 
+To require protection for Dropbox uploads and use a custom creation policy, initialize the facade in the host application:
+
+```kotlin
+val sync = DropboxSync.initializeWithPasswordPolicy(
+    applicationContext,
+    DropboxSyncConfig("Example", passwordProtectionEnabled = true, retentionCount = 3),
+    adapter,
+    PasswordPolicy(minimumLength = 8, maximumLength = 18, requireUppercase = true,
+        requireLowercase = true, requireNumber = true, requireSpecialCharacter = true,
+        rejectWeakPasswords = true),
+)
+```
+
+A headless or Capacitor bridge can expose `PasswordRule` names and `characterCount` as validation data. Keep entered passwords on the device and use `unlockBackupPassword` for an existing encrypted head. A TypeScript validator can iterate Unicode code points, reject unpaired surrogates, use Unicode character properties and apply the same offline screening. Java and JavaScript runtimes can ship different Unicode data versions, so use native validation as the authority for exact parity. Preserve the exact string for UTF-8 password derivation.
+
 If a Capacitor or other native bridge stages snapshots, wire the Android adapter and upload observer in `Application.onCreate`. The adapter must read persisted state and restore through the host's transaction guard. See [the headless example](FILE-BACKUPS.md).
 
 ```kotlin

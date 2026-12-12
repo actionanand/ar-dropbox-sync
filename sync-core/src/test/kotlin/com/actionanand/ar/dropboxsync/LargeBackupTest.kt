@@ -12,6 +12,22 @@ class LargeBackupTest {
     @get:Rule val directory = TemporaryFolder()
     private val largeSize = 256L * 1024 * 1024
 
+    @Test fun mandatoryPasswordBlocksForcedUploadAndLegacySessionRecovery() = runBlocking {
+        val journal = MemoryJournal()
+        val adapter = FileAdapter(1024)
+        val paused = Remote(directory.root, pauseUpload = true)
+        assertFailsWith<kotlinx.coroutines.CancellationException> { engine(adapter, paused, journal = journal).sync(null) }
+        val pending = assertNotNull(journal.read().pending)
+        val reopened = Remote(directory.root)
+        val protected = engine(adapter, reopened, journal = journal, requireProtection = true)
+        assertEquals(SyncError.SETUP_REQUIRED, assertFailsWith<SyncException> { protected.sync(null, force = true) }.error)
+        assertEquals(SyncError.SETUP_REQUIRED, assertFailsWith<SyncException> {
+            protected.sync(null, newPassword = charArrayOf('x'))
+        }.error)
+        assertTrue(reopened.list().isEmpty())
+        assertEquals(pending, journal.read().pending)
+    }
+
     @Test fun encryptedSyncAndRestoreVerifyEveryByte() = runBlocking {
         val adapter = FileAdapter(largeSize, verifyBytes = true)
         val remote = Remote(directory.root)
@@ -111,8 +127,10 @@ class LargeBackupTest {
             override fun encode(bytes: ByteArray, password: CharArray?): ByteArray = error("Array path used")
         },
         journal: SyncJournal = MemoryJournal(),
+        requireProtection: Boolean = false,
     ) = BackupEngine(
-        DropboxSyncConfig("Sample", maxBackupBytes = limit), adapter, remote, journal, protection, {},
+        DropboxSyncConfig("Sample", maxBackupBytes = limit, passwordProtectionEnabled = requireProtection),
+        adapter, remote, journal, protection, {},
     )
 
     private class MemoryJournal : SyncJournal {

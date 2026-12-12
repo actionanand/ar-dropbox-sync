@@ -89,6 +89,7 @@ class BackupEngine<T : Any>(
         pendingPassword: CharArray? = null,
         commitPassword: (() -> Unit)? = null,
     ): BackupOutcome {
+        if (config.passwordProtectionEnabled && password == null) fail(SyncError.SETUP_REQUIRED)
         recover(password, pendingPassword, commitPassword)?.let { return it }
         val inspection = inspect(password)
         val check = inspection.check
@@ -119,7 +120,6 @@ class BackupEngine<T : Any>(
             return BackupOutcome(check)
         }
         val targetPassword = newPassword ?: password
-        if (targetPassword == null && config.passwordProtectionEnabled) fail(SyncError.SETUP_REQUIRED)
         val logical = fingerprint(inspection.local)
         return withPayload(inspection.local, logical, targetPassword) { size, hash, upload ->
             val name = if (config.singleBackupMode) config.fixedBackupName else
@@ -302,7 +302,11 @@ class BackupEngine<T : Any>(
             val recovery = remote as? RecoverableFileBackupRemote ?: fail(SyncError.PENDING_UPLOAD)
             if (fingerprint(validated(adapter.snapshot())) != pending.fingerprint) fail(SyncError.LOCAL_CHANGED)
             if (pending.rotation && pendingPassword == null) fail(SyncError.PASSWORD_REQUIRED)
-            val resumed = recovery.resumePending(pending) ?: fail(SyncError.PENDING_UPLOAD)
+            val resumed = if (config.passwordProtectionEnabled) {
+                val guarded = recovery as? ProtectedFileBackupRecovery ?: fail(SyncError.PENDING_UPLOAD)
+                guarded.resumeProtected(pending, ::encryptedPrefix)
+            } else recovery.resumePending(pending)
+            if (resumed == null) fail(SyncError.PENDING_UPLOAD)
             requireReceipt(pending, resumed)
             persisted = pending.copy(receipt = resumed)
             save(journal.read().copy(pending = persisted))

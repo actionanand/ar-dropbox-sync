@@ -34,6 +34,7 @@ class DropboxSync<T : Any> private constructor(
     private val priorScope: String,
     private val previousNames: PreviousBackupNaming?,
     val preferencePolicy: BackupPreferencePolicy,
+    val passwordPolicy: PasswordPolicy,
 ) {
     private val appId = context.packageName
     private val datasetScope = datasetId
@@ -244,6 +245,7 @@ class DropboxSync<T : Any> private constructor(
     suspend fun enqueueSync(): SyncResult<Unit> = operation {
         val settings = requireSync()
         val binding = identity.binding() ?: fail(SyncError.DISCONNECTED)
+        if (backupPasswordMissing(binding)) fail(SyncError.SETUP_REQUIRED)
         scheduler.enqueue(settings.schedule, binding.generation)
     }
 
@@ -292,10 +294,21 @@ class DropboxSync<T : Any> private constructor(
             }
         }
 
+    /** Validate a proposed new password. Existing backup passwords are authenticated separately. */
+    fun validateNewBackupPassword(password: CharArray): PasswordValidation =
+        passwordPolicy.validate(password, config.minimumPasswordLength)
+
     suspend fun setBackupPassword(password: CharArray, confirmation: CharArray): SyncResult<Unit> =
+        configurePassword(password, confirmation)
+
+    /** Verify and save the password of the latest encrypted backup without applying creation rules. */
+    suspend fun unlockBackupPassword(password: CharArray): SyncResult<Unit> = configurePassword(password, null)
+
+    private suspend fun configurePassword(password: CharArray, confirmation: CharArray?): SyncResult<Unit> =
         withEngine { binding, engine ->
             if (!config.passwordProtectionEnabled) fail(SyncError.DISABLED)
-            validatePassword(password, confirmation)
+            if (confirmation != null && !samePassword(password, confirmation)) fail(SyncError.PASSWORD_POLICY)
+            if (!PasswordEnvelope.validNewPassword(password)) fail(SyncError.PASSWORD_POLICY)
             if (store.journal(binding.account).read().pending?.rotation == true) fail(SyncError.PENDING_UPLOAD)
             withPassword(binding) { old ->
                 val latest = engine.list().firstOrNull()
@@ -306,8 +319,13 @@ class DropboxSync<T : Any> private constructor(
                     if (error.error != SyncError.PASSWORD_REQUIRED) throw error
                     true
                 }
-                if (old != null && !encrypted) fail(SyncError.PASSWORD_POLICY)
-                if (encrypted) engine.preview(requireNotNull(latest), password)
+                if (encrypted) {
+                    engine.preview(requireNotNull(latest), password)
+                } else {
+                    if (confirmation == null) fail(SyncError.INVALID_SELECTION)
+                    if (old != null) fail(SyncError.PASSWORD_POLICY)
+                    validatePassword(password, confirmation)
+                }
                 store.setEncryptionPending(binding.account, !encrypted)
                 store.savePassword(binding.account, password)
             }
@@ -352,6 +370,10 @@ class DropboxSync<T : Any> private constructor(
             scheduler.configure(settings.schedule, binding.generation)
             return@operation
         }
+        if (backupPasswordMissing(binding)) {
+            if (automatic) scheduler.configure(settings.schedule, binding.generation)
+            fail(SyncError.SETUP_REQUIRED)
+        }
         try {
             if (settings.retryAt > now) throw SyncException(SyncError.RATE_LIMITED, settings.retryAt - now)
             checkNetwork(settings.schedule.network)
@@ -394,13 +416,16 @@ class DropboxSync<T : Any> private constructor(
     }
 
     private suspend fun synchronize(force: Boolean = false, chooseLocal: ConflictTicket? = null): SyncResult<BackupOutcome> =
-        withEngine(restrictNetwork = true) { binding, engine ->
+        operation { active ->
             val settings = requireSync()
+            val binding = identity.binding() ?: fail(SyncError.DISCONNECTED)
+            if (backupPasswordMissing(binding)) fail(SyncError.SETUP_REQUIRED)
+            checkNetwork(settings.schedule.network)
             if (chooseLocal != null && state.value.change?.conflict !== chooseLocal) fail(SyncError.INVALID_SELECTION)
             val now = System.currentTimeMillis()
             if (settings.retryAt > now) throw SyncException(SyncError.RATE_LIMITED, settings.retryAt - now)
             try {
-                runSync(binding, engine, chooseLocal, force)
+                runSync(binding, engine(binding, active, settings.schedule.network), chooseLocal, force)
             } catch (error: SyncException) {
                 val delay = error.retryAfterMillis
                 if (error.error == SyncError.RATE_LIMITED && delay != null) {
@@ -412,13 +437,11 @@ class DropboxSync<T : Any> private constructor(
 
     private suspend fun <R> withEngine(
         reflectPasswordFailure: Boolean = true,
-        restrictNetwork: Boolean = false,
         block: suspend (Binding, BackupEngine<T>) -> R,
     ): SyncResult<R> = operation(reflectPasswordFailure) { active ->
         requireEnabled()
         val binding = identity.binding() ?: fail(SyncError.DISCONNECTED)
         val network = settings().schedule.network
-        if (restrictNetwork) checkNetwork(network)
         block(binding, engine(binding, active, network))
     }
 
@@ -464,10 +487,11 @@ class DropboxSync<T : Any> private constructor(
     }
 
     private fun readBackupPreferences(): BackupPreferences {
-        val record = store.read("backup-preferences")
+        val retentionEditable = config.retentionEnabled && preferencePolicy.allowRetentionChanges
+        val record = if (preferencePolicy.allowSizeChanges || retentionEditable) store.read("backup-preferences") else null
         val size = if (preferencePolicy.allowSizeChanges && record?.has("bytes") == true) record.getLong("bytes")
             else config.maxBackupBytes
-        val retention = if (preferencePolicy.allowRetentionChanges && record?.has("retention") == true)
+        val retention = if (retentionEditable && record?.has("retention") == true)
             record.getInt("retention") else config.retentionCount
         val bytes = size?.takeIf { it > 0 }
         val count = retention?.takeIf { it > 0 }
@@ -528,7 +552,7 @@ class DropboxSync<T : Any> private constructor(
         val account = binding.account
         val status = when {
             store.rotationPending(account) -> PasswordStatus.ROTATION_PENDING
-            store.encryptionPending(account) -> PasswordStatus.ENCRYPTION_PENDING
+            store.encryptionPending(account) && withPassword(binding) { it != null } -> PasswordStatus.ENCRYPTION_PENDING
             withPassword(binding) { it != null } -> PasswordStatus.READY
             else -> PasswordStatus.NOT_CONFIGURED
         }
@@ -606,7 +630,7 @@ class DropboxSync<T : Any> private constructor(
     }
 
     private fun validatePassword(password: CharArray, confirmation: CharArray) {
-        if (!PasswordEnvelope.validNewPassword(password, config.minimumPasswordLength) || !samePassword(password, confirmation)) fail(SyncError.PASSWORD_POLICY)
+        if (!validateNewBackupPassword(password).isValid || !samePassword(password, confirmation)) fail(SyncError.PASSWORD_POLICY)
     }
 
     private fun samePassword(first: CharArray, second: CharArray): Boolean {
@@ -625,6 +649,8 @@ class DropboxSync<T : Any> private constructor(
     }
 
     private fun requireEnabled(): SavedSettings = settings().also { if (!it.enabled) fail(SyncError.DISABLED) }
+    private fun backupPasswordMissing(binding: Binding): Boolean =
+        config.passwordProtectionEnabled && withPassword(binding) { it == null }
     private fun requireSync(): SavedSettings = requireEnabled().also {
         if (it.schedule.frequency == BackupFrequency.OFF) fail(SyncError.DISABLED)
     }
@@ -687,7 +713,8 @@ class DropboxSync<T : Any> private constructor(
     }
 
     companion object {
-        private val passwordErrors = setOf(SyncError.PASSWORD_REQUIRED, SyncError.INCORRECT_PASSWORD_OR_TAMPERED, SyncError.SETUP_REQUIRED)
+        private val passwordErrors = setOf(SyncError.PASSWORD_REQUIRED, SyncError.INCORRECT_PASSWORD_OR_TAMPERED)
+        const val ARDS_V1_OVERHEAD_BYTES = PasswordEnvelope.V1_OVERHEAD_BYTES
         internal val retryableErrors = setOf(SyncError.NETWORK, SyncError.RATE_LIMITED, SyncError.LOCAL_CHANGED)
         private val oauthLock = Mutex()
         internal val instances = ConcurrentHashMap<String, DropboxSync<*>>()
@@ -713,7 +740,21 @@ class DropboxSync<T : Any> private constructor(
             legacy: LegacyStorageMapping? = null,
             demonstrationRemote: BackupRemote? = null,
             previousNames: PreviousBackupNaming? = null,
+        ): DropboxSync<T> = initializeWithPasswordPolicy(context, config, adapter, PasswordPolicy(),
+            preferencePolicy, legacy, demonstrationRemote, previousNames)
+
+        @Synchronized
+        fun <T : Any> initializeWithPasswordPolicy(
+            context: Context,
+            config: DropboxSyncConfig,
+            adapter: BackupDataAdapter<T>,
+            passwordPolicy: PasswordPolicy,
+            preferencePolicy: BackupPreferencePolicy = BackupPreferencePolicy(),
+            legacy: LegacyStorageMapping? = null,
+            demonstrationRemote: BackupRemote? = null,
+            previousNames: PreviousBackupNaming? = null,
         ): DropboxSync<T> {
+            passwordPolicy.checkCompatibility(config.minimumPasswordLength)
             val app = context.applicationContext
             require(config.applicationId == null || config.applicationId == app.packageName)
             val namespace = app.packageName + "/" + config.storageNamespace + if (demonstrationRemote == null) "/live" else "/demo"
@@ -727,7 +768,7 @@ class DropboxSync<T : Any> private constructor(
                 config.dropboxDirectory, previousNames.prefix, previousNames.extension).joinToString("\u0000"))
             val worker = sha256("work-v2/" + workId)
             return DropboxSync(app, config, adapter, legacy, demonstrationRemote, worker, identityId,
-                datasetId, priorScope, previousNames, preferencePolicy).also {
+                datasetId, priorScope, previousNames, preferencePolicy, passwordPolicy).also {
                 instances[worker] = it
                 it.scope.launch { it.refreshConnection() }
             }

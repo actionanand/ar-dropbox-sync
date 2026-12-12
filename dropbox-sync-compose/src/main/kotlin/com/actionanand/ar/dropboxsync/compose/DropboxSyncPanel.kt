@@ -85,16 +85,27 @@ private fun DropboxSyncPanelContent(
     var restoreNotice by remember { mutableStateOf<RestoreReport?>(null) }
     var pending by remember { mutableStateOf(false) }
     var keepLocal by remember { mutableStateOf<ConflictTicket?>(null) }
-    var passwordAction by remember { mutableStateOf<PasswordAction?>(null) }
+    var passwordAction by remember(state.connection, state.enabled) { mutableStateOf<PasswordAction?>(null) }
+    var setupPromptShown by remember(state.connection, state.enabled) { mutableStateOf(false) }
+    var syncAfterUnlock by remember(state.connection, state.enabled) { mutableStateOf<Boolean?>(null) }
+    var passwordSubmitting by remember { mutableStateOf(false) }
+    var passwordFailure by remember(passwordAction) { mutableStateOf<SyncError?>(null) }
     var selected by remember { mutableStateOf<BackupFile?>(null) }
     var advanced by remember { mutableStateOf(false) }
     var listed by remember(state.connection, state.enabled) { mutableStateOf(false) }
     var pendingSelection by remember(state.connection, state.enabled) { mutableStateOf<BackupFile?>(null) }
 
-    LaunchedEffect(state.enabled, state.connection.status, state.password) {
-        if (sync.config.passwordProtectionEnabled && state.enabled &&
-            state.connection.status == ConnectionStatus.VERIFIED && state.password == PasswordStatus.NOT_CONFIGURED &&
-            passwordAction == null) passwordAction = PasswordAction.SET
+    suspend fun openPasswordPrompt(forceAfterUnlock: Boolean? = null) {
+        setupPromptShown = true
+        if (sync.state.value.password == PasswordStatus.NOT_CONFIGURED && sync.state.value.change == null) {
+            sync.checkForChanges()
+        }
+        passwordAction = when (sync.state.value.password) {
+            PasswordStatus.NOT_CONFIGURED -> PasswordAction.SET
+            PasswordStatus.REQUIRED -> PasswordAction.UPDATE
+            else -> null
+        }
+        syncAfterUnlock = forceAfterUnlock.takeIf { passwordAction == PasswordAction.UPDATE }
     }
 
     suspend fun prepareReview(file: BackupFile) {
@@ -125,6 +136,9 @@ private fun DropboxSyncPanelContent(
                             prepareReview(file)
                         }
                     }
+                } else if (result is SyncResult.Failure && sync.config.passwordProtectionEnabled && !setupPromptShown &&
+                    result.error in setOf(SyncError.SETUP_REQUIRED, SyncError.PASSWORD_REQUIRED, SyncError.INCORRECT_PASSWORD_OR_TAMPERED)) {
+                    openPasswordPrompt(force)
                 }
             } finally { explicitSync = false }
         }
@@ -176,8 +190,11 @@ private fun DropboxSyncPanelContent(
             }
 
             if (state.connection.status == ConnectionStatus.VERIFIED) {
+                val passwordNeeded = sync.config.passwordProtectionEnabled &&
+                    state.password in setOf(PasswordStatus.NOT_CONFIGURED, PasswordStatus.REQUIRED)
                 val status = when {
                     state.busy -> R.string.ar_dropbox_progress
+                    passwordNeeded -> R.string.ar_dropbox_password_required_status
                     state.diagnostic?.stage == SyncStage.RETENTION && state.change?.decision == SyncDecision.CURRENT -> R.string.ar_dropbox_status_current
                     state.diagnostic != null -> R.string.ar_dropbox_status_failed
                     state.change?.decision == SyncDecision.CONFLICT -> R.string.ar_dropbox_conflict
@@ -188,11 +205,17 @@ private fun DropboxSyncPanelContent(
                     else -> R.string.ar_dropbox_status_unchecked
                 }
                 Text(label(status), style = MaterialTheme.typography.titleMedium)
+                if (passwordNeeded) {
+                    val action = if (state.password == PasswordStatus.REQUIRED) PasswordAction.UPDATE else PasswordAction.SET
+                    TextButton({ scope.launch { openPasswordPrompt() } }, enabled = !state.busy) {
+                        Text(label(action.passwordTitle()))
+                    }
+                }
                 review?.remote?.let { file ->
                     TextButton({ inspect(file) }, enabled = !state.busy) { Text(label(R.string.ar_dropbox_restore)) }
                     review.conflict?.let { conflict -> TextButton({ keepLocal = conflict }, enabled = !state.busy) { Text(label(R.string.ar_dropbox_keep_local)) } }
                 }
-                state.diagnostic?.let {
+                state.diagnostic?.takeUnless { passwordNeeded && it.error in setOf(SyncError.SETUP_REQUIRED, SyncError.PASSWORD_REQUIRED) }?.let {
                     Text(if (it.stage == SyncStage.RETENTION) label(R.string.ar_dropbox_retention_incomplete)
                         else errorLabel?.invoke(it.error) ?: label(it.error.resource()),
                         color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -259,24 +282,23 @@ private fun DropboxSyncPanelContent(
                 }
                 BackupPreferenceControls(sync, state.busy, label)
                 if (sync.config.passwordProtectionEnabled) {
-                    val action = when (state.password) {
-                        PasswordStatus.NOT_CONFIGURED -> PasswordAction.SET
-                        PasswordStatus.REQUIRED -> PasswordAction.UPDATE
-                        PasswordStatus.READY -> PasswordAction.CHANGE
-                        else -> null
-                    }
-                    if (action != null) TextButton({ passwordAction = action }, enabled = !state.busy) {
-                        Text(label(action.passwordTitle()))
+                    if (state.password == PasswordStatus.READY) TextButton({ passwordAction = PasswordAction.CHANGE }, enabled = !state.busy) {
+                        Text(label(PasswordAction.CHANGE.passwordTitle()))
                     }
                     if (state.password == PasswordStatus.ENCRYPTION_PENDING) Text(label(R.string.ar_dropbox_encryption_pending))
                     if (state.password == PasswordStatus.ROTATION_PENDING) Text(label(R.string.ar_dropbox_rotation_pending))
                 }
-                TextButton({
-                    listed = !listed
-                    if (listed) scope.launch { sync.listBackups() }
-                    else pendingSelection = null
-                }, enabled = listed || !state.busy) {
-                    Text(label(if (listed) R.string.ar_dropbox_hide_backups else R.string.ar_dropbox_list))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton({
+                        listed = !listed
+                        if (listed) scope.launch { sync.listBackups() }
+                        else pendingSelection = null
+                    }, enabled = listed || !state.busy) {
+                        Text(label(if (listed) R.string.ar_dropbox_hide_backups else R.string.ar_dropbox_list))
+                    }
+                    TextButton({ advanced = !advanced }) {
+                        Text(label(if (advanced) R.string.ar_dropbox_hide_advanced else R.string.ar_dropbox_advanced))
+                    }
                 }
                 if (listed) {
                     if (state.backupListStale) {
@@ -290,9 +312,6 @@ private fun DropboxSyncPanelContent(
                         DropboxBackupList(state.backups, state.busy || state.backupListStale,
                             { file -> pendingSelection = file }, label)
                     }
-                }
-                TextButton({ advanced = !advanced }) {
-                    Text(label(if (advanced) R.string.ar_dropbox_hide_advanced else R.string.ar_dropbox_advanced))
                 }
                 if (advanced) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -363,25 +382,34 @@ private fun DropboxSyncPanelContent(
     passwordAction?.let { action ->
         DropboxPasswordDialog(
             title = label(action.passwordTitle()),
-            confirmPassword = action != PasswordAction.RESTORE,
+            confirmPassword = action == PasswordAction.SET || action == PasswordAction.CHANGE,
             oldPassword = action == PasswordAction.CHANGE,
-            onDismiss = { passwordAction = null },
+            onDismiss = { passwordAction = null; syncAfterUnlock = null },
             onSubmit = { old, value, confirmation ->
-                passwordAction = null
+                passwordSubmitting = true
+                passwordFailure = null
                 scope.launch(start = CoroutineStart.UNDISPATCHED) {
                     try {
-                        when (action) {
-                            PasswordAction.SET, PasswordAction.UPDATE -> sync.setBackupPassword(value, confirmation)
+                        val result = when (action) {
+                            PasswordAction.SET -> sync.setBackupPassword(value, confirmation)
+                            PasswordAction.UPDATE -> sync.unlockBackupPassword(value)
                             PasswordAction.CHANGE -> sync.changeBackupPassword(old, value, confirmation)
                             PasswordAction.RESTORE -> selected?.let { file ->
-                                val result = sync.previewRestore(file, value)
-                                if (result is SyncResult.Success) visibleTicketId = result.value.id
-                                else if (result is SyncResult.Failure && result.error == SyncError.INCORRECT_PASSWORD_OR_TAMPERED) {
-                                    passwordAction = PasswordAction.RESTORE
-                                }
+                                sync.previewRestore(file, value).also { if (it is SyncResult.Success) visibleTicketId = it.value.id }
                             }
                         }
+                        if (result is SyncResult.Failure && !(action == PasswordAction.CHANGE &&
+                                sync.state.value.password == PasswordStatus.ROTATION_PENDING) && !(action == PasswordAction.SET &&
+                                sync.state.value.password == PasswordStatus.ENCRYPTION_PENDING)) {
+                            passwordFailure = result.error
+                        } else {
+                            passwordAction = null
+                            val resume = syncAfterUnlock
+                            syncAfterUnlock = null
+                            if (resume != null && action == PasswordAction.UPDATE && result is SyncResult.Success) requestSync(resume)
+                        }
                     } finally {
+                        passwordSubmitting = false
                         old.fill('\u0000')
                         value.fill('\u0000')
                         confirmation.fill('\u0000')
@@ -389,14 +417,17 @@ private fun DropboxSyncPanelContent(
                 }
             },
             label = label,
-            minimumPasswordLength = sync.config.minimumPasswordLength,
+            passwordPolicy = sync.passwordPolicy,
+            legacyMinimumLength = sync.config.minimumPasswordLength,
+            submitting = state.busy || passwordSubmitting,
+            submissionError = passwordFailure?.let { errorLabel?.invoke(it) ?: label(it.resource()) },
         )
     }
 }
 
 private fun PasswordAction.passwordTitle() = when (this) {
     PasswordAction.SET -> R.string.ar_dropbox_set_password
-    PasswordAction.UPDATE -> R.string.ar_dropbox_update_password
+    PasswordAction.UPDATE -> R.string.ar_dropbox_unlock_password
     PasswordAction.CHANGE -> R.string.ar_dropbox_change_password
     PasswordAction.RESTORE -> R.string.ar_dropbox_restore_password
 }

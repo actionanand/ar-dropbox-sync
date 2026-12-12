@@ -19,6 +19,7 @@ object PasswordEnvelope {
     private const val NONCE_BYTES = 12
     private const val TAG_BYTES = 16
     private const val HEADER_BYTES = 8 + 1 + 4 + SALT_BYTES + NONCE_BYTES
+    const val V1_OVERHEAD_BYTES = HEADER_BYTES + TAG_BYTES
     private val random = SecureRandom()
 
     enum class Reason { MALFORMED, UNSUPPORTED, AUTHENTICATION, SIZE, PASSWORD, CRYPTO }
