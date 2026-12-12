@@ -206,6 +206,9 @@ fun DropboxPasswordDialog(
     var value by remember { mutableStateOf("") }
     var repeated by remember { mutableStateOf("") }
     var viewportHeight by remember { mutableIntStateOf(0) }
+    // Capture the host locale before entering the dialog window, whose LocalConfiguration
+    // may use the device locale rather than the host-provided app language (API 35).
+    val locale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
     val technicalPolicy = remember { PasswordPolicy() }
     val validation = remember(value, confirmPassword, passwordPolicy, legacyMinimumLength, weakPasswordTerms) {
         if (confirmPassword) passwordPolicy.validate(value, legacyMinimumLength, weakPasswordTerms) else technicalPolicy.validate(value)
@@ -225,7 +228,7 @@ fun DropboxPasswordDialog(
                 if (confirmPassword) {
                     if (!oldPassword) Text(label(R.string.ar_dropbox_password_setup_reason))
                     Text(label(R.string.ar_dropbox_recovery))
-                    PasswordRules(passwordPolicy, legacyMinimumLength, validation, label)
+                    PasswordRules(passwordPolicy, legacyMinimumLength, validation, locale, label)
                 }
                 if (submissionError != null) Text(submissionError, color = MaterialTheme.colorScheme.error)
                 if (oldPassword) PasswordField("ar-dropbox-current-password", current, { current = it }, label(R.string.ar_dropbox_old_password), viewportHeight, label)
@@ -256,8 +259,7 @@ fun DropboxPasswordDialog(
 
 @Composable
 private fun PasswordRules(policy: PasswordPolicy, legacyMinimum: Int?, validation: PasswordValidation,
-    label: @Composable (Int) -> String) {
-    val locale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
+    locale: Locale, label: @Composable (Int) -> String) {
     for (rule in policy.configuredRules(legacyMinimum)) {
         val message = when (rule) {
             PasswordRule.MINIMUM_LENGTH -> String.format(locale, label(R.string.ar_dropbox_password_minimum), policy.minimumLength)

@@ -4,6 +4,8 @@
 
 ### Hosted API 35 follow-up
 
+Run `49013218444` passed the build job and 16 of 17 sample instrumentation tests, including the previous setup/unlock, password validation and network dropdown failures. The remaining localized-rule assertion exposed an actual locale mismatch: the Sanskrit label contained ASCII `8` instead of Devanagari `८`. The password dialog now captures the host composition locale before entering the dialog window and passes it to every formatted rule and the character counter. The existing exact localized assertion is unchanged; a new hosted run must confirm the fix.
+
 GitHub Actions run `49011130799` passed the build job but failed four sample dialog instrumentation tests while the API 26 local run had passed. The failures were timeouts in platform accessibility queries for the password mismatch, localized rules, selected dropdown option, and setup-to-unlock submission. Those four scenarios now use Compose's native semantics testing APIs and stable, non-secret test tags, including direct field selection and scroll actions, enabled-state and selected-state assertions. The real IME geometry test and manual-sync prompt dismissal device test remain in the suite. No tests are skipped or disabled; the API 35 workflow is unchanged. Hosted and local reruns are required to confirm this correction.
 
 ### Final review of `7934dc9`
