@@ -86,7 +86,6 @@ private fun DropboxSyncPanelContent(
     var pending by remember { mutableStateOf(false) }
     var keepLocal by remember { mutableStateOf<ConflictTicket?>(null) }
     var passwordAction by remember(state.connection, state.enabled) { mutableStateOf<PasswordAction?>(null) }
-    var setupPromptShown by remember(state.connection, state.enabled) { mutableStateOf(false) }
     var syncAfterUnlock by remember(state.connection, state.enabled) { mutableStateOf<Boolean?>(null) }
     var passwordSubmitting by remember { mutableStateOf(false) }
     var passwordFailure by remember(passwordAction) { mutableStateOf<SyncError?>(null) }
@@ -96,7 +95,6 @@ private fun DropboxSyncPanelContent(
     var pendingSelection by remember(state.connection, state.enabled) { mutableStateOf<BackupFile?>(null) }
 
     suspend fun openPasswordPrompt(forceAfterUnlock: Boolean? = null) {
-        setupPromptShown = true
         if (sync.state.value.password == PasswordStatus.NOT_CONFIGURED && sync.state.value.change == null) {
             sync.checkForChanges()
         }
@@ -123,10 +121,15 @@ private fun DropboxSyncPanelContent(
     }
 
     fun requestSync(force: Boolean = false) {
-        if (explicitSync) return
+        if (explicitSync || passwordSubmitting || passwordAction != null) return
         explicitSync = true
         scope.launch {
             try {
+                if (sync.config.passwordProtectionEnabled && sync.state.value.password in
+                    setOf(PasswordStatus.NOT_CONFIGURED, PasswordStatus.REQUIRED)) {
+                    openPasswordPrompt(force)
+                    return@launch
+                }
                 val result = if (force) sync.manualBackup() else sync.syncNow()
                 if (result is SyncResult.Success) {
                     val check = result.value.check
@@ -136,7 +139,7 @@ private fun DropboxSyncPanelContent(
                             prepareReview(file)
                         }
                     }
-                } else if (result is SyncResult.Failure && sync.config.passwordProtectionEnabled && !setupPromptShown &&
+                } else if (result is SyncResult.Failure && sync.config.passwordProtectionEnabled &&
                     result.error in setOf(SyncError.SETUP_REQUIRED, SyncError.PASSWORD_REQUIRED, SyncError.INCORRECT_PASSWORD_OR_TAMPERED)) {
                     openPasswordPrompt(force)
                 }

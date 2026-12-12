@@ -64,6 +64,7 @@
     <string name="ar_dropbox_advanced">மேலும் காப்புப்பிரதி செயல்கள்</string>
     <string name="ar_dropbox_hide_advanced">காப்புப்பிரதி செயல்களை மறை</string>
     <string name="ar_dropbox_progress">Dropbox செயல் நடைபெறுகிறது</string>
+    <string name="ar_dropbox_password_validating">கடவுச்சொல்லைச் சரிபார்த்து காப்புப்பிரதியைத் தயாரிக்கிறது. காத்திருக்கவும்.</string>
     <string name="ar_dropbox_authorizing">Dropbox அங்கீகாரத்திற்காகக் காத்திருக்கிறது</string>
     <string name="ar_dropbox_last_success">கடைசி வெற்றிகரமான ஒத்திசைவு</string>
     <string name="ar_dropbox_local_changes">உள்ளூர் மாற்றங்கள் நிலுவையில் உள்ளன</string>

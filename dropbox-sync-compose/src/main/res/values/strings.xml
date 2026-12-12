@@ -63,6 +63,7 @@
     <string name="ar_dropbox_advanced">More backup actions</string>
     <string name="ar_dropbox_hide_advanced">Hide backup actions</string>
     <string name="ar_dropbox_progress">Dropbox operation in progress</string>
+    <string name="ar_dropbox_password_validating">Validating password and preparing backup. Please wait.</string>
     <string name="ar_dropbox_authorizing">Waiting for Dropbox authorization</string>
     <string name="ar_dropbox_last_success">Last successful sync</string>
     <string name="ar_dropbox_local_changes">Local changes pending</string>

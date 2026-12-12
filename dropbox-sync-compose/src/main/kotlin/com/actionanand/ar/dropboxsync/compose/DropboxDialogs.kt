@@ -19,6 +19,8 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import java.time.format.DateTimeFormatter
 import androidx.compose.ui.res.stringResource
@@ -205,6 +207,9 @@ fun DropboxPasswordDialog(
     var current by remember { mutableStateOf("") }
     var value by remember { mutableStateOf("") }
     var repeated by remember { mutableStateOf("") }
+    var edited by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     var viewportHeight by remember { mutableIntStateOf(0) }
     // Capture the host locale before entering the dialog window, whose LocalConfiguration
     // may use the device locale rather than the host-provided app language (API 35).
@@ -225,14 +230,21 @@ fun DropboxPasswordDialog(
             Column(Modifier.heightIn(max = 400.dp).onSizeChanged { viewportHeight = it.height }
                 .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (submitting) {
+                    Row(Modifier.fillMaxWidth().testTag("ar-dropbox-password-progress"),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(28.dp), color = MaterialTheme.colorScheme.primary, strokeWidth = 3.dp)
+                        Text(label(R.string.ar_dropbox_password_validating))
+                    }
+                } else {
                 if (confirmPassword) {
                     if (!oldPassword) Text(label(R.string.ar_dropbox_password_setup_reason))
                     Text(label(R.string.ar_dropbox_recovery))
-                    PasswordRules(passwordPolicy, legacyMinimumLength, validation, locale, label)
+                    PasswordRules(passwordPolicy, legacyMinimumLength, validation, edited && value.isNotEmpty(), locale, label)
                 }
                 if (submissionError != null) Text(submissionError, color = MaterialTheme.colorScheme.error)
                 if (oldPassword) PasswordField("ar-dropbox-current-password", current, { current = it }, label(R.string.ar_dropbox_old_password), viewportHeight, label)
-                PasswordField("ar-dropbox-password", value, { value = it }, label(R.string.ar_dropbox_password), viewportHeight, label)
+                PasswordField("ar-dropbox-password", value, { value = it; edited = true }, label(R.string.ar_dropbox_password), viewportHeight, label)
                 if (PasswordRule.INVALID_UNICODE in validation.failures || PasswordRule.TECHNICAL_LIMIT in validation.failures) {
                     Text(label(R.string.ar_dropbox_password_invalid_input), color = MaterialTheme.colorScheme.error)
                 }
@@ -242,6 +254,7 @@ fun DropboxPasswordDialog(
                         Text(label(R.string.ar_dropbox_password_mismatch), color = MaterialTheme.colorScheme.error)
                     }
                 }
+                }
             }
         },
         confirmButton = {
@@ -249,7 +262,9 @@ fun DropboxPasswordDialog(
                 val old = current.toCharArray()
                 val next = value.toCharArray()
                 val confirmation = repeated.toCharArray()
-                current = ""; value = ""; repeated = ""
+                focusManager.clearFocus(force = true)
+                keyboard?.hide()
+                current = ""; value = ""; repeated = ""; edited = false
                 onSubmit(old, next, confirmation)
             }, enabled = valid) { Text(label(R.string.ar_dropbox_save)) }
         },
@@ -259,7 +274,7 @@ fun DropboxPasswordDialog(
 
 @Composable
 private fun PasswordRules(policy: PasswordPolicy, legacyMinimum: Int?, validation: PasswordValidation,
-    locale: Locale, label: @Composable (Int) -> String) {
+    edited: Boolean, locale: Locale, label: @Composable (Int) -> String) {
     for (rule in policy.configuredRules(legacyMinimum)) {
         val message = when (rule) {
             PasswordRule.MINIMUM_LENGTH -> String.format(locale, label(R.string.ar_dropbox_password_minimum), policy.minimumLength)
@@ -272,7 +287,7 @@ private fun PasswordRules(policy: PasswordPolicy, legacyMinimum: Int?, validatio
             PasswordRule.WEAK_PASSWORD -> label(R.string.ar_dropbox_password_uncommon)
             else -> error("Unexpected creation rule")
         }
-        val satisfied = rule !in validation.failures
+        val satisfied = edited && rule !in validation.failures
         val status = label(if (satisfied) R.string.ar_dropbox_password_rule_met else R.string.ar_dropbox_password_rule_unmet)
         Row(Modifier.testTag("ar-dropbox-rule-${rule.name}").semantics(mergeDescendants = true) { stateDescription = status },
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {

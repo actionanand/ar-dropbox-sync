@@ -64,6 +64,7 @@
     <string name="ar_dropbox_advanced">अधिकाः सुरक्षाप्रतिलिपिक्रियाः</string>
     <string name="ar_dropbox_hide_advanced">सुरक्षाप्रतिलिपिक्रियाः गोपयन्तु</string>
     <string name="ar_dropbox_progress">Dropbox-क्रिया प्रचलति</string>
+    <string name="ar_dropbox_password_validating">कूटशब्दस्य परीक्षणं सुरक्षाप्रतिलिपेः सज्जीकरणं च प्रचलति। कृपया प्रतीक्षताम्।</string>
     <string name="ar_dropbox_authorizing">Dropbox-अनुमतेः प्रतीक्षा क्रियते</string>
     <string name="ar_dropbox_last_success">अन्तिमः सफलः समन्वयः</string>
     <string name="ar_dropbox_local_changes">स्थानीयपरिवर्तनानि समन्वयार्थम् अपेक्षितानि</string>
