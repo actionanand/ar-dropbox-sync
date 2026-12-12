@@ -1,5 +1,19 @@
 # Upgrading an existing Android backup implementation
 
+## Upgrading to 1.2.1
+
+Keep the current application ID, Dropbox app key, storage namespace, backup
+directory and filename identity. The update reuses existing Dropbox credentials,
+preferences, password vault and ARDS backups. The original backup password still
+unlocks existing data regardless of the current creation policy.
+
+The advanced schedule and network dialog is disabled until password setup or
+unlock when protection is required. Explicit Sync now remains the setup entry
+point in active backup modes. The saved schedule stays in place during setup.
+Forgotten-password reset runs only after explicit confirmation. Finish a confirmed
+reset with 1.2.1 before downgrading to a library version that does not recognize
+its journal. See [forgotten-password reset](API.md#forgotten-password-reset-in-121).
+
 ## LocalTell 1.2.0 candidate
 
 Build the feature branch with `-ParDropboxSyncMaven=<isolated-Central-repository>` to select the packaged 1.2.0 integration. Ordinary builds continue to resolve public 1.1.0 and retain its release encryption behavior. After verifying public Central availability, promote the 1.2.0 source set and dependency together. Release builds against 1.2.0 require Dropbox password protection. Debug builds use separate folders. Add `-PlocaltellDropboxTestEncryption=true` to exercise the isolated encrypted debug variant.

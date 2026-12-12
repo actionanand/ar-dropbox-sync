@@ -7,6 +7,7 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.selectable
 import java.time.temporal.WeekFields
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -29,8 +30,8 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.geometry.Offset
@@ -77,7 +78,7 @@ fun DropboxScheduleDialog(
                 if (timed) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(label(R.string.ar_dropbox_time), style = MaterialTheme.typography.labelLarge)
-                        OutlinedButton({ pickingTime = true }, modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton({ pickingTime = true }, modifier = Modifier.fillMaxWidth().testTag("ar-dropbox-schedule-time")) {
                             Text(time.format(DateTimeFormatter.ofPattern("h:mm a", locale)))
                         }
                     }
@@ -134,28 +135,30 @@ internal fun WeekdaySelector(selected: DayOfWeek, locale: Locale, enabled: Boole
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun <T> Choice(tag: String, title: String, value: T, choices: List<T>, onChange: (T) -> Unit, label: @Composable (T) -> String) {
     var expanded by remember { mutableStateOf(false) }
-    ExposedDropdownMenuBox(expanded, { expanded = it }) {
-        OutlinedTextField(
-            value = label(value), onValueChange = {}, readOnly = true,
-            label = { Text(title) },
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
-            modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable).testTag(tag),
-        )
-        ExposedDropdownMenu(expanded, { expanded = false }) {
+    // Keep the options in the dialog's scrollable content. The experimental Material3
+    // exposed-dropdown ABI differs between library and newer host Material3 versions.
+    Column {
+        Text(title, style = MaterialTheme.typography.labelLarge)
+        OutlinedButton({ expanded = !expanded }, modifier = Modifier.fillMaxWidth().testTag(tag)) {
+            Text(label(value))
+        }
+        if (expanded) {
             choices.forEachIndexed { index, option ->
                 val isSelected = option == value
-                DropdownMenuItem(
-                    text = { Text(label(option)) },
-                    onClick = { expanded = false; onChange(option) },
-                    trailingIcon = if (isSelected) ({ Icon(Icons.Default.Check, contentDescription = null) }) else null,
-                    modifier = Modifier.testTag("$tag-option-$index").semantics { selected = isSelected }.then(
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("$tag-option-$index").then(
                         if (isSelected) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier,
-                    ),
-                )
+                    ).selectable(isSelected, role = Role.RadioButton, onClick = { expanded = false; onChange(option) })
+                        .padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(label(option))
+                    if (isSelected) Icon(Icons.Default.Check, contentDescription = null)
+                }
             }
         }
     }
@@ -203,13 +206,38 @@ fun DropboxPasswordDialog(
     submitting: Boolean = false,
     submissionError: String? = null,
     label: @Composable (Int) -> String = { stringResource(it) },
+) = DropboxPasswordDialogContent(title, confirmPassword, oldPassword, onDismiss, onSubmit,
+    passwordPolicy, weakPasswordTerms, legacyMinimumLength, submitting, submissionError, label)
+
+@Composable
+internal fun DropboxPasswordDialogContent(
+    title: String,
+    confirmPassword: Boolean,
+    oldPassword: Boolean,
+    onDismiss: () -> Unit,
+    onSubmit: (CharArray, CharArray, CharArray) -> Unit,
+    passwordPolicy: PasswordPolicy,
+    weakPasswordTerms: Set<String>,
+    legacyMinimumLength: Int? = null,
+    submitting: Boolean = false,
+    submissionError: String? = null,
+    label: @Composable (Int) -> String,
+    progress: Int = R.string.ar_dropbox_password_validating,
+    onForgotPassword: (() -> Unit)? = null,
+    reset: Boolean = false,
 ) {
     var current by remember { mutableStateOf("") }
     var value by remember { mutableStateOf("") }
     var repeated by remember { mutableStateOf("") }
-    var edited by remember { mutableStateOf(false) }
-    val focusManager = LocalFocusManager.current
-    val keyboard = LocalSoftwareKeyboardController.current
+    var submissionStarted by remember { mutableStateOf(false) }
+    // A second input event can arrive before the caller's busy state recomposes this dialog.
+    LaunchedEffect(submitting, submissionStarted) {
+        if (submissionStarted && !submitting) {
+            withFrameNanos { }
+            submissionStarted = false
+        }
+    }
+    val blocked = submitting || submissionStarted
     var viewportHeight by remember { mutableIntStateOf(0) }
     // Capture the host locale before entering the dialog window, whose LocalConfiguration
     // may use the device locale rather than the host-provided app language (API 35).
@@ -220,55 +248,67 @@ fun DropboxPasswordDialog(
     }
     val oldValid = !oldPassword || remember(current) { technicalPolicy.validate(current).isValid }
     val matches = !confirmPassword || value == repeated
-    val valid = oldValid && validation.isValid && matches && !submitting
+    val valid = oldValid && validation.isValid && matches && !blocked
     AlertDialog(
-        onDismissRequest = { if (!submitting) onDismiss() },
+        onDismissRequest = { if (!submitting && !submissionStarted) onDismiss() },
         modifier = Modifier.safeDrawingPadding().imePadding(),
-        properties = DialogProperties(decorFitsSystemWindows = false),
+        properties = DialogProperties(decorFitsSystemWindows = false, dismissOnBackPress = !blocked,
+            dismissOnClickOutside = !blocked),
         title = { Text(title) },
         text = {
             Column(Modifier.heightIn(max = 400.dp).onSizeChanged { viewportHeight = it.height }
                 .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (submitting) {
+                if (blocked) {
                     Row(Modifier.fillMaxWidth().testTag("ar-dropbox-password-progress"),
                         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(28.dp), color = MaterialTheme.colorScheme.primary, strokeWidth = 3.dp)
-                        Text(label(R.string.ar_dropbox_password_validating))
+                        DropboxTwoRingLoader()
+                        Text(label(progress))
                     }
                 } else {
-                if (confirmPassword) {
-                    if (!oldPassword) Text(label(R.string.ar_dropbox_password_setup_reason))
-                    Text(label(R.string.ar_dropbox_recovery))
-                    PasswordRules(passwordPolicy, legacyMinimumLength, validation, edited && value.isNotEmpty(), locale, label)
-                }
-                if (submissionError != null) Text(submissionError, color = MaterialTheme.colorScheme.error)
-                if (oldPassword) PasswordField("ar-dropbox-current-password", current, { current = it }, label(R.string.ar_dropbox_old_password), viewportHeight, label)
-                PasswordField("ar-dropbox-password", value, { value = it; edited = true }, label(R.string.ar_dropbox_password), viewportHeight, label)
-                if (PasswordRule.INVALID_UNICODE in validation.failures || PasswordRule.TECHNICAL_LIMIT in validation.failures) {
-                    Text(label(R.string.ar_dropbox_password_invalid_input), color = MaterialTheme.colorScheme.error)
-                }
-                if (confirmPassword) {
-                    PasswordField("ar-dropbox-confirm-password", repeated, { repeated = it }, label(R.string.ar_dropbox_confirmation), viewportHeight, label)
-                    if (repeated.isNotEmpty() && !matches) {
-                        Text(label(R.string.ar_dropbox_password_mismatch), color = MaterialTheme.colorScheme.error)
+                    if (confirmPassword) {
+                        if (!oldPassword && !reset) Text(label(R.string.ar_dropbox_password_setup_reason))
+                        Text(label(R.string.ar_dropbox_recovery))
+                        PasswordRules(passwordPolicy, legacyMinimumLength, validation, value.isNotEmpty(), locale, label)
                     }
-                }
+                    if (submissionError != null) Text(submissionError, color = MaterialTheme.colorScheme.error)
+                    if (oldPassword) PasswordField("ar-dropbox-current-password", current, { current = it }, label(R.string.ar_dropbox_old_password), viewportHeight, label)
+                    PasswordField("ar-dropbox-password", value, { value = it }, label(R.string.ar_dropbox_password), viewportHeight, label)
+                    if (PasswordRule.INVALID_UNICODE in validation.failures || PasswordRule.TECHNICAL_LIMIT in validation.failures) {
+                        Text(label(R.string.ar_dropbox_password_invalid_input), color = MaterialTheme.colorScheme.error)
+                    }
+                    if (confirmPassword) {
+                        PasswordField("ar-dropbox-confirm-password", repeated, { repeated = it }, label(R.string.ar_dropbox_confirmation), viewportHeight, label)
+                        if (repeated.isNotEmpty() && !matches) {
+                            Text(label(R.string.ar_dropbox_password_mismatch), color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    onForgotPassword?.let { action ->
+                        TextButton(action) { Text(label(R.string.ar_dropbox_forgot_password)) }
+                    }
                 }
             }
         },
         confirmButton = {
+            val focusManager = LocalFocusManager.current
+            val keyboard = LocalSoftwareKeyboardController.current
             TextButton({
+                if (!valid || submissionStarted || value.isEmpty()) return@TextButton
+                submissionStarted = true
                 val old = current.toCharArray()
                 val next = value.toCharArray()
                 val confirmation = repeated.toCharArray()
                 focusManager.clearFocus(force = true)
                 keyboard?.hide()
-                current = ""; value = ""; repeated = ""; edited = false
+                current = ""; value = ""; repeated = ""
                 onSubmit(old, next, confirmation)
-            }, enabled = valid) { Text(label(R.string.ar_dropbox_save)) }
+            }, enabled = valid) { Text(label(if (reset) R.string.ar_dropbox_reset_confirm else R.string.ar_dropbox_save)) }
         },
-        dismissButton = { TextButton(onDismiss, enabled = !submitting) { Text(label(R.string.ar_dropbox_cancel)) } },
+        dismissButton = {
+            TextButton({ if (!submitting && !submissionStarted) onDismiss() }, enabled = !blocked) {
+                Text(label(R.string.ar_dropbox_cancel))
+            }
+        },
     )
 }
 

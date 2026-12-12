@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.1
+
+- Replace the experimental Material3 schedule selector that crashed with newer host runtimes. Gate advanced settings on password setup or unlock when protection is enabled.
+- Reopen setup on every explicit Sync now attempt after dismissal. Continue the requested operation after unlock and keep restore or conflict decisions explicit.
+- Show blocking, theme-based password progress with a reduced-motion fallback.
+- Add confirmed, resumable forgotten-password reset with revision-conditional deletion and a verified encrypted recovery point when local data exists.
+
 ## 1.2.0 candidate
 
 - Screen complete repeated passwords, decorated sequences, and optional host terms. Switch an open setup dialog to legacy-password unlock when the latest backup becomes encrypted.

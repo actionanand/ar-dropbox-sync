@@ -4,6 +4,12 @@ See [file and headless Android integration](documentation/FILE-BACKUPS.md) and t
 
 Hosts can add a `PasswordPolicy` for password creation and rotation. Existing encrypted backups can be unlocked using their original passwords. Backup size and retention are controlled by the host unless it opts into `BackupPreferencePolicy` editors. See [configuration](documentation/CONFIGURATION.md).
 
+With protection enabled, **Sync now** offers setup or unlock on every explicit
+attempt when a password is missing. Schedule and network settings are available
+after authentication. If the original password is lost, the library can review
+and reset the managed Dropbox backup history after explicit consent. See
+[password recovery](documentation/API.md#forgotten-password-reset-in-121).
+
 Reusable, open-source Dropbox backup, restore and snapshot synchronization for Kotlin Android applications. Your app supplies its data format and transactional restore logic; the library manages Dropbox OAuth, snapshot comparison, verified transfers, scheduling, retention and optional encryption. Use the Material 3 Compose UI or build your own.
 
 **Release status:** GitHub release `1.0.1` is tagged and Maven Central staging passed. Check actual public availability separately for each registry: [Maven Central](https://central.sonatype.com/namespace/io.github.actionanand.ar) · [JitPack](https://jitpack.io/#actionanand/ar-dropbox-sync) · [GitHub releases](https://github.com/actionanand/ar-dropbox-sync/releases).

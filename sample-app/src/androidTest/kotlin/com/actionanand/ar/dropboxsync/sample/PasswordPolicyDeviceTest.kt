@@ -17,6 +17,71 @@ class PasswordPolicyDeviceTest {
     private val policy = PasswordPolicy(8, 18, requireUppercase = true, requireLowercase = true,
         requireNumber = true, requireSpecialCharacter = true, rejectWeakPasswords = true)
 
+    @Test fun forgottenPasswordResetResumesAfterLostDeleteResponseAndKeepsSchedule() = runBlocking {
+        var loseResponse = true
+        fixture(scope = RetentionScope.MANAGED_DIRECTORY, wrapRemote = { remote -> object : BackupRemote by remote {
+            override suspend fun deleteIfCurrent(file: BackupFile) {
+                remote.deleteIfCurrent(file)
+                if (loseResponse) throw SyncException(SyncError.NETWORK)
+            }
+        } }) { sync, notes, remote ->
+            notes.add("Keep local")
+            val schedule = BackupSchedule(BackupFrequency.WEEKLY, network = BackupNetwork.WIFI)
+            success(sync.setSchedule(schedule))
+            val old = "123456".toCharArray()
+            val next = "Tq9!wS3r".toCharArray()
+            remote.simulateRemoteChange(PasswordEnvelope.encrypt(notes.encode(listOf("Earlier")), old, Long.MAX_VALUE))
+            remote.simulateRemoteChange(PasswordEnvelope.encrypt(notes.encode(listOf("Previous")), old, Long.MAX_VALUE))
+            val review = success(sync.reviewPasswordReset())
+            assertEquals(2, review.files.size)
+            assertEquals(SyncResult.Failure(SyncError.PASSWORD_POLICY), sync.confirmPasswordReset(review, old, old))
+            assertEquals(2, remote.list().size)
+            assertEquals(SyncResult.Failure(SyncError.NETWORK), sync.confirmPasswordReset(review, next, next))
+            assertTrue(sync.passwordResetPending.value)
+            assertEquals(SyncResult.Failure(SyncError.PENDING_UPLOAD), sync.enqueueSync())
+            assertEquals(SyncResult.Failure(SyncError.PENDING_UPLOAD), sync.syncNow())
+            success(sync.refreshConnection())
+            assertTrue(sync.passwordResetPending.value)
+            loseResponse = false
+            val result = success(sync.resumePasswordReset())
+            assertEquals(listOf(result.recovery), remote.list())
+            val bytes = remote.download(requireNotNull(result.recovery), Long.MAX_VALUE)
+            assertEquals(listOf("Keep local"), notes.decode(PasswordEnvelope.decrypt(bytes, next, Long.MAX_VALUE)))
+            assertEquals(listOf("Keep local"), notes.snapshot())
+            assertEquals(schedule, sync.state.value.schedule)
+            assertEquals(ConnectionStatus.VERIFIED, sync.state.value.connection.status)
+            assertFalse(sync.passwordResetPending.value)
+        }
+    }
+
+    @Test fun emptyResetNeedsFreshReviewWhenRemoteChangesAndRejectsAReviewFromAnOldSession() = runBlocking {
+        fixture(scope = RetentionScope.MANAGED_DIRECTORY) { sync, notes, remote ->
+            val old = "123456".toCharArray()
+            val next = "Tq9!wS3r".toCharArray()
+            val bytes = PasswordEnvelope.encrypt(notes.encode(listOf("Old backup")), old, Long.MAX_VALUE)
+            remote.simulateRemoteChange(bytes)
+            val stale = success(sync.reviewPasswordReset())
+            remote.simulateRemoteChange(bytes)
+            assertEquals(SyncResult.Failure(SyncError.REMOTE_CHANGED), sync.confirmPasswordReset(stale, next, next))
+            assertEquals(2, remote.list().size)
+            val reviewed = success(sync.reviewPasswordReset())
+            ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
+                lateinit var activity: NotesActivity
+                scenario.onActivity { activity = it }
+                success(sync.disconnect())
+                success(sync.connect(activity))
+            }
+            assertEquals(SyncResult.Failure(SyncError.INVALID_SELECTION), sync.confirmPasswordReset(reviewed, next, next))
+            assertEquals(2, remote.list().size)
+            val fresh = success(sync.reviewPasswordReset())
+            assertFalse(fresh.willBackUpLocalData)
+            assertNull(success(sync.confirmPasswordReset(fresh, next, next)).recovery)
+            assertTrue(remote.list().isEmpty())
+            assertTrue(notes.snapshot().isEmpty())
+            assertEquals(PasswordStatus.READY, sync.state.value.password)
+        }
+    }
+
     @Test fun creationRequiresUnlockWhenRemoteBecomesEncryptedAndOfflineFailureIsRetryable() = runBlocking {
         var offline = false
         fixture(wrapRemote = { remote -> object : BackupRemote by remote {
@@ -122,7 +187,8 @@ class PasswordPolicyDeviceTest {
         }
     }
 
-    private suspend fun fixture(wrapRemote: (SampleRemote) -> BackupRemote = { it },
+    private suspend fun fixture(scope: RetentionScope = RetentionScope.OWNED_ONLY,
+        wrapRemote: (SampleRemote) -> BackupRemote = { it },
         test: suspend (DropboxSync<List<String>>, NotesAdapter, SampleRemote) -> Unit) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as NotesApplication
         val namespace = "password-policy-${UUID.randomUUID()}"
@@ -130,7 +196,8 @@ class PasswordPolicyDeviceTest {
         val remote = SampleRemote(app, "$namespace-files")
         val sync = DropboxSync.initializeWithPasswordPolicy(app,
             DropboxSyncConfig("Password policy test", storageNamespace = namespace, managedDirectory = "/sample-notes",
-                passwordProtectionEnabled = true), notes, policy, demonstrationRemote = wrapRemote(remote))
+                backupFilePrefix = "Notes", passwordProtectionEnabled = true, retentionScope = scope),
+            notes, policy, demonstrationRemote = wrapRemote(remote))
         ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
             lateinit var activity: NotesActivity
             scenario.onActivity { activity = it }
