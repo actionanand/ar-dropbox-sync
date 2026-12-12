@@ -19,6 +19,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import java.time.format.DateTimeFormatter
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -70,7 +71,7 @@ fun DropboxScheduleDialog(
         text = {
             Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Choice(label(R.string.ar_dropbox_backup_mode), frequency, BackupFrequency.entries, { frequency = it }) { label(it.resource()) }
+                Choice("ar-dropbox-mode", label(R.string.ar_dropbox_backup_mode), frequency, BackupFrequency.entries, { frequency = it }) { label(it.resource()) }
                 if (timed) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(label(R.string.ar_dropbox_time), style = MaterialTheme.typography.labelLarge)
@@ -85,7 +86,7 @@ fun DropboxScheduleDialog(
                         WeekdaySelector(day, locale, true, label) { day = it }
                     }
                 }
-                Choice(label(R.string.ar_dropbox_network), network, BackupNetwork.entries, { network = it }) {
+                Choice("ar-dropbox-network", label(R.string.ar_dropbox_network), network, BackupNetwork.entries, { network = it }) {
                     label(when (it) {
                         BackupNetwork.CONNECTED -> R.string.ar_dropbox_connected
                         BackupNetwork.UNMETERED -> R.string.ar_dropbox_unmetered
@@ -133,23 +134,23 @@ internal fun WeekdaySelector(selected: DayOfWeek, locale: Locale, enabled: Boole
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun <T> Choice(title: String, value: T, choices: List<T>, onChange: (T) -> Unit, label: @Composable (T) -> String) {
+private fun <T> Choice(tag: String, title: String, value: T, choices: List<T>, onChange: (T) -> Unit, label: @Composable (T) -> String) {
     var expanded by remember { mutableStateOf(false) }
     ExposedDropdownMenuBox(expanded, { expanded = it }) {
         OutlinedTextField(
             value = label(value), onValueChange = {}, readOnly = true,
             label = { Text(title) },
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
-            modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable),
+            modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable).testTag(tag),
         )
         ExposedDropdownMenu(expanded, { expanded = false }) {
-            choices.forEach { option ->
+            choices.forEachIndexed { index, option ->
                 val isSelected = option == value
                 DropdownMenuItem(
                     text = { Text(label(option)) },
                     onClick = { expanded = false; onChange(option) },
                     trailingIcon = if (isSelected) ({ Icon(Icons.Default.Check, contentDescription = null) }) else null,
-                    modifier = Modifier.semantics { selected = isSelected }.then(
+                    modifier = Modifier.testTag("$tag-option-$index").semantics { selected = isSelected }.then(
                         if (isSelected) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier,
                     ),
                 )
@@ -227,13 +228,13 @@ fun DropboxPasswordDialog(
                     PasswordRules(passwordPolicy, legacyMinimumLength, validation, label)
                 }
                 if (submissionError != null) Text(submissionError, color = MaterialTheme.colorScheme.error)
-                if (oldPassword) PasswordField(current, { current = it }, label(R.string.ar_dropbox_old_password), viewportHeight, label)
-                PasswordField(value, { value = it }, label(R.string.ar_dropbox_password), viewportHeight, label)
+                if (oldPassword) PasswordField("ar-dropbox-current-password", current, { current = it }, label(R.string.ar_dropbox_old_password), viewportHeight, label)
+                PasswordField("ar-dropbox-password", value, { value = it }, label(R.string.ar_dropbox_password), viewportHeight, label)
                 if (PasswordRule.INVALID_UNICODE in validation.failures || PasswordRule.TECHNICAL_LIMIT in validation.failures) {
                     Text(label(R.string.ar_dropbox_password_invalid_input), color = MaterialTheme.colorScheme.error)
                 }
                 if (confirmPassword) {
-                    PasswordField(repeated, { repeated = it }, label(R.string.ar_dropbox_confirmation), viewportHeight, label)
+                    PasswordField("ar-dropbox-confirm-password", repeated, { repeated = it }, label(R.string.ar_dropbox_confirmation), viewportHeight, label)
                     if (repeated.isNotEmpty() && !matches) {
                         Text(label(R.string.ar_dropbox_password_mismatch), color = MaterialTheme.colorScheme.error)
                     }
@@ -271,7 +272,7 @@ private fun PasswordRules(policy: PasswordPolicy, legacyMinimum: Int?, validatio
         }
         val satisfied = rule !in validation.failures
         val status = label(if (satisfied) R.string.ar_dropbox_password_rule_met else R.string.ar_dropbox_password_rule_unmet)
-        Row(Modifier.semantics(mergeDescendants = true) { stateDescription = status },
+        Row(Modifier.testTag("ar-dropbox-rule-${rule.name}").semantics(mergeDescendants = true) { stateDescription = status },
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(18.dp)) {
                 if (satisfied) Icon(Icons.Default.Check, contentDescription = null)
@@ -286,7 +287,7 @@ private fun PasswordRules(policy: PasswordPolicy, legacyMinimum: Int?, validatio
 }
 
 @Composable
-private fun PasswordField(value: String, onChange: (String) -> Unit, title: String, viewportHeight: Int,
+private fun PasswordField(tag: String, value: String, onChange: (String) -> Unit, title: String, viewportHeight: Int,
     label: @Composable (Int) -> String) {
     // Deliberately transient: never save visibility or password text in saved instance state.
     var visible by remember { mutableStateOf(false) }
@@ -299,11 +300,11 @@ private fun PasswordField(value: String, onChange: (String) -> Unit, title: Stri
     val description = label(if (visible) R.string.ar_dropbox_hide_password else R.string.ar_dropbox_show_password)
     val color = MaterialTheme.colorScheme.onSurfaceVariant
     OutlinedTextField(value, onChange, label = { Text(title) }, modifier = Modifier.fillMaxWidth()
-        .bringIntoViewRequester(bringIntoView).onFocusChanged { focused = it.isFocused },
+        .bringIntoViewRequester(bringIntoView).onFocusChanged { focused = it.isFocused }.testTag(tag),
         singleLine = true,
         visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
         trailingIcon = {
-            IconButton(onClick = { visible = !visible }, modifier = Modifier.semantics { contentDescription = description }) {
+            IconButton(onClick = { visible = !visible }, modifier = Modifier.testTag("$tag-visibility").semantics { contentDescription = description }) {
                 Canvas(Modifier.size(24.dp)) {
                     val w = size.width
                     val h = size.height

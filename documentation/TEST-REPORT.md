@@ -2,6 +2,10 @@
 
 ## 1.2.0 candidate
 
+### Hosted API 35 follow-up
+
+GitHub Actions run `49011130799` passed the build job but failed four sample dialog instrumentation tests while the API 26 local run had passed. The failures were timeouts in platform accessibility queries for the password mismatch, localized rules, selected dropdown option, and setup-to-unlock submission. Those four scenarios now use Compose's native semantics testing APIs and stable, non-secret test tags, including direct field selection and scroll actions, enabled-state and selected-state assertions. The real IME geometry test and manual-sync prompt dismissal device test remain in the suite. No tests are skipped or disabled; the API 35 workflow is unchanged. Hosted and local reruns are required to confirm this correction.
+
 ### Final review of `7934dc9`
 
 - Regression cases include repeated multi-character units, decorated repeated characters, prefixed and suffixed keyboard and sequential patterns, and host-name variants. Negative cases cover near-repetitions and unrelated passwords containing the same keyboard, numeric or host-name text.

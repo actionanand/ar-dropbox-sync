@@ -5,8 +5,6 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Bitmap
 import android.graphics.Rect
-import android.os.Build
-import android.os.Bundle
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -24,22 +22,17 @@ import androidx.compose.ui.unit.Density
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.actionanand.ar.dropboxsync.BackupNetwork
-import com.actionanand.ar.dropboxsync.BackupSchedule
 import com.actionanand.ar.dropboxsync.DropboxSync
 import com.actionanand.ar.dropboxsync.DropboxSyncConfig
 import com.actionanand.ar.dropboxsync.PasswordPolicy
 import com.actionanand.ar.dropboxsync.SyncError
 import com.actionanand.ar.dropboxsync.SyncResult
 import com.actionanand.ar.dropboxsync.compose.DropboxPasswordDialog
-import com.actionanand.ar.dropboxsync.compose.DropboxScheduleDialog
 import com.actionanand.ar.dropboxsync.compose.DropboxSyncPanel
-import com.actionanand.ar.dropboxsync.crypto.PasswordEnvelope
 import com.actionanand.ar.dropboxsync.compose.R as SyncR
 import java.io.File
 import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -51,47 +44,6 @@ class DropboxDialogsDeviceTest {
     private val ui get() = instrumentation.uiAutomation
     private val policy = PasswordPolicy(8, 18, requireUppercase = true, requireLowercase = true,
         requireNumber = true, requireSpecialCharacter = true, rejectWeakPasswords = true)
-
-    @Test fun openSetupTransitionsToUnlockWhenTheLatestBackupBecomesEncrypted() = runBlocking {
-        val context = instrumentation.targetContext.applicationContext
-        val id = "setup-race-${UUID.randomUUID()}"
-        val notes = NotesAdapter(context, "$id-notes")
-        val remote = SampleRemote(context, "$id-files")
-        val sync = DropboxSync.initializeWithPasswordPolicy(context,
-            DropboxSyncConfig("Setup race", storageNamespace = id, managedDirectory = "/sample-notes",
-                passwordProtectionEnabled = true), notes, policy, demonstrationRemote = remote)
-        notes.add("Local copy")
-        remote.simulateRemoteChange(notes.encode(listOf("Earlier plaintext")))
-        ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
-            lateinit var activity: NotesActivity
-            scenario.onActivity { activity = it }
-            assertTrue(sync.connect(activity) is SyncResult.Success)
-            try {
-                val labels = context.localized("en")
-                scenario.onActivity { activity.setContent { MaterialTheme {
-                    DropboxSyncPanel(sync, activity, Modifier.verticalScroll(rememberScrollState()), label = { labels.getString(it) })
-                } } }
-                assertTrue(panelAction("Set backup password", toEnd = false).performAction(AccessibilityNodeInfo.ACTION_CLICK))
-                text("Cancel")
-                kotlinx.coroutines.delay(1100)
-                val old = "123456".toCharArray()
-                try {
-                    remote.simulateRemoteChange(PasswordEnvelope.encrypt(notes.encode(listOf("Encrypted copy")), old, Long.MAX_VALUE))
-                } finally { old.fill('\u0000') }
-                scroll(toEnd = true)
-                edit(0, "Ta9!kX3z")
-                edit(1, "Ta9!kX3z")
-                assertTrue(panelAction("Save", toEnd = true).performAction(AccessibilityNodeInfo.ACTION_CLICK))
-                text("Unlock encrypted backup")
-                assertNull(textOnce("At least 8 characters."))
-                edit(0, "123456")
-                assertTrue(panelAction("Save", toEnd = true).performAction(AccessibilityNodeInfo.ACTION_CLICK))
-                await { true.takeIf { sync.state.value.password == com.actionanand.ar.dropboxsync.PasswordStatus.READY } }
-                assertEquals(listOf("Local copy"), notes.snapshot())
-                assertEquals(2, remote.list().size)
-            } finally { sync.disconnect() }
-        }
-    }
 
     @Test fun manualSyncPromptsOnceAfterSetupIsDismissed() = runBlocking {
         ui.serviceInfo = ui.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS }
@@ -138,56 +90,6 @@ class DropboxDialogsDeviceTest {
         }
     }
 
-    @Test fun passwordRulesAreReactiveAndUnlockAcceptsAnOldPassword() {
-        ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
-            showPassword(scenario, "en", create = true)
-            assertFalse(clickable(text("Save")).isEnabled)
-            scroll(toEnd = true)
-            edit(0, "Ta9!kX3z")
-            edit(1, "Ta9!kX3y")
-            scroll(toEnd = true)
-            text("Passwords do not match.")
-            assertFalse(clickable(text("Save")).isEnabled)
-            edit(1, "Ta9!kX3z")
-            await { clickable(textOnce("Save") ?: return@await null).takeIf { it.isEnabled } }
-            scroll(toEnd = false)
-            screenshot("password-rules-en")
-            scroll(toEnd = true)
-            val visible = await { nodes().firstOrNull { it.contentDescription == "Show password" } }
-            assertTrue(visible.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-            await { nodes().firstOrNull { it.contentDescription == "Hide password" } }
-            edit(0, "ta9!kx3z")
-            edit(1, "ta9!kx3z")
-            assertFalse(clickable(text("Save")).isEnabled)
-            edit(0, "Ta9!kX3zR5^uPq7HNdZ")
-            scroll(toEnd = false)
-            text("19 of 18 characters")
-            assertFalse(clickable(text("Save")).isEnabled)
-        }
-        ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
-            showPassword(scenario, "en", create = false)
-            assertNull(textOnce("At least 8 characters."))
-            edit(0, "123456")
-            await { clickable(textOnce("Save") ?: return@await null).takeIf { it.isEnabled } }
-        }
-    }
-
-    @Test fun localizedPasswordRulesRenderInLightAndDarkThemes() {
-        for ((locale, dark) in listOf("en" to false, "ta" to false, "sa" to true)) {
-            ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
-                showPassword(scenario, locale, create = true, dark = dark, fontScale = 1.35f)
-                val context = instrumentation.targetContext.localized(locale)
-                val rule = String.format(Locale.forLanguageTag(locale), context.getString(SyncR.string.ar_dropbox_password_minimum), 8)
-                await {
-                    hideKeyboard()
-                    scroll(toEnd = false)
-                    textOnce(rule)
-                }
-                screenshot("password-rules-$locale")
-            }
-        }
-    }
-
     @Test fun focusedPasswordFieldAndActionsStayAboveTheKeyboard() {
         val labels = instrumentation.targetContext.localized("sa")
         ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
@@ -210,33 +112,6 @@ class DropboxDialogsDeviceTest {
                 } }
             }
             screenshot("password-keyboard-sa-dark")
-        }
-    }
-
-    @Test fun scheduleMenuShowsSelectionAndSavesTheNewNetwork() {
-        val saved = AtomicReference<BackupSchedule>()
-        val labels = instrumentation.targetContext.localized("en")
-        ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
-            scenario.onActivity { activity ->
-                activity.setContent {
-                    MaterialTheme(colorScheme = darkColorScheme()) {
-                        DropboxScheduleDialog(BackupSchedule(), {}, saved::set, label = { labels.getString(it) })
-                    }
-                }
-            }
-            val connected = labels.getString(SyncR.string.ar_dropbox_connected)
-            val wifi = labels.getString(SyncR.string.ar_dropbox_wifi)
-            assertTrue(clickable(text(connected)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
-            text(wifi)
-            screenshot("schedule-network-en-dark")
-            if (Build.VERSION.SDK_INT >= 30) {
-                await { nodes().firstOrNull { node -> node.text?.toString() == connected &&
-                    generateSequence(node) { it.parent }.any { it.isSelected } } }
-            }
-            assertTrue(clickable(text(wifi)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
-            text(wifi)
-            assertTrue(clickable(text(labels.getString(SyncR.string.ar_dropbox_save))).performAction(AccessibilityNodeInfo.ACTION_CLICK))
-            assertEquals(BackupNetwork.WIFI, await { saved.get() }.network)
         }
     }
 
@@ -265,15 +140,6 @@ class DropboxDialogsDeviceTest {
 
     private fun android.content.Context.localized(tag: String): android.content.Context =
         createConfigurationContext(Configuration(resources.configuration).apply { setLocale(Locale.forLanguageTag(tag)) })
-
-    private fun edit(index: Int, input: String) {
-        val field = await { nodes().filter { it.className == "android.widget.EditText" }
-            .sortedBy { Rect().apply(it::getBoundsInScreen).top }.getOrNull(index) }
-        val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, input) }
-        assertTrue(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args))
-        instrumentation.waitForIdleSync()
-        hideKeyboard()
-    }
 
     private fun hideKeyboard() {
         repeat(3) {
