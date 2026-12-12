@@ -36,7 +36,11 @@ data class PasswordPolicy(
         if (rejectWeakPasswords) add(PasswordRule.WEAK_PASSWORD)
     }
 
-    fun validate(password: CharSequence, legacyMinimumLength: Int? = null): PasswordValidation {
+    fun validate(password: CharSequence, legacyMinimumLength: Int? = null): PasswordValidation =
+        validate(password, legacyMinimumLength, emptySet())
+
+    /** Additional host terms participate only when weak-password screening is enabled. */
+    fun validate(password: CharSequence, legacyMinimumLength: Int? = null, weakPasswordTerms: Set<String>): PasswordValidation {
         checkCompatibility(legacyMinimumLength)
         val failures = mutableSetOf<PasswordRule>()
         if (password.isEmpty()) failures += PasswordRule.EMPTY
@@ -72,13 +76,16 @@ data class PasswordPolicy(
         if (requireLowercase && !lowercase) failures += PasswordRule.LOWERCASE
         if (requireNumber && !number) failures += PasswordRule.NUMBER
         if (requireSpecialCharacter && !special) failures += PasswordRule.SPECIAL_CHARACTER
-        if (rejectWeakPasswords && (password.isEmpty() || (bytes <= MAX_PASSWORD_BYTES && WeakPasswords.matches(password))))
+        if (rejectWeakPasswords && (password.isEmpty() || (bytes <= MAX_PASSWORD_BYTES && WeakPasswords.matches(password, weakPasswordTerms))))
             failures += PasswordRule.WEAK_PASSWORD
         return PasswordValidation(length, failures.toSet())
     }
 
     fun validate(password: CharArray, legacyMinimumLength: Int? = null): PasswordValidation =
         validate(java.nio.CharBuffer.wrap(password), legacyMinimumLength)
+
+    fun validate(password: CharArray, legacyMinimumLength: Int? = null, weakPasswordTerms: Set<String>): PasswordValidation =
+        validate(java.nio.CharBuffer.wrap(password), legacyMinimumLength, weakPasswordTerms)
 
     companion object {
         /** UTF-8 payload capacity of the existing authenticated password vault. */

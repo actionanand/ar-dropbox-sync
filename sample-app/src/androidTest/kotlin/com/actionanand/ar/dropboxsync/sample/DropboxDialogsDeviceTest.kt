@@ -34,6 +34,7 @@ import com.actionanand.ar.dropboxsync.SyncResult
 import com.actionanand.ar.dropboxsync.compose.DropboxPasswordDialog
 import com.actionanand.ar.dropboxsync.compose.DropboxScheduleDialog
 import com.actionanand.ar.dropboxsync.compose.DropboxSyncPanel
+import com.actionanand.ar.dropboxsync.crypto.PasswordEnvelope
 import com.actionanand.ar.dropboxsync.compose.R as SyncR
 import java.io.File
 import java.util.Locale
@@ -50,6 +51,47 @@ class DropboxDialogsDeviceTest {
     private val ui get() = instrumentation.uiAutomation
     private val policy = PasswordPolicy(8, 18, requireUppercase = true, requireLowercase = true,
         requireNumber = true, requireSpecialCharacter = true, rejectWeakPasswords = true)
+
+    @Test fun openSetupTransitionsToUnlockWhenTheLatestBackupBecomesEncrypted() = runBlocking {
+        val context = instrumentation.targetContext.applicationContext
+        val id = "setup-race-${UUID.randomUUID()}"
+        val notes = NotesAdapter(context, "$id-notes")
+        val remote = SampleRemote(context, "$id-files")
+        val sync = DropboxSync.initializeWithPasswordPolicy(context,
+            DropboxSyncConfig("Setup race", storageNamespace = id, managedDirectory = "/sample-notes",
+                passwordProtectionEnabled = true), notes, policy, demonstrationRemote = remote)
+        notes.add("Local copy")
+        remote.simulateRemoteChange(notes.encode(listOf("Earlier plaintext")))
+        ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
+            lateinit var activity: NotesActivity
+            scenario.onActivity { activity = it }
+            assertTrue(sync.connect(activity) is SyncResult.Success)
+            try {
+                val labels = context.localized("en")
+                scenario.onActivity { activity.setContent { MaterialTheme {
+                    DropboxSyncPanel(sync, activity, Modifier.verticalScroll(rememberScrollState()), label = { labels.getString(it) })
+                } } }
+                assertTrue(panelAction("Set backup password", toEnd = false).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                text("Cancel")
+                kotlinx.coroutines.delay(1100)
+                val old = "123456".toCharArray()
+                try {
+                    remote.simulateRemoteChange(PasswordEnvelope.encrypt(notes.encode(listOf("Encrypted copy")), old, Long.MAX_VALUE))
+                } finally { old.fill('\u0000') }
+                scroll(toEnd = true)
+                edit(0, "Ta9!kX3z")
+                edit(1, "Ta9!kX3z")
+                assertTrue(panelAction("Save", toEnd = true).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                text("Unlock encrypted backup")
+                assertNull(textOnce("At least 8 characters."))
+                edit(0, "123456")
+                assertTrue(panelAction("Save", toEnd = true).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                await { true.takeIf { sync.state.value.password == com.actionanand.ar.dropboxsync.PasswordStatus.READY } }
+                assertEquals(listOf("Local copy"), notes.snapshot())
+                assertEquals(2, remote.list().size)
+            } finally { sync.disconnect() }
+        }
+    }
 
     @Test fun manualSyncPromptsOnceAfterSetupIsDismissed() = runBlocking {
         ui.serviceInfo = ui.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS }

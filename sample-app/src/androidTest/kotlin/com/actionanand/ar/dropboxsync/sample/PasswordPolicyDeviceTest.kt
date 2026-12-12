@@ -17,6 +17,52 @@ class PasswordPolicyDeviceTest {
     private val policy = PasswordPolicy(8, 18, requireUppercase = true, requireLowercase = true,
         requireNumber = true, requireSpecialCharacter = true, rejectWeakPasswords = true)
 
+    @Test fun creationRequiresUnlockWhenRemoteBecomesEncryptedAndOfflineFailureIsRetryable() = runBlocking {
+        var offline = false
+        fixture(wrapRemote = { remote -> object : BackupRemote by remote {
+            override suspend fun list(): List<BackupFile> {
+                if (offline) throw SyncException(SyncError.NETWORK)
+                return remote.list()
+            }
+        } }) { sync, notes, remote ->
+            val local = listOf("Local edits")
+            notes.add(local.single())
+            remote.simulateRemoteChange(notes.encode(listOf("Previous plaintext")))
+            val schedule = sync.state.value.schedule
+            val connection = sync.state.value.connection
+            success(sync.checkForChanges())
+            val old = "123456".toCharArray()
+            val next = "Ta9!kX3z".toCharArray()
+            try {
+                delay(1100)
+                remote.simulateRemoteChange(PasswordEnvelope.encrypt(notes.encode(listOf("Competing backup")), old, Long.MAX_VALUE))
+                val backups = remote.list()
+                offline = true
+                assertEquals(SyncResult.Failure(SyncError.NETWORK), sync.createBackupPassword(next, next))
+                assertEquals(PasswordStatus.NOT_CONFIGURED, sync.state.value.password)
+                offline = false
+                assertEquals(SyncResult.Failure(SyncError.PASSWORD_REQUIRED), sync.createBackupPassword(next, next))
+                assertEquals(PasswordStatus.REQUIRED, sync.state.value.password)
+                assertEquals(SyncResult.Failure(SyncError.INCORRECT_PASSWORD_OR_TAMPERED), sync.unlockBackupPassword(next))
+                assertEquals(PasswordStatus.REQUIRED, sync.state.value.password)
+                offline = true
+                assertEquals(SyncResult.Failure(SyncError.NETWORK), sync.unlockBackupPassword(old))
+                offline = false
+                assertFalse(sync.validateNewBackupPassword(old).isValid)
+                success(sync.unlockBackupPassword(old))
+                assertEquals(PasswordStatus.READY, sync.state.value.password)
+                assertEquals(SyncDecision.CONFLICT, success(sync.checkForChanges()).decision)
+                assertEquals(local, notes.snapshot())
+                assertEquals(schedule, sync.state.value.schedule)
+                assertEquals(connection, sync.state.value.connection)
+                assertEquals(backups.toSet(), remote.list().toSet())
+            } finally {
+                old.fill('\u0000')
+                next.fill('\u0000')
+            }
+        }
+    }
+
     @Test fun mandatoryProtectionBlocksPlaintextAndNativeCreationEnforcesRules() = runBlocking {
         fixture { sync, notes, remote ->
             notes.add("Synthetic note")
@@ -76,14 +122,15 @@ class PasswordPolicyDeviceTest {
         }
     }
 
-    private suspend fun fixture(test: suspend (DropboxSync<List<String>>, NotesAdapter, SampleRemote) -> Unit) {
+    private suspend fun fixture(wrapRemote: (SampleRemote) -> BackupRemote = { it },
+        test: suspend (DropboxSync<List<String>>, NotesAdapter, SampleRemote) -> Unit) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as NotesApplication
         val namespace = "password-policy-${UUID.randomUUID()}"
         val notes = NotesAdapter(app, "$namespace-notes")
         val remote = SampleRemote(app, "$namespace-files")
         val sync = DropboxSync.initializeWithPasswordPolicy(app,
             DropboxSyncConfig("Password policy test", storageNamespace = namespace, managedDirectory = "/sample-notes",
-                passwordProtectionEnabled = true), notes, policy, demonstrationRemote = remote)
+                passwordProtectionEnabled = true), notes, policy, demonstrationRemote = wrapRemote(remote))
         ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
             lateinit var activity: NotesActivity
             scenario.onActivity { activity = it }

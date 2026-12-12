@@ -35,6 +35,7 @@ class DropboxSync<T : Any> private constructor(
     private val previousNames: PreviousBackupNaming?,
     val preferencePolicy: BackupPreferencePolicy,
     val passwordPolicy: PasswordPolicy,
+    val weakPasswordTerms: Set<String>,
 ) {
     private val appId = context.packageName
     private val datasetScope = datasetId
@@ -296,15 +297,19 @@ class DropboxSync<T : Any> private constructor(
 
     /** Validate a proposed new password. Existing backup passwords are authenticated separately. */
     fun validateNewBackupPassword(password: CharArray): PasswordValidation =
-        passwordPolicy.validate(password, config.minimumPasswordLength)
+        passwordPolicy.validate(password, config.minimumPasswordLength, weakPasswordTerms)
 
     suspend fun setBackupPassword(password: CharArray, confirmation: CharArray): SyncResult<Unit> =
         configurePassword(password, confirmation)
 
+    /** Set a new password only. If the latest backup is encrypted, use [unlockBackupPassword]. */
+    suspend fun createBackupPassword(password: CharArray, confirmation: CharArray): SyncResult<Unit> =
+        configurePassword(password, confirmation, creationOnly = true)
+
     /** Verify and save the password of the latest encrypted backup without applying creation rules. */
     suspend fun unlockBackupPassword(password: CharArray): SyncResult<Unit> = configurePassword(password, null)
 
-    private suspend fun configurePassword(password: CharArray, confirmation: CharArray?): SyncResult<Unit> =
+    private suspend fun configurePassword(password: CharArray, confirmation: CharArray?, creationOnly: Boolean = false): SyncResult<Unit> =
         withEngine { binding, engine ->
             if (!config.passwordProtectionEnabled) fail(SyncError.DISABLED)
             if (confirmation != null && !samePassword(password, confirmation)) fail(SyncError.PASSWORD_POLICY)
@@ -320,12 +325,14 @@ class DropboxSync<T : Any> private constructor(
                     true
                 }
                 if (encrypted) {
+                    if (creationOnly) fail(SyncError.PASSWORD_REQUIRED)
                     engine.preview(requireNotNull(latest), password)
                 } else {
                     if (confirmation == null) fail(SyncError.INVALID_SELECTION)
                     if (old != null) fail(SyncError.PASSWORD_POLICY)
                     validatePassword(password, confirmation)
                 }
+                if (creationOnly && engine.list().firstOrNull() != latest) fail(SyncError.REMOTE_CHANGED)
                 store.setEncryptionPending(binding.account, !encrypted)
                 store.savePassword(binding.account, password)
             }
@@ -753,8 +760,23 @@ class DropboxSync<T : Any> private constructor(
             legacy: LegacyStorageMapping? = null,
             demonstrationRemote: BackupRemote? = null,
             previousNames: PreviousBackupNaming? = null,
+        ): DropboxSync<T> = initializeWithPasswordPolicy(context, config, adapter, passwordPolicy, emptySet(),
+            preferencePolicy, legacy, demonstrationRemote, previousNames)
+
+        @Synchronized
+        fun <T : Any> initializeWithPasswordPolicy(
+            context: Context,
+            config: DropboxSyncConfig,
+            adapter: BackupDataAdapter<T>,
+            passwordPolicy: PasswordPolicy,
+            weakPasswordTerms: Set<String>,
+            preferencePolicy: BackupPreferencePolicy = BackupPreferencePolicy(),
+            legacy: LegacyStorageMapping? = null,
+            demonstrationRemote: BackupRemote? = null,
+            previousNames: PreviousBackupNaming? = null,
         ): DropboxSync<T> {
             passwordPolicy.checkCompatibility(config.minimumPasswordLength)
+            val terms = java.util.Collections.unmodifiableSet(LinkedHashSet(weakPasswordTerms))
             val app = context.applicationContext
             require(config.applicationId == null || config.applicationId == app.packageName)
             val namespace = app.packageName + "/" + config.storageNamespace + if (demonstrationRemote == null) "/live" else "/demo"
@@ -768,7 +790,7 @@ class DropboxSync<T : Any> private constructor(
                 config.dropboxDirectory, previousNames.prefix, previousNames.extension).joinToString("\u0000"))
             val worker = sha256("work-v2/" + workId)
             return DropboxSync(app, config, adapter, legacy, demonstrationRemote, worker, identityId,
-                datasetId, priorScope, previousNames, preferencePolicy, passwordPolicy).also {
+                datasetId, priorScope, previousNames, preferencePolicy, passwordPolicy, terms).also {
                 instances[worker] = it
                 it.scope.launch { it.refreshConnection() }
             }

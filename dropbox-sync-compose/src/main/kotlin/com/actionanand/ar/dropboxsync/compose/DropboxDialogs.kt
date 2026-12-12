@@ -184,14 +184,30 @@ fun DropboxPasswordDialog(
     submitting: Boolean = false,
     submissionError: String? = null,
     label: @Composable (Int) -> String = { stringResource(it) },
+) = DropboxPasswordDialog(title, confirmPassword, oldPassword, onDismiss, onSubmit, passwordPolicy, emptySet(),
+    legacyMinimumLength, submitting, submissionError, label)
+
+@Composable
+fun DropboxPasswordDialog(
+    title: String,
+    confirmPassword: Boolean,
+    oldPassword: Boolean,
+    onDismiss: () -> Unit,
+    onSubmit: (CharArray, CharArray, CharArray) -> Unit,
+    passwordPolicy: PasswordPolicy,
+    weakPasswordTerms: Set<String>,
+    legacyMinimumLength: Int? = null,
+    submitting: Boolean = false,
+    submissionError: String? = null,
+    label: @Composable (Int) -> String = { stringResource(it) },
 ) {
     var current by remember { mutableStateOf("") }
     var value by remember { mutableStateOf("") }
     var repeated by remember { mutableStateOf("") }
     var viewportHeight by remember { mutableIntStateOf(0) }
     val technicalPolicy = remember { PasswordPolicy() }
-    val validation = remember(value, confirmPassword, passwordPolicy, legacyMinimumLength) {
-        if (confirmPassword) passwordPolicy.validate(value, legacyMinimumLength) else technicalPolicy.validate(value)
+    val validation = remember(value, confirmPassword, passwordPolicy, legacyMinimumLength, weakPasswordTerms) {
+        if (confirmPassword) passwordPolicy.validate(value, legacyMinimumLength, weakPasswordTerms) else technicalPolicy.validate(value)
     }
     val oldValid = !oldPassword || remember(current) { technicalPolicy.validate(current).isValid }
     val matches = !confirmPassword || value == repeated

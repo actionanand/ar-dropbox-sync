@@ -105,7 +105,7 @@ private fun DropboxSyncPanelContent(
             PasswordStatus.REQUIRED -> PasswordAction.UPDATE
             else -> null
         }
-        syncAfterUnlock = forceAfterUnlock.takeIf { passwordAction == PasswordAction.UPDATE }
+        syncAfterUnlock = forceAfterUnlock
     }
 
     suspend fun prepareReview(file: BackupFile) {
@@ -391,14 +391,18 @@ private fun DropboxSyncPanelContent(
                 scope.launch(start = CoroutineStart.UNDISPATCHED) {
                     try {
                         val result = when (action) {
-                            PasswordAction.SET -> sync.setBackupPassword(value, confirmation)
+                            PasswordAction.SET -> sync.createBackupPassword(value, confirmation)
                             PasswordAction.UPDATE -> sync.unlockBackupPassword(value)
                             PasswordAction.CHANGE -> sync.changeBackupPassword(old, value, confirmation)
                             PasswordAction.RESTORE -> selected?.let { file ->
                                 sync.previewRestore(file, value).also { if (it is SyncResult.Success) visibleTicketId = it.value.id }
                             }
                         }
-                        if (result is SyncResult.Failure && !(action == PasswordAction.CHANGE &&
+                        if (action == PasswordAction.SET && result is SyncResult.Failure &&
+                            result.error in setOf(SyncError.PASSWORD_REQUIRED, SyncError.INCORRECT_PASSWORD_OR_TAMPERED) &&
+                            sync.state.value.password == PasswordStatus.REQUIRED) {
+                            passwordAction = PasswordAction.UPDATE
+                        } else if (result is SyncResult.Failure && !(action == PasswordAction.CHANGE &&
                                 sync.state.value.password == PasswordStatus.ROTATION_PENDING) && !(action == PasswordAction.SET &&
                                 sync.state.value.password == PasswordStatus.ENCRYPTION_PENDING)) {
                             passwordFailure = result.error
@@ -418,6 +422,7 @@ private fun DropboxSyncPanelContent(
             },
             label = label,
             passwordPolicy = sync.passwordPolicy,
+            weakPasswordTerms = sync.weakPasswordTerms,
             legacyMinimumLength = sync.config.minimumPasswordLength,
             submitting = state.busy || passwordSubmitting,
             submissionError = passwordFailure?.let { errorLabel?.invoke(it) ?: label(it.resource()) },

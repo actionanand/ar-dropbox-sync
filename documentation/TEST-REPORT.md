@@ -2,6 +2,19 @@
 
 ## 1.2.0 candidate
 
+### Final review of `7934dc9`
+
+- Regression cases include repeated multi-character units, decorated repeated characters, prefixed and suffixed keyboard and sequential patterns, and host-name variants. Negative cases cover near-repetitions and unrelated passwords containing the same keyboard, numeric or host-name text.
+- The sample exercises an encrypted head appearing after an open setup dialog, temporary listing failures during creation and unlock, an incorrect password, and authentication with the original weak password. It checks that both remote recovery points, local edits, account and schedule remain in place.
+- A filesystem transport fixture starts a plaintext upload under the earlier policy, verifies the protected engine rejects that retained payload even after password setup, abandons it explicitly, and verifies a new encrypted upload while preserving the earlier recovery point. The existing startup fixture covers the account, Wi-Fi policy, schedule and upload gate.
+- The LocalTell candidate uses the library’s `ARDS_V1_OVERHEAD_BYTES` and screens variations of its configured app name. The ordinary build stays on the published Maven Central 1.1.0 dependency. The release gates below call for live Dropbox and a representative signed LocalTell upgrade.
+
+The review library build passed 80 JVM tests, lint, debug and minified release assembly. All six library and 17 sample instrumentation tests passed on API 26. A targeted `javap -public -s` comparison preserved the reviewed public descriptors across eight classes, including the old Kotlin constructors, data-class methods and Compose and Android facade overloads. The ordinary LocalTell debug build resolved Maven Central 1.1.0. The 1.1.0 compatibility source retains its legacy size calculation because that public facade predates the shared constant.
+
+The artifact validator passed for all four modules in both isolated coordinate groups. The sample assembled in debug and minified release modes against each coordinate group. The non-Compose consumer built with no Compose runtime dependency. All eight `LargeBackupTest` cases passed with a 96 MiB test heap, including the 256 MiB encrypted round-trip. LocalTell passed lint, debug and minified release assembly against the isolated Central-form candidate, with 304 JVM tests passed, one skipped, and all 12 API 26 instrumentation tests passed. Debug lint reported zero errors, with 8 Android library warnings, 6 Compose warnings, 6 sample warnings, and 151 LocalTell warnings. Git whitespace validation passed in both checkouts.
+
+The final-review runs use the reproduction commands below with isolated repositories `.gradle/ar-toolchain/12-review-central-m2` and `.gradle/ar-toolchain/12-review-jitpack-m2`. Emulator and build logs use the `12-review-` prefix.
+
 Work is on `feature/password-policy-ui` in the library and `feature/dropbox-sync-1-2-0` in LocalTell. The initial library baseline completed tests, lint and debug and minified release assembly. The initial LocalTell offline baseline lacked cached Central 1.1.0 metadata. After fetching it, the baseline exposed an unresolved initializer in both app variants. The feature branch selects and compiles one version-specific initializer using AGP Kotlin source sets.
 
 The candidate passed all 78 JVM tests. Coverage includes default policy, Unicode and UTF-16 compatibility, each rule, LocalTell’s 7/8/18/19-character boundaries, common and substituted passwords, ARDS v1/v2, the synthetic 256 MiB encrypted restore, upload-session recovery, and the setup gate before forced upload. Fixtures use local providers or transport test doubles.

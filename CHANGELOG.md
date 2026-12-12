@@ -2,6 +2,8 @@
 
 ## 1.2.0 candidate
 
+- Screen complete repeated passwords, decorated sequences, and optional host terms. Switch an open setup dialog to legacy-password unlock when the latest backup becomes encrypted.
+
 - Add optional creation and rotation rules with structured results and offline weak-password screening. Legacy passwords remain usable to unlock and restore ARDS v1 and v2 backups.
 - Preserve existing initialization and Compose dialog overloads. Add a separate unlock API and expose ARDS v1 stored-size overhead to Android consumers.
 - Show live localized password rules and accessible completion states. Group the backup action buttons and use Material exposed dropdowns for schedule and network selection.
