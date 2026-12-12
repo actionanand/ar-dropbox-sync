@@ -33,8 +33,10 @@ class DropboxSync<T : Any> private constructor(
     datasetId: String,
     private val priorScope: String,
     private val previousNames: PreviousBackupNaming?,
+    val preferencePolicy: BackupPreferencePolicy,
 ) {
     private val appId = context.packageName
+    private val datasetScope = datasetId
     private val store = DeviceStore(context, datasetId)
     private val identity = DeviceStore(context, identityId)
     private val oauthStore = DeviceStore(context, sha256(appId + "/oauth"))
@@ -44,6 +46,8 @@ class DropboxSync<T : Any> private constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutable = MutableStateFlow(DropboxSyncState(config.enabled, config.initialSchedule))
     val state = mutable.asStateFlow()
+    private val transfers = MutableStateFlow<BackupTransferProgress?>(null)
+    val transferProgress = transfers.asStateFlow()
 
     // UI prompt history belongs to the application-scoped instance, not an Activity/composition.
     private val offeredRestore = AtomicReference<BackupFile?>(null)
@@ -210,6 +214,11 @@ class DropboxSync<T : Any> private constructor(
     fun cancelPendingWork() {
         epoch.incrementAndGet()
         scheduler.cancelAll()
+    }
+
+    /** Invalidate the active transfer without removing the saved WorkManager schedule. */
+    fun cancelActiveTransfer() {
+        if (transfers.value != null) epoch.incrementAndGet()
     }
 
     suspend fun listBackups(): SyncResult<List<BackupFile>> = withEngine { _, engine ->
@@ -416,11 +425,56 @@ class DropboxSync<T : Any> private constructor(
     private fun engine(binding: Binding, active: () -> Unit, network: BackupNetwork): BackupEngine<T> {
         val client = verifiedClient(binding)
         active()
-        return BackupEngine(config, adapter, demonstration ?: DropboxRemote(checkNotNull(client), config, active,
-            beforeUpload = { checkNetwork(network) }, previousNames = previousNames),
-            store.journal(binding.account), AndroidProtection(config.effectiveMaxBackupBytes), active) { stage ->
+        val preferences = readBackupPreferences()
+        val effective = config.copy(maxBackupBytes = preferences.maxBackupBytes, retentionCount = preferences.retentionCount)
+        val protectionLimit = minOf(effective.effectiveMaxBackupBytes, DropboxSyncConfig.MAX_BYTES)
+        return BackupEngine(effective, adapter, demonstration ?: DropboxRemote(checkNotNull(client), effective, active,
+            beforeUpload = { checkNetwork(network) }, previousNames = previousNames, privateDirectory = context.cacheDir,
+            progress = { transfers.value = it },
+            recoveryDirectory = java.io.File(context.noBackupFilesDir, "ar-upload-" + sha256(datasetScope + binding.account)),
+            recoveryStore = store, account = binding.account),
+            store.journal(binding.account), AndroidProtection(protectionLimit), active) { stage ->
             mutable.update { it.copy(stage = stage) }
         }
+    }
+
+    suspend fun backupPreferences(): SyncResult<BackupPreferences> = operation { readBackupPreferences() }
+
+    suspend fun setBackupSizeLimit(bytes: Long?): SyncResult<BackupPreferences> = operation {
+        if (!preferencePolicy.allowSizeChanges) fail(SyncError.DISABLED)
+        val value = bytes?.takeIf { it > 0 }
+        if (preferencePolicy.hardMaxBackupBytes?.let { value == null || value > it } == true)
+            fail(SyncError.INVALID_SELECTION)
+        val record = store.read("backup-preferences") ?: JSONObject()
+        store.write("backup-preferences", record.put("bytes", value ?: 0L))
+        readBackupPreferences()
+    }
+
+    /** Confirmation authorizes future cleanup after a verified upload. This method never runs cleanup. */
+    suspend fun setBackupRetention(count: Int?, confirmCleanup: Boolean = false): SyncResult<BackupPreferences> = operation {
+        if (!config.retentionEnabled || !preferencePolicy.allowRetentionChanges) fail(SyncError.DISABLED)
+        val value = count?.takeIf { it > 0 }
+        val current = readBackupPreferences().retentionCount
+        if (preferencePolicy.hardMaxRetentionCount?.let { value == null || value > it } == true ||
+            (value != null && (current == null || value < current) && !confirmCleanup))
+            fail(SyncError.INVALID_SELECTION)
+        val record = store.read("backup-preferences") ?: JSONObject()
+        store.write("backup-preferences", record.put("retention", value ?: 0))
+        readBackupPreferences()
+    }
+
+    private fun readBackupPreferences(): BackupPreferences {
+        val record = store.read("backup-preferences")
+        val size = if (preferencePolicy.allowSizeChanges && record?.has("bytes") == true) record.getLong("bytes")
+            else config.maxBackupBytes
+        val retention = if (preferencePolicy.allowRetentionChanges && record?.has("retention") == true)
+            record.getInt("retention") else config.retentionCount
+        val bytes = size?.takeIf { it > 0 }
+        val count = retention?.takeIf { it > 0 }
+        return BackupPreferences(
+            preferencePolicy.hardMaxBackupBytes?.let { minOf(bytes ?: it, it) } ?: bytes,
+            preferencePolicy.hardMaxRetentionCount?.let { minOf(count ?: it, it) } ?: count,
+        )
     }
 
     private fun checkNetwork(network: BackupNetwork) {
@@ -617,6 +671,7 @@ class DropboxSync<T : Any> private constructor(
                     Log.w("ARDropboxSync", "Operation failed at ${state.value.stage}: ${error.javaClass.simpleName}")
                     failure(SyncException(SyncError.UNEXPECTED), reflectPasswordFailure)
                 } finally {
+                    transfers.value = null
                     mutable.update { it.copy(busy = false, stage = SyncStage.IDLE) }
                 }
             }
@@ -646,6 +701,18 @@ class DropboxSync<T : Any> private constructor(
             legacy: LegacyStorageMapping? = null,
             demonstrationRemote: BackupRemote? = null,
             previousNames: PreviousBackupNaming? = null,
+        ): DropboxSync<T> = initializeWithPreferences(context, config, adapter, BackupPreferencePolicy(),
+            legacy, demonstrationRemote, previousNames)
+
+        @Synchronized
+        fun <T : Any> initializeWithPreferences(
+            context: Context,
+            config: DropboxSyncConfig,
+            adapter: BackupDataAdapter<T>,
+            preferencePolicy: BackupPreferencePolicy,
+            legacy: LegacyStorageMapping? = null,
+            demonstrationRemote: BackupRemote? = null,
+            previousNames: PreviousBackupNaming? = null,
         ): DropboxSync<T> {
             val app = context.applicationContext
             require(config.applicationId == null || config.applicationId == app.packageName)
@@ -660,7 +727,7 @@ class DropboxSync<T : Any> private constructor(
                 config.dropboxDirectory, previousNames.prefix, previousNames.extension).joinToString("\u0000"))
             val worker = sha256("work-v2/" + workId)
             return DropboxSync(app, config, adapter, legacy, demonstrationRemote, worker, identityId,
-                datasetId, priorScope, previousNames).also {
+                datasetId, priorScope, previousNames, preferencePolicy).also {
                 instances[worker] = it
                 it.scope.launch { it.refreshConnection() }
             }

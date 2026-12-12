@@ -36,10 +36,10 @@ android {
 dependencies {
     val tag = project.version.toString()
     when {
-        providers.gradleProperty("consumeLocal").isPresent ->
-            implementation("io.github.actionanand.ar:dropbox-sync-compose:$tag")
         providers.gradleProperty("consumeJitPack").isPresent ->
             implementation("com.github.actionanand.ar-dropbox-sync:dropbox-sync-compose:$tag")
+        providers.gradleProperty("consumeLocal").isPresent ->
+            implementation("io.github.actionanand.ar:dropbox-sync-compose:$tag")
         else -> implementation(project(":dropbox-sync-compose"))
     }
     implementation("androidx.activity:activity-compose:1.10.1")

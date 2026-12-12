@@ -15,7 +15,7 @@
 | `retentionCount` | Null (omitted), zero or any negative value means unlimited: no automatic deletion. One uses a fixed filename and revision-conditional replacement; positive values greater than one retain that many eligible backups according to `retentionScope`. Protected, invalid or unrecognized files may remain beyond the requested count. |
 | `retentionEnabled` | True. Set false to disable retention and fixed-name replacement regardless of count. |
 | `retentionScope` | `OWNED_ONLY` (default): only exact device-owned receipts. `MANAGED_DIRECTORY`: opt in to retaining the newest matching, valid backups across installations/devices in a dedicated non-root app-controlled directory. |
-| `maxBackupBytes` | Omitted means 20 MiB. Configurable from 1 KiB to 64 MiB including encryption overhead. |
+| `maxBackupBytes` | Omitted, null, zero and negative values mean no application limit. Every positive byte count is enforced on the stored backup, including encryption overhead. ByteArray and ARDS v1 operations also have a 64 MiB library capacity boundary. Large encrypted file adapters use ARDS v2 within the provider and device limits. |
 | `passwordProtectionEnabled` | False. Set true for password setup and rotation. Previously configured password protection and explicit encrypted restore remain supported. |
 | `defaultLanguage` | `DropboxLanguage.ENGLISH`; used only when the primary host locale is unsupported. |
 | `minimumPasswordLength` | Null by default: no app-level minimum beyond nonempty. Set a positive value (e.g. 12) to enforce the host minimum for new passwords. Old passwords remain usable for restore. |
@@ -130,3 +130,4 @@ Password setup must complete before an encrypted upload. The host locale still w
 ## Runtime settings versus initialization
 
 Use setEnabled and setSchedule for user-selected settings. Never reinitialize on every recomposition or language change. Folder, namespace, key and naming settings are integration-time choices; changing them may require migration. Never switch namespaces merely to reset a failed sync.
+Opt in with `DropboxSync.initializeWithPreferences` and `BackupPreferencePolicy`. The configured size and retention values become the initial preferences. A separate hard maximum can constrain each preference. The panel can hide either editor while native callers retain access. Tightening retention requires confirmation. Changes persist in the dataset and take effect during a subsequent sync.

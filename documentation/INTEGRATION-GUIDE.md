@@ -10,6 +10,8 @@ plugins { kotlin("jvm") version "2.4.20" apply false }
 
 Register one instance for each namespace in your application's default process. WorkManager may launch the process without opening an Activity.
 
+If a Capacitor or other native bridge stages snapshots, wire the Android adapter and upload observer in `Application.onCreate`. The adapter must read persisted state and restore through the host's transaction guard. See [the headless example](FILE-BACKUPS.md).
+
 ```kotlin
 class NotesApp : Application() {
     lateinit var dropbox: DropboxSync<List<String>>

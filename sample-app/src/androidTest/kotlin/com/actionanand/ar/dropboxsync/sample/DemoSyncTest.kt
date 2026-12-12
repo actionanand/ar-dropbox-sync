@@ -4,6 +4,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.actionanand.ar.dropboxsync.*
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -15,6 +16,47 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class DemoSyncTest {
+    @Test fun preparedSnapshotSurvivesReopeningAndRejectsStaleSource() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val namespace = java.util.UUID.randomUUID().toString()
+        val store = PreparedSnapshotStore(context, namespace)
+        val payload = "A complete synthetic snapshot".toByteArray()
+        store.markSourceRevision("revision-1")
+        val snapshot = payload.inputStream().use { store.stage("revision-1", "notes-v1", it) }
+        val reopened = PreparedSnapshotStore(context, namespace)
+        val destination = java.io.File.createTempFile("prepared-test", ".tmp", context.cacheDir)
+        try {
+            assertEquals(snapshot, reopened.copyCurrentTo(destination))
+            assertArrayEquals(payload, destination.readBytes())
+            reopened.markSourceRevision("revision-2")
+            assertTrue(store.status().isStale)
+            try {
+                store.copyCurrentTo(destination)
+                fail("A stale stage was copied")
+            } catch (error: SyncException) {
+                assertEquals(SyncError.LOCAL_CHANGED, error.error)
+            }
+        } finally {
+            destination.delete()
+        }
+    }
+
+    @Test fun preferenceChangesRequireAuthorizationAndDoNotUpload() = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as NotesApplication
+        val id = java.util.UUID.randomUUID().toString()
+        val remote = SampleRemote(app, id)
+        val sync = DropboxSync.initializeWithPreferences(app, DropboxSyncConfig("Preference test", storageNamespace = id),
+            NotesAdapter(app, id), BackupPreferencePolicy(true, true, hardMaxBackupBytes = 1000),
+            demonstrationRemote = remote)
+        assertEquals(SyncResult.Failure(SyncError.INVALID_SELECTION), sync.setBackupSizeLimit(null))
+        assertEquals(750L, success(sync.setBackupSizeLimit(750)).maxBackupBytes)
+        assertEquals(SyncResult.Failure(SyncError.INVALID_SELECTION), sync.setBackupRetention(1))
+        assertEquals(1, success(sync.setBackupRetention(1, confirmCleanup = true)).retentionCount)
+        assertEquals(5000, success(sync.setBackupRetention(5000)).retentionCount)
+        assertNull(success(sync.setBackupRetention(null)).retentionCount)
+        assertTrue(remote.list().isEmpty())
+    }
+
     @Test fun localeFollowsHostLanguageChangesAndDeveloperFallback() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val config = DropboxSyncConfig("Locale test", storageNamespace = "locale-test")
@@ -43,10 +85,11 @@ class DemoSyncTest {
 
     @Test fun automaticRestorePromptIsOncePerSessionRevisionAndNeverForConflicts() = runBlocking {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as NotesApplication
-        val notes = NotesAdapter(app, "prompt-test-notes")
-        val remote = SampleRemote(app, "prompt-test-files")
+        val namespace = "prompt-test-${UUID.randomUUID()}"
+        val notes = NotesAdapter(app, "$namespace-notes")
+        val remote = SampleRemote(app, "$namespace-files")
         val sync = DropboxSync.initialize(app, DropboxSyncConfig("Prompt test",
-            storageNamespace = "prompt-test", managedDirectory = "/sample-notes"), notes, demonstrationRemote = remote)
+            storageNamespace = namespace, managedDirectory = "/sample-notes"), notes, demonstrationRemote = remote)
         ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
             lateinit var activity: NotesActivity
             scenario.onActivity { activity = it }
@@ -72,6 +115,7 @@ class DemoSyncTest {
             assertNotNull(sync.state.value.restore)
             sync.dismissRestore(manual)
             notes.clear()
+            kotlinx.coroutines.delay(1100)
             remote.simulateRemoteChange(notes.encode(listOf("Cloud note changed")))
             val changed = success(sync.checkForChanges())
             assertEquals(SyncDecision.RESTORE_AVAILABLE, changed.decision)
@@ -82,10 +126,11 @@ class DemoSyncTest {
 
     @Test fun managedRetentionRefreshesListedBackupsAfterSync() = runBlocking {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as NotesApplication
-        val notes = NotesAdapter(app, "retention-test-notes")
-        val remote = SampleRemote(app, "retention-test-files")
+        val namespace = "retention-test-${UUID.randomUUID()}"
+        val notes = NotesAdapter(app, "$namespace-notes")
+        val remote = SampleRemote(app, "$namespace-files")
         val sync = DropboxSync.initialize(app, DropboxSyncConfig("Retention test",
-            storageNamespace = "retention-test", managedDirectory = "/sample-notes", backupFilePrefix = "Notes",
+            storageNamespace = namespace, managedDirectory = "/sample-notes", backupFilePrefix = "Notes",
             retentionCount = 3, retentionScope = RetentionScope.MANAGED_DIRECTORY), notes, demonstrationRemote = remote)
         ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
             lateinit var activity: NotesActivity
@@ -94,7 +139,7 @@ class DemoSyncTest {
             notes.clear()
             repeat(5) { index ->
                 remote.simulateRemoteChange(notes.encode(listOf("Cloud note $index")))
-                kotlinx.coroutines.delay(10)
+                kotlinx.coroutines.delay(1100) // Some Android filesystems expose one-second modification times.
             }
             notes.add("Cloud note 4")
             assertEquals(5, success(sync.listBackups()).size)
@@ -115,10 +160,11 @@ class DemoSyncTest {
 
     @Test fun changingScheduleDoesNotTriggerSyncOrReportFailure() = runBlocking {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as NotesApplication
-        val notes = NotesAdapter(app, "schedule-test-notes")
-        val remote = SampleRemote(app, "schedule-test-files")
+        val namespace = "schedule-test-${UUID.randomUUID()}"
+        val notes = NotesAdapter(app, "$namespace-notes")
+        val remote = SampleRemote(app, "$namespace-files")
         val sync = DropboxSync.initialize(app, DropboxSyncConfig("Schedule test",
-            storageNamespace = "schedule-test", managedDirectory = "/sample-notes"), notes, demonstrationRemote = remote)
+            storageNamespace = namespace, managedDirectory = "/sample-notes"), notes, demonstrationRemote = remote)
         ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
             lateinit var activity: NotesActivity
             scenario.onActivity { activity = it }
@@ -156,9 +202,10 @@ class DemoSyncTest {
 
     @Test fun workManagerUsesTheRegisteredAdapter() = runBlocking {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as NotesApplication
-        val notes = NotesAdapter(app, "worker-test-notes")
-        val sync = DropboxSync.initialize(app, DropboxSyncConfig("Worker test", storageNamespace = "worker-test",
-            managedDirectory = "/sample-notes"), notes, demonstrationRemote = SampleRemote(app, "worker-test-files"))
+        val namespace = "worker-test-${UUID.randomUUID()}"
+        val notes = NotesAdapter(app, "$namespace-notes")
+        val sync = DropboxSync.initialize(app, DropboxSyncConfig("Worker test", storageNamespace = namespace,
+            managedDirectory = "/sample-notes"), notes, demonstrationRemote = SampleRemote(app, "$namespace-files"))
         ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
             lateinit var activity: NotesActivity
             scenario.onActivity { activity = it }
@@ -174,7 +221,12 @@ class DemoSyncTest {
 
     @Test fun encryptedBackupRestoreAndRotation() = runBlocking {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as NotesApplication
-        val sync = app.sync
+        val namespace = "encrypted-test-${UUID.randomUUID()}"
+        val notes = NotesAdapter(app, "$namespace-notes")
+        val remote = SampleRemote(app, "$namespace-files")
+        val sync = DropboxSync.initialize(app, DropboxSyncConfig("Encrypted test", storageNamespace = namespace,
+            managedDirectory = "/sample-notes", backupFilePrefix = "Notes", passwordProtectionEnabled = true),
+            notes, demonstrationRemote = remote)
         val old = "Demo encrypted passphrase 1".toCharArray()
         val next = "Demo encrypted passphrase 2".toCharArray()
         ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
@@ -184,25 +236,27 @@ class DemoSyncTest {
                 val connected = sync.connect(activity)
                 assertTrue(connected is SyncResult.Success)
                 assertEquals(ConnectionStatus.VERIFIED, sync.state.value.connection.status)
-                withContext(Dispatchers.IO) { app.notes.add("Synthetic instrumentation note") }
+                withContext(Dispatchers.IO) { notes.add("Synthetic instrumentation note") }
                 withContext(Dispatchers.IO) {
-                    requireNotNull(app.demo).simulateRemoteChange(app.notes.encode(app.notes.snapshot()))
+                    remote.simulateRemoteChange(notes.encode(notes.snapshot()))
                 }
+                kotlinx.coroutines.delay(1100)
                 success(sync.setBackupPassword(old, old))
                 val backups = success(sync.listBackups())
                 assertEquals(2, backups.size)
                 val backup = backups.first()
                 assertEquals(SyncResult.Failure(SyncError.PASSWORD_REQUIRED), sync.previewRestore(backup))
                 assertEquals(SyncResult.Failure(SyncError.INCORRECT_PASSWORD_OR_TAMPERED), sync.previewRestore(backup, next))
-                withContext(Dispatchers.IO) { app.notes.clear() }
+                withContext(Dispatchers.IO) { notes.clear() }
                 val preview = success(sync.previewRestore(backup, old))
                 assertTrue(success(sync.restore(preview, RestoreMode.REPLACE)).changed)
-                assertEquals(listOf("Synthetic instrumentation note"), app.notes.notes.value)
+                assertEquals(listOf("Synthetic instrumentation note"), notes.notes.value)
                 success(sync.setSchedule(BackupSchedule(BackupFrequency.OFF)))
                 assertEquals(SyncResult.Failure(SyncError.PENDING_UPLOAD), sync.changeBackupPassword(old, next, next))
                 assertEquals(PasswordStatus.ROTATION_PENDING, sync.state.value.password)
                 assertEquals(2, success(sync.listBackups()).size)
                 success(sync.setSchedule(BackupSchedule()))
+                kotlinx.coroutines.delay(1100)
                 val rotated = requireNotNull(success(sync.syncNow()).uploaded)
                 assertNotEquals(backup.id, rotated.id)
                 assertEquals(SyncResult.Failure(SyncError.INCORRECT_PASSWORD_OR_TAMPERED), sync.previewRestore(rotated, old))

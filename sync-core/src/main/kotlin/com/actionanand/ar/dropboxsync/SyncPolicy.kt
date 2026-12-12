@@ -37,6 +37,26 @@ object SyncPolicy {
 object DropboxContentHash {
     private const val CHUNK = 4 * 1024 * 1024
 
+    fun of(input: java.io.InputStream, checkpoint: () -> Unit = {}): String {
+        val complete = MessageDigest.getInstance("SHA-256")
+        val block = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(64 * 1024)
+        var remaining = CHUNK
+        while (true) {
+            checkpoint()
+            val count = input.read(buffer, 0, minOf(remaining, buffer.size))
+            if (count == -1) break
+            block.update(buffer, 0, count)
+            remaining -= count
+            if (remaining == 0) {
+                complete.update(block.digest())
+                remaining = CHUNK
+            }
+        }
+        if (remaining != CHUNK) complete.update(block.digest())
+        return complete.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+    }
+
     fun of(bytes: ByteArray): String {
         val complete = MessageDigest.getInstance("SHA-256")
         val block = MessageDigest.getInstance("SHA-256")

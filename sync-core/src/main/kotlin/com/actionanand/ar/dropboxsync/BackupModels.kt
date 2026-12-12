@@ -45,7 +45,6 @@ data class DropboxSyncConfig(
             "Managed-directory retention requires a dedicated non-root directory"
         }
         require(minimumPasswordLength == null || minimumPasswordLength > 0)
-        require(maxBackupBytes == null || maxBackupBytes in 1024L..MAX_BYTES)
     }
 
     /** Dropbox uses an empty string to list the authorized root. */
@@ -69,7 +68,7 @@ data class DropboxSyncConfig(
             matchesBackupName(path.substringAfterLast('/'))
     }
 
-    val effectiveMaxBackupBytes: Long get() = maxBackupBytes ?: 20L * 1024 * 1024
+    val effectiveMaxBackupBytes: Long get() = maxBackupBytes?.takeIf { it > 0 } ?: Long.MAX_VALUE
     val effectiveRetentionCount: Int? get() = if (retentionEnabled) retentionCount?.takeIf { it > 0 } else null
     val callbackScheme: String? get() = appKey.takeIf(String::isNotEmpty)?.let { "db-" + it }
 

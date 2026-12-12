@@ -1,5 +1,7 @@
 # AR Dropbox Sync
 
+See [file and headless Android integration](documentation/FILE-BACKUPS.md) and the [shared backup protocol](documentation/BACKUP-PROTOCOL.md) for the 1.1.0 candidate.
+
 Reusable, open-source Dropbox backup, restore and snapshot synchronization for Kotlin Android applications. Your app supplies its data format and transactional restore logic; the library manages Dropbox OAuth, snapshot comparison, verified transfers, scheduling, retention and optional encryption. Use the Material 3 Compose UI or build your own.
 
 **Release status:** GitHub release `1.0.1` is tagged and Maven Central staging passed. Check actual public availability separately for each registry: [Maven Central](https://central.sonatype.com/namespace/io.github.actionanand.ar) · [JitPack](https://jitpack.io/#actionanand/ar-dropbox-sync) · [GitHub releases](https://github.com/actionanand/ar-dropbox-sync/releases).
@@ -27,7 +29,7 @@ See [installation and compatibility](documentation/INSTALLATION.md) for minimum 
 
 ## Installation
 
-Choose **one** distribution source after confirming the desired version is available there. These examples pin version `1.0.1`; replace it with a newer published version when upgrading. Consumers do not need the maintainer's credentials. Each app needs its own Dropbox App Key and each user authorizes their own Dropbox account.
+The examples below use the 1.1.0 candidate. Use an isolated Maven repository for candidate builds until public availability has been verified.
 
 ### Maven Central (preferred)
 
@@ -46,9 +48,9 @@ In the host's `app/build.gradle.kts`:
 
 ```kotlin
 dependencies {
-    implementation("io.github.actionanand.ar:dropbox-sync-compose:1.0.1")
+    implementation("io.github.actionanand.ar:dropbox-sync-compose:1.1.0")
     // For a custom UI, use only:
-    // implementation("io.github.actionanand.ar:dropbox-sync:1.0.1")
+    // implementation("io.github.actionanand.ar:dropbox-sync:1.1.0")
 }
 ```
 
@@ -72,9 +74,9 @@ In the host's `app/build.gradle.kts`:
 
 ```kotlin
 dependencies {
-    implementation("com.github.actionanand.ar-dropbox-sync:dropbox-sync-compose:1.0.1")
+    implementation("com.github.actionanand.ar-dropbox-sync:dropbox-sync-compose:1.1.0")
     // For a custom UI, use only:
-    // implementation("com.github.actionanand.ar-dropbox-sync:dropbox-sync:1.0.1")
+    // implementation("com.github.actionanand.ar-dropbox-sync:dropbox-sync:1.1.0")
 }
 ```
 
@@ -82,10 +84,10 @@ dependencies {
 
 | Module | Maven Central | JitPack |
 | --- | --- | --- |
-| Compose UI | `io.github.actionanand.ar:dropbox-sync-compose:1.0.1` | `com.github.actionanand.ar-dropbox-sync:dropbox-sync-compose:1.0.1` |
-| Android facade | `io.github.actionanand.ar:dropbox-sync:1.0.1` | `com.github.actionanand.ar-dropbox-sync:dropbox-sync:1.0.1` |
-| Kotlin core | `io.github.actionanand.ar:sync-core:1.0.1` | `com.github.actionanand.ar-dropbox-sync:sync-core:1.0.1` |
-| Encryption | `io.github.actionanand.ar:sync-crypto:1.0.1` | `com.github.actionanand.ar-dropbox-sync:sync-crypto:1.0.1` |
+| Compose UI | `io.github.actionanand.ar:dropbox-sync-compose:1.1.0` | `com.github.actionanand.ar-dropbox-sync:dropbox-sync-compose:1.1.0` |
+| Android facade | `io.github.actionanand.ar:dropbox-sync:1.1.0` | `com.github.actionanand.ar-dropbox-sync:dropbox-sync:1.1.0` |
+| Kotlin core | `io.github.actionanand.ar:sync-core:1.1.0` | `com.github.actionanand.ar-dropbox-sync:sync-core:1.1.0` |
+| Encryption | `io.github.actionanand.ar:sync-crypto:1.1.0` | `com.github.actionanand.ar-dropbox-sync:sync-crypto:1.1.0` |
 
 Compose includes the Android module, which includes core and crypto transitively. Do not mix groups. Both registries use the same plain numeric release version. Consumers need no publisher credentials. For pre-release source or Maven-local consumption, see [publishing](documentation/PUBLISHING.md).
 
@@ -132,7 +134,7 @@ The [sample](sample-app/README.md) contains working application, Activity and ad
 | Managed directory | null (Dropbox App Folder root) |
 | Filename | Backup-<epochMillis>-<UUID>.backup |
 | Retention | unlimited; owned-only scope |
-| Maximum stored backup | 20 MiB |
+| Maximum stored backup | Unlimited by default for unencrypted file adapters |
 | Password protection | false; no configured minimum length |
 | Schedule | Manual only; preferred 3:00 AM local time; Sunday |
 | Network | Any connected network |

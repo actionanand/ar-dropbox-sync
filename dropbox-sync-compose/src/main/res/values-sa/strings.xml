@@ -112,4 +112,10 @@
     <string name="ar_dropbox_review_selected_title">चयनितां सुरक्षाप्रतिलिपिं समीक्षताम्?</string>
     <string name="ar_dropbox_review_selected_message">इमां सुरक्षाप्रतिलिपिम् अवारोप्य समीक्षताम्? पुनःस्थापनस्य वा संयोजनस्य पृथक् पुष्टिं विना स्थानीयदत्तांशः न परिवर्तते।</string>
     <string name="ar_dropbox_continue">अग्रे गच्छतु</string>
+    <string name="ar_dropbox_retention_limit">प्रतिलिपीनां संरक्षणम्</string>
+    <string name="ar_dropbox_size_limit">प्रतिलिपेः आकारसीमा</string>
+    <string name="ar_dropbox_unlimited">असीमितम्</string>
+    <string name="ar_dropbox_custom_count">इष्टा प्रतिलिपिसंख्या</string>
+    <string name="ar_dropbox_custom_bytes">बैट्-माने इष्टसीमा</string>
+    <string name="ar_dropbox_confirm_retention">नवीनप्रतिलिपेः सत्यापनानन्तरं योग्याः पुरातनप्रतिलिपयः अपाकर्तुं अनुमन्यताम्।</string>
 </resources>

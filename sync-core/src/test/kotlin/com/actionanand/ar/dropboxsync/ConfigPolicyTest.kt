@@ -6,7 +6,7 @@ import java.time.LocalTime
 import java.time.ZonedDateTime
 
 class ConfigPolicyTest {
-    @Test fun keylessDefaultsAreBounded() {
+    @Test fun keylessDefaultsHaveNoApplicationSizeLimit() {
         val config = DropboxSyncConfig("Example")
         assertNull(config.callbackScheme)
         assertNull(config.managedDirectory)
@@ -15,7 +15,7 @@ class ConfigPolicyTest {
         assertNull(config.effectiveRetentionCount)
         assertFalse(config.singleBackupMode)
         assertEquals(3, config.copy(retentionCount = 3).effectiveRetentionCount)
-        assertEquals(20L * 1024 * 1024, config.effectiveMaxBackupBytes)
+        assertEquals(Long.MAX_VALUE, config.effectiveMaxBackupBytes)
         assertFalse(config.passwordProtectionEnabled)
         assertNull(config.minimumPasswordLength)
         assertEquals(BackupFrequency.MANUAL, config.initialSchedule.frequency)
@@ -73,12 +73,19 @@ class ConfigPolicyTest {
         assertFailsWith<IllegalArgumentException> { DropboxSyncConfig("Example", "db-invalid") }
         assertFailsWith<IllegalArgumentException> { DropboxSyncConfig("Example", managedDirectory = "/one/../other") }
         assertFailsWith<IllegalArgumentException> { DropboxSyncConfig("Example", backupFileExtension = "txt/bad") }
-        assertFailsWith<IllegalArgumentException> { DropboxSyncConfig("Example", maxBackupBytes = Long.MAX_VALUE) }
+        assertEquals(Long.MAX_VALUE, DropboxSyncConfig("Example", maxBackupBytes = Long.MAX_VALUE).effectiveMaxBackupBytes)
         assertNull(DropboxSyncConfig("Example", retentionCount = 0).effectiveRetentionCount)
         assertNull(DropboxSyncConfig("Example", retentionCount = -999).effectiveRetentionCount)
         assertTrue(DropboxSyncConfig("Example", retentionCount = 1).singleBackupMode)
         assertFailsWith<IllegalArgumentException> { DropboxSyncConfig("Example", minimumPasswordLength = 0) }
         assertEquals(4, DropboxSyncConfig("Example", minimumPasswordLength = 4).minimumPasswordLength)
+    }
+
+    @Test fun nonPositiveLimitsAreUnlimitedAndSmallPositiveLimitsApplyExactly() {
+        for (limit in listOf(null, 0L, -4L, Long.MIN_VALUE)) {
+            assertEquals(Long.MAX_VALUE, DropboxSyncConfig("Example", maxBackupBytes = limit).effectiveMaxBackupBytes)
+        }
+        assertEquals(1L, DropboxSyncConfig("Example", maxBackupBytes = 1).effectiveMaxBackupBytes)
     }
 
     @Test fun weeklyWindowKeepsLocalTimeAcrossDst() {
