@@ -71,6 +71,8 @@ class DropboxDialogsComposeTest {
                 compose.waitUntil(timeoutMillis = 20_000) {
                     compose.onAllNodes(hasText(setup) and isEnabled()).fetchSemanticsNodes().isNotEmpty()
                 }
+                val scheduleSettings = labels.getString(SyncR.string.ar_dropbox_schedule_settings)
+                compose.onNodeWithText(scheduleSettings).performScrollTo().assertIsNotEnabled()
                 compose.onNodeWithText(setup).performScrollTo().performClick()
                 awaitNode(hasTestTag(passwordTag))
                 kotlinx.coroutines.delay(1100)
@@ -89,6 +91,7 @@ class DropboxDialogsComposeTest {
                 compose.waitUntil(timeoutMillis = 20_000) {
                     sync.state.value.password == PasswordStatus.READY && !sync.state.value.busy
                 }
+                compose.onNodeWithText(scheduleSettings).performScrollTo().assertIsEnabled()
                 assertEquals(listOf("Local copy"), notes.snapshot())
                 assertEquals(2, remote.list().size)
             } finally { sync.disconnect() }

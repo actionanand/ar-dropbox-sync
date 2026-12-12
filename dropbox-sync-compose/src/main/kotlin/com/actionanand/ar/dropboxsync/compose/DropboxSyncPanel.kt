@@ -280,7 +280,10 @@ private fun DropboxSyncPanelContent(
                         Text(label(R.string.ar_dropbox_disconnect))
                     }
                 }
-                TextButton({ schedule = state.schedule }, enabled = !state.busy) {
+                // Require password setup/unlock before opening the advanced settings dialog.
+                // Keep the saved schedule and the explicit Sync Now setup path available.
+                TextButton({ schedule = state.schedule }, enabled = !state.busy && !passwordNeeded &&
+                    !passwordSubmitting && passwordAction == null) {
                     Text(label(R.string.ar_dropbox_schedule_settings))
                 }
                 BackupPreferenceControls(sync, state.busy, label)
