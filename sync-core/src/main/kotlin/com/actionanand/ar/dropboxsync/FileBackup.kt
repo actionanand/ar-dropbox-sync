@@ -29,6 +29,11 @@ interface RecoverableFileBackupRemote : FileBackupRemote {
     fun discardPending(pending: PendingBackup)
 }
 
+/** Verify the retained payload against a caller-supplied protection check before any transfer. */
+interface ProtectedFileBackupRecovery : RecoverableFileBackupRemote {
+    suspend fun resumeProtected(pending: PendingBackup, isEncrypted: (File) -> Boolean): BackupFile?
+}
+
 /** Optional durable host bookkeeping. The callbacks identify the exact logical snapshot sent. */
 interface BackupUploadObserver {
     suspend fun onUploadStarted(fingerprint: String)

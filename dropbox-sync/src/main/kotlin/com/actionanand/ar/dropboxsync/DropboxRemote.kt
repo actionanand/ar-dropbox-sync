@@ -26,7 +26,7 @@ internal class DropboxRemote(
     private val recoveryDirectory: File,
     private val recoveryStore: DeviceStore,
     private val account: String,
-) : RecoverableFileBackupRemote {
+) : ProtectedFileBackupRecovery {
     private fun recoveryKey(pending: PendingBackup): String = sha256(
         listOf(account, pending.path, pending.hash, pending.size.toString(), pending.fingerprint,
             pending.previous.singleOrNull { it.path.equals(pending.path, true) }?.revision.orEmpty()).joinToString("\u0000")
@@ -68,7 +68,12 @@ internal class DropboxRemote(
         return resumePending(pending) ?: throw SyncException(SyncError.PENDING_UPLOAD)
     }
 
-    override suspend fun resumePending(pending: PendingBackup): BackupFile? = provider {
+    override suspend fun resumePending(pending: PendingBackup): BackupFile? = resume(pending, null)
+
+    override suspend fun resumeProtected(pending: PendingBackup, isEncrypted: (File) -> Boolean): BackupFile? =
+        resume(pending, isEncrypted)
+
+    private suspend fun resume(pending: PendingBackup, isEncrypted: ((File) -> Boolean)?): BackupFile? = provider {
         val key = recoveryKey(pending)
         val source = File(recoveryDirectory, key)
         val existing = recoveryStore.uploadState(account)
@@ -81,6 +86,7 @@ internal class DropboxRemote(
         val coroutine = currentCoroutineContext()
         val hash = source.inputStream().use { DropboxContentHash.of(it) { coroutine.ensureActive(); active() } }
         if (hash != pending.hash) throw SyncException(SyncError.INVALID_BACKUP)
+        if (isEncrypted != null && !isEncrypted(source)) throw SyncException(SyncError.PENDING_UPLOAD)
         val record = if (recorded == key) checkNotNull(existing)
             else org.json.JSONObject().put("source", key).put("offset", 0)
         beforeUpload()

@@ -42,7 +42,7 @@
     <string name="ar_dropbox_confirmation">गुप्तशब्दं दृढीकरोतु</string>
     <string name="ar_dropbox_recovery">सङ्केतितानां सुरक्षाप्रतिलिपीनां मूलगुप्तशब्दः आवश्यकः। तस्य प्रतिलिपिं सुरक्षितस्थाने रक्षतु।</string>
     <string name="ar_dropbox_password_rule">अरिक्तं गुप्तशब्दं लिखित्वा दृढीकरोतु।</string>
-    <string name="ar_dropbox_password_minimum">न्यूनातिन्यूनं %1$d अक्षरयुक्तं गुप्तशब्दं लिखित्वा दृढीकरोतु।</string>
+    <string name="ar_dropbox_password_minimum">न्यूनातिन्यूनं %1$d अक्षराणि।</string>
     <string name="ar_dropbox_show_password">गुप्तशब्दं दर्शयतु</string>
     <string name="ar_dropbox_hide_password">गुप्तशब्दं गोपयतु</string>
     <string name="ar_dropbox_account_connected">Dropbox इत्यनेन सम्बद्धम्:</string>
@@ -62,7 +62,7 @@
     <string name="ar_dropbox_schedule_help">विद्युत्सञ्चयाय अथवा निर्दिष्टसञ्जालस्य प्रतीक्षार्थम् Android सुरक्षाप्रतिलिपिं विलम्बेन रचयितुं शक्नोति।</string>
     <string name="ar_dropbox_schedule_settings">समयसूची-सञ्जाल-विन्यासाः</string>
     <string name="ar_dropbox_advanced">अधिकाः सुरक्षाप्रतिलिपिक्रियाः</string>
-    <string name="ar_dropbox_hide_advanced">अतिरिक्तक्रियाः गोपयतु</string>
+    <string name="ar_dropbox_hide_advanced">सुरक्षाप्रतिलिपिक्रियाः गोपयन्तु</string>
     <string name="ar_dropbox_progress">Dropbox-क्रिया प्रचलति</string>
     <string name="ar_dropbox_authorizing">Dropbox-अनुमतेः प्रतीक्षा क्रियते</string>
     <string name="ar_dropbox_last_success">अन्तिमः सफलः समन्वयः</string>
@@ -118,4 +118,19 @@
     <string name="ar_dropbox_custom_count">इष्टा प्रतिलिपिसंख्या</string>
     <string name="ar_dropbox_custom_bytes">बैट्-माने इष्टसीमा</string>
     <string name="ar_dropbox_confirm_retention">नवीनप्रतिलिपेः सत्यापनानन्तरं योग्याः पुरातनप्रतिलिपयः अपाकर्तुं अनुमन्यताम्।</string>
+    <string name="ar_dropbox_password_maximum">अधिकतमं %1$d अक्षराणि।</string>
+    <string name="ar_dropbox_password_legacy_minimum">न्यूनातिन्यूनं %1$d UTF-16 सङ्केतैककानि प्रयोजयन्तु।</string>
+    <string name="ar_dropbox_password_uppercase">न्यूनातिन्यूनम् एकं बृहदक्षरम्।</string>
+    <string name="ar_dropbox_password_lowercase">न्यूनातिन्यूनम् एकं लघ्वक्षरम्।</string>
+    <string name="ar_dropbox_password_number">न्यूनातिन्यूनम् एकः अङ्कः।</string>
+    <string name="ar_dropbox_password_special">न्यूनातिन्यूनम् एकं विरामचिह्नम् अथवा प्रतीकम्।</string>
+    <string name="ar_dropbox_password_uncommon">सामान्यान् सुलभानुमेयान् वा कूटशब्दान् वर्जयन्तु।</string>
+    <string name="ar_dropbox_password_count">%2$d अक्षरेषु %1$d</string>
+    <string name="ar_dropbox_password_mismatch">कूटशब्दौ न मेलतः।</string>
+    <string name="ar_dropbox_password_invalid_input">सञ्चयसीमायां मान्यं यूनिकोड्-पाठं लिखन्तु।</string>
+    <string name="ar_dropbox_password_rule_met">नियमः पूर्णः</string>
+    <string name="ar_dropbox_password_rule_unmet">नियमः अपूर्णः</string>
+    <string name="ar_dropbox_unlock_password">गूढीकृतां प्रतिलिपिम् उद्घाटयन्तु</string>
+    <string name="ar_dropbox_password_setup_reason">नूतनानां Dropbox सुरक्षाप्रतिलिपीनां गूढीकरणाय कूटशब्दः आवश्यकः।</string>
+    <string name="ar_dropbox_password_required_status">सुरक्षाप्रतिलिप्याः कूटशब्दः आवश्यकः</string>
 </resources>

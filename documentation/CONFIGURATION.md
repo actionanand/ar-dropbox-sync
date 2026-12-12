@@ -18,7 +18,7 @@
 | `maxBackupBytes` | Omitted, null, zero and negative values mean no application limit. Every positive byte count is enforced on the stored backup, including encryption overhead. ByteArray and ARDS v1 operations also have a 64 MiB library capacity boundary. Large encrypted file adapters use ARDS v2 within the provider and device limits. |
 | `passwordProtectionEnabled` | False. Set true for password setup and rotation. Previously configured password protection and explicit encrypted restore remain supported. |
 | `defaultLanguage` | `DropboxLanguage.ENGLISH`; used only when the primary host locale is unsupported. |
-| `minimumPasswordLength` | Null by default: no app-level minimum beyond nonempty. Set a positive value (e.g. 12) to enforce the host minimum for new passwords. Old passwords remain usable for restore. |
+| `minimumPasswordLength` | Legacy optional minimum for new passwords, measured in UTF-16 code units. When a `PasswordPolicy` is supplied, both configurations apply. |
 | `initialSchedule` | Manual, 03:00 local time, Sunday, any connected network. Saved user choices take precedence on subsequent starts. |
 | `storageNamespace` | `default`. Use a stable unique namespace per instance. |
 | `legacy` | Optional `LegacyStorageMapping` passed to initialization for in-place migration. |
@@ -131,3 +131,20 @@ Password setup must complete before an encrypted upload. The host locale still w
 
 Use setEnabled and setSchedule for user-selected settings. Never reinitialize on every recomposition or language change. Folder, namespace, key and naming settings are integration-time choices; changing them may require migration. Never switch namespaces merely to reset a failed sync.
 Opt in with `DropboxSync.initializeWithPreferences` and `BackupPreferencePolicy`. The configured size and retention values become the initial preferences. A separate hard maximum can constrain each preference. The panel can hide either editor while native callers retain access. Tightening retention requires confirmation. Changes persist in the dataset and take effect during a subsequent sync.
+
+The default sets all four `allowSizeChanges`, `allowRetentionChanges`, `showSizeSettings`, and `showRetentionSettings` flags to false. When native editing is disabled, a previously saved override has no effect. Changing preferences does not upload or remove data on its own. A positive size limit applies to each stored file including protection overhead. It does not limit the sum of retained files.
+
+## New password policy
+
+| Setting | Default | Example and effect |
+| --- | --- | --- |
+| `minimumLength` | `null` | `8` requires eight Unicode code points. |
+| `maximumLength` | `null` | `18` permits at most eighteen code points. |
+| `requireUppercase` | `false` | `true` requires the Unicode `Uppercase` property. |
+| `requireLowercase` | `false` | `true` requires the Unicode `Lowercase` property. |
+| `requireNumber` | `false` | `true` requires Unicode `Decimal_Number`. |
+| `requireSpecialCharacter` | `false` | `true` requires a code point in Unicode `Punctuation` or `Symbol`. |
+| `rejectWeakPasswords` | `false` | `true` checks a local blocklist and common patterns. |
+| `passwordProtectionEnabled` | `false` | `true` requires a password before uploading a new backup. |
+
+Lengths count Unicode code points, including combining marks individually. The legacy minimum counts UTF-16 code units. Both minimums apply when set. Impossible minimum/maximum combinations and insufficient space for required character classes fail at configuration time. All passwords must be nonempty valid Unicode and fit the UTF-8 vault limit. See [password protection](ENCRYPTION.md).

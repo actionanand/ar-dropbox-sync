@@ -1,8 +1,10 @@
 # Upgrading an existing Android backup implementation
 
-On the LocalTell feature branch, pass `-ParDropboxSyncMaven=<isolated-repository-path>` to select the 1.1.0 candidate. The normal build keeps the existing dependency. The current adapter, Dropbox directory, filename conventions, credentials, scheduling and three-backup retention remain in place. LocalTell's 12 MiB payload limit is enforced by its own codec.
+## LocalTell 1.2.0 candidate
 
-For isolated LocalTell preference checks, also pass `-PlocaltellDropboxTestEncryption=true` and install the debug variant. It selects LocalTell's existing isolated Dropbox test folder and exposes the retention and size controls. It starts with three backups and keeps a hard stored-size limit of 12 MiB plus the version 1 overhead. Use a test Dropbox registration and account to exercise the connected UI.
+Build the feature branch with `-ParDropboxSyncMaven=<isolated-Central-repository>` to select the packaged 1.2.0 integration. Ordinary builds continue to resolve public 1.1.0 and retain its release encryption behavior. After verifying public Central availability, promote the 1.2.0 source set and dependency together. Release builds against 1.2.0 require Dropbox password protection. Debug builds use separate folders. Add `-PlocaltellDropboxTestEncryption=true` to exercise the isolated encrypted debug variant.
+
+The encrypted production variant uses the original managed folder and `.bklt` codec with a 20 MiB plaintext limit plus ARDS v1 overhead. Retention is three eligible files, and every variant uses developer-controlled size and retention. A connected user can set a password for new encrypted backups or unlock the latest encrypted backup with its original password. Plaintext backups remain explicitly restorable. A pending plaintext session must be explicitly abandoned before a new encrypted upload is attempted. Account credentials and scheduling use the existing storage namespace.
 
 File-adapter deployments that write large encrypted backups should upgrade all readers before relying on ARDS v2 archives. Existing ARDS v1 backups remain readable. Keep a compatible reader available when testing a rollback. See [the backup protocol](BACKUP-PROTOCOL.md).
 

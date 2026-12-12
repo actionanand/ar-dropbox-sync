@@ -1,8 +1,10 @@
 # Installation and compatibility
 
-For the 1.1.0 candidate, use the source or isolated Maven-local workflow in [Publishing](PUBLISHING.md) until public resolution is verified. No publisher account, signing key, App Secret or private repository credential is required to consume released artifacts.
+For the 1.2.0 candidate, use the source or isolated Maven-local workflow in [Publishing](PUBLISHING.md) until public resolution is verified. No publisher account, signing key, App Secret or private repository credential is required to consume released artifacts.
 
 For isolated sample validation, use `-PconsumeLocal` with the Central-form repository. Add `-PconsumeJitPack` to build against the JitPack-form coordinates in a separate local repository.
+
+For LocalTell, use the Maven Central-form isolated repository with `-ParDropboxSyncMaven=<path>` during candidate testing. Ordinary builds resolve the published 1.1.0 dependency. After the public 1.2.0 artifacts resolve, promote the candidate source set and select `io.github.actionanand.ar:dropbox-sync-compose:1.2.0` in the ordinary build.
 
 ## Requirements and compatibility
 
@@ -40,7 +42,7 @@ Official upstream references: [Kotlin Gradle compatibility](https://kotlinlang.o
 
 Compose transitively includes the Android facade, core and crypto. Android facade transitively includes core and crypto. Add only the entry artifact you need; do not manually add all modules. The lower-level JVM modules do not supply Android OAuth, WorkManager or UI on their own.
 
-The 1.1.0 candidate uses Maven Central group `io.github.actionanand.ar` or JitPack group `com.github.actionanand.ar-dropbox-sync`. Choose one group per application to avoid duplicate classes.
+The 1.2.0 candidate uses Maven Central group `io.github.actionanand.ar` or JitPack group `com.github.actionanand.ar-dropbox-sync`. Choose one group per application to avoid duplicate classes.
 
 ## Kotlin DSL setup (reference AGP 9)
 
@@ -101,9 +103,9 @@ kotlin {
     }
 }
 dependencies {
-    implementation("io.github.actionanand.ar:dropbox-sync-compose:1.1.0")
+    implementation("io.github.actionanand.ar:dropbox-sync-compose:1.2.0")
     // For a JitPack-only build, replace the line above with:
-    // implementation("com.github.actionanand.ar-dropbox-sync:dropbox-sync-compose:1.1.0")
+    // implementation("com.github.actionanand.ar-dropbox-sync:dropbox-sync-compose:1.2.0")
 }
 ```
 
@@ -113,7 +115,7 @@ If you use Groovy, the dependency is equivalently:
 
 ```groovy
 dependencies {
-    implementation 'io.github.actionanand.ar:dropbox-sync:1.1.0'
+    implementation 'io.github.actionanand.ar:dropbox-sync:1.2.0'
     // Or choose dropbox-sync-compose for the UI.
 }
 ```
@@ -122,7 +124,7 @@ For version catalogs (gradle/libs.versions.toml):
 
 ```toml
 [versions]
-arDropboxSync = "1.1.0"
+arDropboxSync = "1.2.0"
 
 [libraries]
 ar-dropbox-sync = { module = "io.github.actionanand.ar:dropbox-sync", version.ref = "arDropboxSync" }

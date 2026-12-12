@@ -36,13 +36,14 @@ class NotesApplication : Application() {
                 retentionCount = 5,
                 maxBackupBytes = 1024L * 1024,
                 passwordProtectionEnabled = true,
-                minimumPasswordLength = 12, // Example host-selected policy, not a library default.
                 initialSchedule = BackupSchedule(time = LocalTime.of(2, 30)),
             )
         }
-        sync = if (demo == null) DropboxSync.initialize(this, config, notes)
-        else DropboxSync.initializeWithPreferences(this, config, notes,
-            BackupPreferencePolicy(allowSizeChanges = true, allowRetentionChanges = true), demonstrationRemote = demo)
+        sync = if (!config.passwordProtectionEnabled) DropboxSync.initialize(this, config, notes)
+        else DropboxSync.initializeWithPasswordPolicy(this, config, notes,
+            PasswordPolicy(minimumLength = 12, maximumLength = 64, rejectWeakPasswords = true),
+            preferencePolicy = if (demo != null) BackupPreferencePolicy(allowSizeChanges = true, allowRetentionChanges = true)
+                else BackupPreferencePolicy(), demonstrationRemote = demo)
     }
 }
 

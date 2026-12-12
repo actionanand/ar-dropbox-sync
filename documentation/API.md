@@ -1,5 +1,15 @@
 # Android facade API
 
+## Password policy in 1.2.0
+
+Use `DropboxSync.initializeWithPasswordPolicy(context, config, adapter, passwordPolicy, preferencePolicy = …)` for a per-instance creation policy. `initialize` and `initializeWithPreferences` remain available. `validateNewBackupPassword(CharArray)` gives a `PasswordValidation` with the code-point count and a set of `PasswordRule` failures. `PasswordPolicy.validate` in `sync-core` provides the same validation outside Android. Callers own submitted arrays and should clear them in `finally`.
+
+An overload of `initializeWithPasswordPolicy` accepts a `weakPasswordTerms` set. `PasswordPolicy.validate` and `DropboxPasswordDialog` also expose overloads for host terms. Use `createBackupPassword` for setup screens. When the latest remote backup is already encrypted, it returns `PASSWORD_REQUIRED` so the host can switch to `unlockBackupPassword` and authenticate the original password.
+
+`setBackupPassword` requires matching confirmation. It applies policy to creation and verifies the actual password when adopting a pre-existing encrypted backup. `unlockBackupPassword(CharArray)` only adopts a password after verifying the existing encrypted head. `changeBackupPassword` authenticates the old password separately from new-password validation. `SyncError.PASSWORD_POLICY` remains the native failure code for invalid password input or confirmation. `DropboxSync.ARDS_V1_OVERHEAD_BYTES` exposes the v1 size overhead for ByteArray hosts.
+
+The built-in Android provider checks the protection marker on the immutable retained payload before a protected resume. If you supply a recoverable file provider, implement `ProtectedFileBackupRecovery.resumeProtected` to verify the retained hash and invoke the supplied protection check before sending bytes. A provider that implements only `RecoverableFileBackupRemote` cannot resume an upload while the host requires encryption. Already committed uploads still go through receipt verification.
+
 Import `com.actionanand.ar.dropboxsync.*`. Initialize `DropboxSync<T>` once per stable storage namespace from Application.onCreate. Register the same adapter for background work.
 
 The 1.1.0 candidate adds `initializeWithPreferences`, `backupPreferences`, `setBackupSizeLimit`, `setBackupRetention`, `transferProgress` and `cancelActiveTransfer`. A headless host can pair `FileBackupDataAdapter` with `PreparedSnapshotStore` and delegate `BackupUploadObserver` to `uploadObserver()`. Read the verified and pending source revisions with `uploadStatus()`. See [the integration example](FILE-BACKUPS.md).

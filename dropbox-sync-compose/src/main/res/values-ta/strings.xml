@@ -42,7 +42,7 @@
     <string name="ar_dropbox_confirmation">கடவுச்சொல்லை உறுதிசெய்</string>
     <string name="ar_dropbox_recovery">குறியாக்கப்பட்ட காப்புப்பிரதிகளுக்கு அவற்றின் அசல் கடவுச்சொல் தேவை. அதை பாதுகாப்பான இடத்தில் வைத்திருங்கள்.</string>
     <string name="ar_dropbox_password_rule">வெற்றில்லாத கடவுச்சொல்லை உள்ளிட்டு உறுதிசெய்யவும்.</string>
-    <string name="ar_dropbox_password_minimum">குறைந்தது %1$d எழுத்துகள் கொண்ட கடவுச்சொல்லை உள்ளிட்டு உறுதிசெய்யவும்.</string>
+    <string name="ar_dropbox_password_minimum">குறைந்தது %1$d எழுத்துகள்.</string>
     <string name="ar_dropbox_show_password">கடவுச்சொல்லைக் காட்டு</string>
     <string name="ar_dropbox_hide_password">கடவுச்சொல்லை மறை</string>
     <string name="ar_dropbox_account_connected">Dropbox உடன் இணைக்கப்பட்டுள்ளது:</string>
@@ -62,7 +62,7 @@
     <string name="ar_dropbox_schedule_help">மின்கல ஆற்றலைச் சேமிக்க அல்லது தேர்ந்தெடுத்த பிணையத்திற்காகக் காத்திருக்க Android காப்புப்பிரதியைத் தாமதமாக இயக்கலாம்.</string>
     <string name="ar_dropbox_schedule_settings">அட்டவணை மற்றும் பிணைய அமைப்புகள்</string>
     <string name="ar_dropbox_advanced">மேலும் காப்புப்பிரதி செயல்கள்</string>
-    <string name="ar_dropbox_hide_advanced">கூடுதல் செயல்களை மறை</string>
+    <string name="ar_dropbox_hide_advanced">காப்புப்பிரதி செயல்களை மறை</string>
     <string name="ar_dropbox_progress">Dropbox செயல் நடைபெறுகிறது</string>
     <string name="ar_dropbox_authorizing">Dropbox அங்கீகாரத்திற்காகக் காத்திருக்கிறது</string>
     <string name="ar_dropbox_last_success">கடைசி வெற்றிகரமான ஒத்திசைவு</string>
@@ -118,4 +118,19 @@
     <string name="ar_dropbox_custom_count">விருப்பமான காப்புப்பிரதி எண்ணிக்கை</string>
     <string name="ar_dropbox_custom_bytes">பைட்டுகளில் விருப்ப வரம்பு</string>
     <string name="ar_dropbox_confirm_retention">புதிய காப்புப்பிரதி சரிபார்க்கப்பட்ட பின் தகுதியுள்ள பழைய காப்புப்பிரதிகளை நீக்க அனுமதிக்கவும்.</string>
+    <string name="ar_dropbox_password_maximum">அதிகபட்சம் %1$d எழுத்துகள்.</string>
+    <string name="ar_dropbox_password_legacy_minimum">குறைந்தது %1$d UTF-16 குறியீட்டு அலகுகள் தேவை.</string>
+    <string name="ar_dropbox_password_uppercase">குறைந்தது ஒரு பெரிய எழுத்து.</string>
+    <string name="ar_dropbox_password_lowercase">குறைந்தது ஒரு சிறிய எழுத்து.</string>
+    <string name="ar_dropbox_password_number">குறைந்தது ஓர் எண் இலக்கம்.</string>
+    <string name="ar_dropbox_password_special">குறைந்தது ஒரு நிறுத்தற்குறி அல்லது சின்னம்.</string>
+    <string name="ar_dropbox_password_uncommon">பொதுவான அல்லது எளிதில் ஊகிக்கக்கூடிய கடவுச்சொற்களைத் தவிர்க்கவும்.</string>
+    <string name="ar_dropbox_password_count">%2$d எழுத்துகளில் %1$d</string>
+    <string name="ar_dropbox_password_mismatch">கடவுச்சொற்கள் பொருந்தவில்லை.</string>
+    <string name="ar_dropbox_password_invalid_input">சேமிப்பு வரம்புக்குள் செல்லுபடியாகும் யூனிகோடு உரையை உள்ளிடவும்.</string>
+    <string name="ar_dropbox_password_rule_met">விதி நிறைவேறியது</string>
+    <string name="ar_dropbox_password_rule_unmet">விதி நிறைவேறவில்லை</string>
+    <string name="ar_dropbox_unlock_password">குறியாக்கப்பட்ட காப்புப்பிரதியைத் திற</string>
+    <string name="ar_dropbox_password_setup_reason">புதிய Dropbox காப்புப்பிரதிகளைக் குறியாக்கக் கடவுச்சொல் தேவை.</string>
+    <string name="ar_dropbox_password_required_status">காப்புப்பிரதிக் கடவுச்சொல் தேவை</string>
 </resources>

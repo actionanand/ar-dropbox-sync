@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.0 candidate
+
+- Screen complete repeated passwords, decorated sequences, and optional host terms. Switch an open setup dialog to legacy-password unlock when the latest backup becomes encrypted.
+
+- Add optional creation and rotation rules with structured results and offline weak-password screening. Legacy passwords remain usable to unlock and restore ARDS v1 and v2 backups.
+- Preserve existing initialization and Compose dialog overloads. Add a separate unlock API and expose ARDS v1 stored-size overhead to Android consumers.
+- Show live localized password rules and accessible completion states. Group the backup action buttons and use Material exposed dropdowns for schedule and network selection.
+- Resize password dialogs above the software keyboard and scroll the focused field into view.
+- Pause all backup uploads before password setup, show a setup action, and prompt once after manual sync while leaving restore available.
+- Ignore saved size and retention overrides when the host disables user mutation. Guard retained plaintext sessions when a host upgrades to mandatory encryption.
+
 ## 1.1.0 candidate
 
 - Add a disk-backed adapter and chunked Dropbox uploads alongside the existing ByteArray interface.

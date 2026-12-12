@@ -3,6 +3,7 @@ package com.actionanand.ar.dropboxsync
 import java.io.File
 import java.io.RandomAccessFile
 import com.actionanand.ar.dropboxsync.crypto.StreamingEnvelope
+import com.actionanand.ar.dropboxsync.crypto.PasswordEnvelope
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
@@ -11,6 +12,60 @@ import kotlin.test.*
 class LargeBackupTest {
     @get:Rule val directory = TemporaryFolder()
     private val largeSize = 256L * 1024 * 1024
+
+    @Test fun configuredPasswordCannotResumePlaintextButCanUploadAfterAbandoningIt() = runBlocking {
+        val journal = MemoryJournal()
+        val adapter = FileAdapter(1024)
+        val remote = Remote(directory.root)
+        val protection = object : BackupProtection {
+            override fun encrypted(bytes: ByteArray) = PasswordEnvelope.recognizes(bytes)
+            override fun encode(bytes: ByteArray, password: CharArray?): ByteArray =
+                if (password == null) bytes else PasswordEnvelope.encrypt(bytes, password, Long.MAX_VALUE)
+            override fun decode(bytes: ByteArray, password: CharArray?): ByteArray =
+                if (!encrypted(bytes)) bytes else PasswordEnvelope.decrypt(bytes, requireNotNull(password), Long.MAX_VALUE)
+        }
+        val legacy = engine(adapter, remote, protection = protection, journal = journal)
+        val recoveryPoint = assertNotNull(legacy.sync(null).uploaded)
+        adapter.value++
+        remote.pauseUpload = true
+        assertFailsWith<kotlinx.coroutines.CancellationException> { legacy.sync(null) }
+        val pending = assertNotNull(journal.read().pending)
+        val upgraded = engine(adapter, remote, protection = protection, journal = journal, requireProtection = true)
+        val password = "Sól!new3".toCharArray()
+        try {
+            assertEquals(SyncError.SETUP_REQUIRED, assertFailsWith<SyncException> { upgraded.sync(null) }.error)
+            assertEquals(SyncError.PENDING_UPLOAD, assertFailsWith<SyncException> { upgraded.sync(password) }.error)
+            assertEquals(listOf(recoveryPoint), remote.list())
+            assertEquals(pending, journal.read().pending)
+            assertEquals(1025L, adapter.value)
+            upgraded.abandonPendingUpload()
+            assertNull(journal.read().pending)
+            assertFalse(File(directory.root, "retained").exists())
+            assertEquals(listOf(recoveryPoint), remote.list())
+            remote.pauseUpload = false
+            val encrypted = assertNotNull(upgraded.sync(password).uploaded)
+            assertEquals(setOf(recoveryPoint, encrypted), remote.list().toSet())
+            assertTrue(encrypted.size > adapter.value)
+            upgraded.preview(encrypted, password)
+        } finally { password.fill('\u0000') }
+        Unit
+    }
+
+    @Test fun mandatoryPasswordBlocksForcedUploadAndLegacySessionRecovery() = runBlocking {
+        val journal = MemoryJournal()
+        val adapter = FileAdapter(1024)
+        val paused = Remote(directory.root, pauseUpload = true)
+        assertFailsWith<kotlinx.coroutines.CancellationException> { engine(adapter, paused, journal = journal).sync(null) }
+        val pending = assertNotNull(journal.read().pending)
+        val reopened = Remote(directory.root)
+        val protected = engine(adapter, reopened, journal = journal, requireProtection = true)
+        assertEquals(SyncError.SETUP_REQUIRED, assertFailsWith<SyncException> { protected.sync(null, force = true) }.error)
+        assertEquals(SyncError.SETUP_REQUIRED, assertFailsWith<SyncException> {
+            protected.sync(null, newPassword = charArrayOf('x'))
+        }.error)
+        assertTrue(reopened.list().isEmpty())
+        assertEquals(pending, journal.read().pending)
+    }
 
     @Test fun encryptedSyncAndRestoreVerifyEveryByte() = runBlocking {
         val adapter = FileAdapter(largeSize, verifyBytes = true)
@@ -111,8 +166,10 @@ class LargeBackupTest {
             override fun encode(bytes: ByteArray, password: CharArray?): ByteArray = error("Array path used")
         },
         journal: SyncJournal = MemoryJournal(),
+        requireProtection: Boolean = false,
     ) = BackupEngine(
-        DropboxSyncConfig("Sample", maxBackupBytes = limit), adapter, remote, journal, protection, {},
+        DropboxSyncConfig("Sample", maxBackupBytes = limit, passwordProtectionEnabled = requireProtection),
+        adapter, remote, journal, protection, {},
     )
 
     private class MemoryJournal : SyncJournal {
@@ -154,21 +211,21 @@ class LargeBackupTest {
         }
     }
 
-    private class Remote(private val directory: File, private val pauseUpload: Boolean = false) : RecoverableFileBackupRemote {
-        private val stored = File(directory, "remote")
-        private var uploaded: BackupFile? = null
+    private class Remote(private val directory: File, var pauseUpload: Boolean = false) : ProtectedFileBackupRecovery {
+        private val uploaded = linkedMapOf<BackupFile, File>()
         override fun temporaryBackup() = File.createTempFile("large-", ".work", directory)
-        override suspend fun list() = listOfNotNull(uploaded)
+        override suspend fun list() = uploaded.keys.toList()
         override suspend fun download(file: BackupFile, limit: Long): ByteArray = error("Array path used")
         override suspend fun uploadNew(path: String, bytes: ByteArray): BackupFile = error("Array path used")
         override suspend fun downloadTo(file: BackupFile, limit: Long, destination: File) {
-            require(file == uploaded && file.size <= limit)
-            stored.copyTo(destination, overwrite = true)
+            require(file.size <= limit)
+            requireNotNull(uploaded[file]).copyTo(destination, overwrite = true)
         }
         override suspend fun uploadNew(path: String, source: File): BackupFile {
-            source.copyTo(stored)
-            return BackupFile("id:large", "revision", path, source.length(),
-                stored.inputStream().use { DropboxContentHash.of(it) }, 1).also { uploaded = it }
+            val index = uploaded.size + 1
+            val stored = source.copyTo(File(directory, "remote-$index"))
+            return BackupFile("id:large-$index", "revision", path, source.length(),
+                stored.inputStream().use { DropboxContentHash.of(it) }, index.toLong()).also { uploaded[it] = stored }
         }
         override suspend fun uploadPending(pending: PendingBackup, source: File): BackupFile {
             if (!pauseUpload) return uploadNew(pending.path, source)
@@ -178,6 +235,12 @@ class LargeBackupTest {
         override suspend fun resumePending(pending: PendingBackup): BackupFile? {
             val retained = File(directory, "retained")
             return if (retained.exists()) uploadNew(pending.path, retained) else null
+        }
+        override suspend fun resumeProtected(pending: PendingBackup, isEncrypted: (File) -> Boolean): BackupFile? {
+            val retained = File(directory, "retained")
+            if (!retained.exists()) return null
+            if (!isEncrypted(retained)) throw SyncException(SyncError.PENDING_UPLOAD)
+            return resumePending(pending)
         }
         override fun discardPending(pending: PendingBackup) { File(directory, "retained").delete() }
         override suspend fun replaceIfCurrent(file: BackupFile, source: File): BackupFile = error("Unexpected replace")
