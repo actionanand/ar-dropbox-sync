@@ -1,5 +1,33 @@
 # Validation history
 
+## 1.2.1 reset follow-up at `3afc935`
+
+Regression coverage opens **Forgot password?** from the Change password
+dialog using a verified account with a working stored password. The test
+confirms the reset, interrupts deletion, and verifies that the panel offers
+**Resume password reset** and **Review Dropbox files again** while hiding the
+ordinary retry, abandonment, and backup inspection controls.
+
+The empty-list tests verify policy and confirmation, an authenticated recovery
+copy when local data exists, and password setup without an upload when both
+sides are empty. Separate tests reject nonempty listings with no eligible files.
+Journal tests cover verified deletions after a lost response, evidence surviving
+re-review and Android storage, and preservation of unresolved markers for
+retained files and reused paths.
+
+| Check | Result |
+| --- | --- |
+| JVM | 89 passed across core, crypto, and Android. |
+| Android API 26 | All 7 native and 25 sample cases passed, including the isolated retry of the existing setup-prompt accessibility case. |
+| Android API 35 | All 7 native and 25 sample cases passed, including isolated retries of the two existing accessibility cases after dismissing an unrelated Google Messages ANR overlay. |
+| Build and lint | Debug, R8-minified release, and instrumentation APKs built. Debug and release lint reported zero errors. |
+| Localization and whitespace | All 151 keys matched across English, Tamil, and Sanskrit. `git diff --check` passed. |
+
+The public JVM descriptor check preserved the existing reset state, outcome,
+and engine members, including the original reset state constructor and copy.
+The run logs use the `recovery-edge-` prefix under `.gradle/ar-toolchain`.
+Live Dropbox reset and concurrent-device validation remain release gates.
+
 ## 1.2.1 password setup and recovery
 
 The starting checkout was `804423b` on `fix/password-setup-recovery`.

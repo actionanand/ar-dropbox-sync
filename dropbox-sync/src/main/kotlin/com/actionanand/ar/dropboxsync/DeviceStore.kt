@@ -158,7 +158,7 @@ internal class DeviceStore(private val context: Context, private val scope: Stri
             },
             recovery = json.optJSONObject("recovery")?.file(),
             deleting = json.optJSONObject("deleting")?.file(),
-        )
+        ).withVerifiedDeletions(json.optJSONArray("verifiedDeletions")?.files().orEmpty())
     }
 
     fun savePasswordReset(account: String, state: PasswordResetState) = guarded {
@@ -168,6 +168,7 @@ internal class DeviceStore(private val context: Context, private val scope: Stri
         val json = JSONObject().put("version", 1).put("path", state.recoveryPath).put("empty", state.emptyLocal)
             .put("reviewed", state.reviewed.json()).put("candidates", state.candidates.json())
             .put("attempted", attempt).put("recovery", state.recovery?.json()).put("deleting", state.deleting?.json())
+            .put("verifiedDeletions", state.verifiedDeletions.json())
         writeBytes("reset-$account", json.toString().toByteArray(Charsets.UTF_8), limit = Int.MAX_VALUE)
     }
 

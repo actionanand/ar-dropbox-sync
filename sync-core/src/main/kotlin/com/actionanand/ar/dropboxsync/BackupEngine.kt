@@ -235,12 +235,13 @@ class BackupEngine<T : Any>(
             file != recovery && config.isManagedBackupPath(file.path) &&
                 (file in owned || (config.retentionScope == RetentionScope.MANAGED_DIRECTORY && recognizedResetBackup(file)))
         }
-        if (candidates.isEmpty() && previous == null) fail(SyncError.INVALID_SELECTION)
+        if (files.isNotEmpty() && candidates.isEmpty() && previous == null) fail(SyncError.INVALID_SELECTION)
         val empty = recovery == null && adapter.isEmpty(validated(adapter.snapshot()))
         // A reset without a recovery copy cannot leave a protected head outside its deletion scope.
         if (empty && files.any { config.isManagedBackupPath(it.path) && it !in candidates })
             fail(SyncError.INVALID_SELECTION)
         return PasswordResetState(files, candidates, recoveryPath, empty, attempt, previous?.recovery.takeIf { reuseAttempt })
+            .withVerifiedDeletions(previous?.verifiedDeletions.orEmpty())
     }
 
     private suspend fun recognizedResetBackup(file: BackupFile): Boolean = try {
@@ -259,7 +260,12 @@ class BackupEngine<T : Any>(
         initial: PasswordResetState, password: CharArray, persist: (PasswordResetState) -> Unit,
     ): PasswordResetOutcome {
         var state = initial
-        fun record(next: PasswordResetState) { active(); persist(next); state = next }
+        fun record(next: PasswordResetState, removed: BackupFile? = null) {
+            active()
+            val recorded = next.withVerifiedDeletions(state.verifiedDeletions + listOfNotNull(removed))
+            persist(recorded)
+            state = recorded
+        }
         var files = list()
         val recoveryOnRemote = files.singleOrNull { it.path.equals(state.recoveryPath, ignoreCase = true) }
         // Reconcile only the one persisted operation whose response may have been lost.
@@ -273,7 +279,7 @@ class BackupEngine<T : Any>(
         }
         val deleting = state.deleting
         if (deleting != null && files == state.reviewed - deleting) {
-            record(state.copy(reviewed = files, candidates = state.candidates - deleting, deleting = null))
+            record(state.copy(reviewed = files, candidates = state.candidates - deleting, deleting = null), deleting)
         }
         if (files != state.reviewed) fail(SyncError.REMOTE_CHANGED)
         if (state.emptyLocal) {
@@ -311,7 +317,7 @@ class BackupEngine<T : Any>(
             remote.deleteIfCurrent(file)
             files = list()
             if (files != state.reviewed - file) fail(SyncError.REMOTE_CHANGED)
-            record(state.copy(reviewed = files, candidates = state.candidates - file, deleting = null))
+            record(state.copy(reviewed = files, candidates = state.candidates - file, deleting = null), file)
         }
         if (list() != state.reviewed) fail(SyncError.REMOTE_CHANGED)
         return PasswordResetOutcome(state.recovery)
@@ -326,13 +332,20 @@ class BackupEngine<T : Any>(
     /** Publish the new baseline only after the reset has finished its reviewed remote operations. */
     fun finishPasswordReset(state: PasswordResetState) {
         val recovery = state.recovery
+        val history = journal.read()
+        val resolved = state.verifiedDeletions.flatMap(::contestMarkers).toSet()
+        val stillPresent = state.reviewed.flatMap(::contestMarkers).toSet()
         save(JournalState(
             baseline = recovery?.let { state.attempted?.fingerprint },
             lastSuccessAt = recovery?.let { System.currentTimeMillis() },
-            owned = (journal.read().owned.filter { it in state.reviewed } + listOfNotNull(recovery)).distinct(),
+            owned = (history.owned.filter { it in state.reviewed } + listOfNotNull(recovery)).distinct(),
             remoteToken = remoteToken(state.reviewed),
+            contestedUploads = history.contestedUploads - (resolved - stillPresent),
         ))
     }
+
+    private fun contestMarkers(file: BackupFile) =
+        listOf(file.id, "path:" + file.path.lowercase(java.util.Locale.ROOT))
 
     suspend fun preview(file: BackupFile, password: CharArray?): PreparedRestore<T> {
         val files = list()

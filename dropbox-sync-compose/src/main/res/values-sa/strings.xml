@@ -149,4 +149,6 @@
     <string name="ar_dropbox_reset_removing">परीक्षिताः Dropbox प्रतिलिपयः विलोप्यन्ते…</string>
     <string name="ar_dropbox_reset_changed">Dropbox सञ्चिकाः परिवर्तिताः। अग्रे गमनात् पूर्वं वर्तमानसञ्चिकाः परीक्षताम्।</string>
     <string name="ar_dropbox_reset_failed">कूटशब्दपुनःस्थापनं सम्पन्नं नाभवत्। सम्पर्के सति पुनः प्रयतताम्।</string>
+    <string name="ar_dropbox_reset_no_files_backup">विलोपनीयाः प्रबन्धिताः Dropbox प्रतिलिपयः न सन्ति। अस्य उपकरणस्य नूतना गूढीकृता प्रतिलिपिः निर्माय सत्यापयिष्यते।</string>
+    <string name="ar_dropbox_reset_no_files_password">विलोपनीयाः प्रबन्धिताः Dropbox प्रतिलिपयः न सन्ति। नूतनः कूटशब्दः भाविप्रतिलिपीः रक्षिष्यति।</string>
 </resources>

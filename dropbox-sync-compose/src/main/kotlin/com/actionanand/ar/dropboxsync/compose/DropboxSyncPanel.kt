@@ -86,8 +86,8 @@ private fun DropboxSyncPanelContent(
     var explicitSync by remember { mutableStateOf(false) }
     var visibleTicketId by remember { mutableStateOf<String?>(null) }
     var restoreNotice by remember { mutableStateOf<RestoreReport?>(null) }
-    var pending by remember { mutableStateOf(false) }
-    var keepLocal by remember { mutableStateOf<ConflictTicket?>(null) }
+    var pending by remember(resetPending) { mutableStateOf(false) }
+    var keepLocal by remember(resetPending) { mutableStateOf<ConflictTicket?>(null) }
     var passwordAction by remember(state.connection, state.enabled) { mutableStateOf<PasswordAction?>(null) }
     var syncAfterUnlock by remember(state.connection, state.enabled) { mutableStateOf<Boolean?>(null) }
     var passwordSubmitting by remember { mutableStateOf(false) }
@@ -96,8 +96,8 @@ private fun DropboxSyncPanelContent(
     var confirmedReset by remember(state.connection, state.enabled) { mutableStateOf<PasswordResetReview?>(null) }
     var selected by remember { mutableStateOf<BackupFile?>(null) }
     var advanced by remember { mutableStateOf(false) }
-    var listed by remember(state.connection, state.enabled) { mutableStateOf(false) }
-    var pendingSelection by remember(state.connection, state.enabled) { mutableStateOf<BackupFile?>(null) }
+    var listed by remember(state.connection, state.enabled, resetPending) { mutableStateOf(false) }
+    var pendingSelection by remember(state.connection, state.enabled, resetPending) { mutableStateOf<BackupFile?>(null) }
 
     suspend fun openPasswordPrompt(forceAfterUnlock: Boolean? = null) {
         sync.checkForChanges()
@@ -334,12 +334,14 @@ private fun DropboxSyncPanelContent(
                     if (state.password == PasswordStatus.ROTATION_PENDING) Text(label(R.string.ar_dropbox_rotation_pending))
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton({
-                        listed = !listed
-                        if (listed) scope.launch { sync.listBackups() }
-                        else pendingSelection = null
-                    }, enabled = listed || !state.busy) {
-                        Text(label(if (listed) R.string.ar_dropbox_hide_backups else R.string.ar_dropbox_list))
+                    if (!resetPending) {
+                        TextButton({
+                            listed = !listed
+                            if (listed) scope.launch { sync.listBackups() }
+                            else pendingSelection = null
+                        }, enabled = listed || !state.busy) {
+                            Text(label(if (listed) R.string.ar_dropbox_hide_backups else R.string.ar_dropbox_list))
+                        }
                     }
                     TextButton({ advanced = !advanced }) {
                         Text(label(if (advanced) R.string.ar_dropbox_hide_advanced else R.string.ar_dropbox_advanced))
@@ -360,12 +362,14 @@ private fun DropboxSyncPanelContent(
                 }
                 if (advanced) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton({ requestSync(force = true) },
-                            enabled = !state.busy && !explicitSync && !resetPending && state.schedule.frequency != BackupFrequency.OFF) {
-                            Text(label(R.string.ar_dropbox_backup))
-                        }
-                        TextButton({ scope.launch { sync.checkForChanges() } }, enabled = !state.busy) {
-                            Text(label(R.string.ar_dropbox_check))
+                        if (!resetPending) {
+                            OutlinedButton({ requestSync(force = true) },
+                                enabled = !state.busy && !explicitSync && state.schedule.frequency != BackupFrequency.OFF) {
+                                Text(label(R.string.ar_dropbox_backup))
+                            }
+                            TextButton({ scope.launch { sync.checkForChanges() } }, enabled = !state.busy) {
+                                Text(label(R.string.ar_dropbox_check))
+                            }
                         }
                         TextButton({ scope.launch { sync.connect(activity) } }, enabled = !state.busy) {
                             Text(label(R.string.ar_dropbox_switch))
@@ -376,9 +380,9 @@ private fun DropboxSyncPanelContent(
         }
         state.diagnostic?.let {
             if (state.connection.status != ConnectionStatus.VERIFIED) Text(errorLabel?.invoke(it.error) ?: label(it.error.resource()), color = MaterialTheme.colorScheme.error)
-            if (state.enabled && it.error == SyncError.PENDING_UPLOAD) {
+            if (!resetPending && state.enabled && it.error == SyncError.PENDING_UPLOAD) {
                 TextButton({ pending = true }) { Text(label(R.string.ar_dropbox_pending)) }
-            } else if (state.enabled && it.error in setOf(SyncError.NETWORK, SyncError.RATE_LIMITED)) {
+            } else if (!resetPending && state.enabled && it.error in setOf(SyncError.NETWORK, SyncError.RATE_LIMITED)) {
                 TextButton({ scope.launch { sync.refreshConnection(); sync.syncNow() } }) {
                     Text(label(R.string.ar_dropbox_retry))
                 }
@@ -432,9 +436,15 @@ private fun DropboxSyncPanelContent(
                 Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(reviewed.accountName)
-                    Text(label(R.string.ar_dropbox_reset_warning), color = MaterialTheme.colorScheme.error)
-                    Text(label(if (reviewed.willBackUpLocalData) R.string.ar_dropbox_reset_keep_local
-                        else R.string.ar_dropbox_reset_empty))
+                    if (reviewed.files.isNotEmpty()) {
+                        Text(label(R.string.ar_dropbox_reset_warning), color = MaterialTheme.colorScheme.error)
+                    }
+                    Text(label(when {
+                        reviewed.files.isEmpty() && reviewed.willBackUpLocalData -> R.string.ar_dropbox_reset_no_files_backup
+                        reviewed.files.isEmpty() -> R.string.ar_dropbox_reset_no_files_password
+                        reviewed.willBackUpLocalData -> R.string.ar_dropbox_reset_keep_local
+                        else -> R.string.ar_dropbox_reset_empty
+                    }))
                     reviewed.files.forEach { Text(it.path.substringAfterLast('/')) }
                 }
             },
@@ -516,7 +526,7 @@ private fun DropboxSyncPanelContent(
             },
             progress = state.stage.passwordProgress(action == PasswordAction.RESET),
             onForgotPassword = if (sync.config.passwordProtectionEnabled &&
-                action in setOf(PasswordAction.UPDATE, PasswordAction.RESTORE)) ::reviewReset else null,
+                action in setOf(PasswordAction.UPDATE, PasswordAction.RESTORE, PasswordAction.CHANGE)) ::reviewReset else null,
             reset = action == PasswordAction.RESET,
         ) }
     }

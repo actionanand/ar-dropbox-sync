@@ -148,4 +148,6 @@
     <string name="ar_dropbox_reset_removing">Removing reviewed Dropbox backups…</string>
     <string name="ar_dropbox_reset_changed">Dropbox files changed. Review the current files before continuing.</string>
     <string name="ar_dropbox_reset_failed">Password reset could not finish. Retry when the connection is available.</string>
+    <string name="ar_dropbox_reset_no_files_backup">No managed Dropbox backups need to be removed. A new encrypted backup of this device will be created and verified.</string>
+    <string name="ar_dropbox_reset_no_files_password">No managed Dropbox backups need to be removed. The new password will protect future backups.</string>
 </resources>

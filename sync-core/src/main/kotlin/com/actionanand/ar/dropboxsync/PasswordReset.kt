@@ -9,6 +9,15 @@ data class PasswordResetState(
     val attempted: PendingBackup? = null,
     val recovery: BackupFile? = null,
     val deleting: BackupFile? = null,
-)
+) {
+    /** Reviewed revisions whose removal has been confirmed by a subsequent listing. */
+    var verifiedDeletions: List<BackupFile> = emptyList()
+        private set
+
+    // Keep the existing constructor and generated copy ABI for core consumers.
+    fun withVerifiedDeletions(files: List<BackupFile>): PasswordResetState = copy().also {
+        it.verifiedDeletions = files.toList()
+    }
+}
 
 data class PasswordResetOutcome(val recovery: BackupFile?)

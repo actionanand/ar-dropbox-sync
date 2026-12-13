@@ -41,6 +41,14 @@ configured scope. With local data, a fresh encrypted copy is verified before
 any deletion. Even in fixed-filename mode, the reset first writes a distinct
 managed recovery file. A subsequent ordinary sync can restore the fixed name.
 
+A genuinely empty managed listing can be reset. If the device also has no
+data, the validated new password is saved for future backups. If the device
+has data, reset creates and verifies an encrypted copy. A nonempty listing
+needs at least one eligible file to start a reset. Reset clears conflict
+markers only for verified removals. Markers for
+retained files, reused paths, and unresolved uploads remain available for
+normal conflict review.
+
 Ordinary sync, queued work, restore changes and password rotation are blocked
 on the connected device while its reset is pending. Resolve or explicitly
 abandon a pending upload before starting a reset. Account binding, schedule,

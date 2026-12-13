@@ -476,6 +476,7 @@ class BackupEngineTest {
         assertTrue(recovery in remote.files)
         remote.failAfterDelete = false
         assertEquals(recovery, resetEngine(count = 1).resetPassword(state, resetPassword) { state = it }.recovery)
+        assertEquals(listOf(fixed, second), state.verifiedDeletions)
         resetEngine(count = 1).finishPasswordReset(state)
         assertEquals(setOf(recovery, unrelated, outside), remote.files.keys)
         assertEquals(listOf(recovery), journal.value.owned)
@@ -549,6 +550,70 @@ class BackupEngineTest {
         journal.value = journal.value.copy(pending = pending)
         assertError(SyncError.PENDING_UPLOAD) { reset.reviewPasswordReset() }
         assertEquals(pending, journal.value.pending)
+    }
+
+    @Test fun resetOnAnEmptyCloudOnlyUploadsWhenLocalDataExists() = runBlocking {
+        val reset = resetEngine(RetentionScope.OWNED_ONLY)
+        var state = reset.reviewPasswordReset()
+        assertTrue(state.emptyLocal)
+        assertNull(reset.resetPassword(state, resetPassword) { state = it }.recovery)
+        reset.finishPasswordReset(state)
+        assertTrue(remote.files.isEmpty())
+
+        adapter.value = "local data"
+        state = reset.reviewPasswordReset()
+        assertFalse(state.emptyLocal)
+        assertTrue(state.candidates.isEmpty())
+        val recovery = assertNotNull(reset.resetPassword(state, resetPassword) { state = it }.recovery)
+        reset.finishPasswordReset(state)
+        assertEquals(listOf(recovery), remote.list())
+        assertEquals("local data", reset.preview(recovery, resetPassword).ticket.preview.summary)
+        assertEquals("local data", adapter.value)
+    }
+
+    @Test fun aNonemptyListingOutsideTheOwnershipOrFilenameScopeCannotStartAnEmptyCloudReset() = runBlocking {
+        val outside = remote.uploadNew("/other/Backup-archive.backup", "outside".encodeToByteArray())
+        assertError(SyncError.INVALID_SELECTION) { resetEngine().reviewPasswordReset() }
+        val unowned = remote.seed("protected:old:foreign")
+        for (local in listOf("", "fresh local data")) {
+            adapter.value = local
+            assertError(SyncError.INVALID_SELECTION) { resetEngine(RetentionScope.OWNED_ONLY).reviewPasswordReset() }
+        }
+        assertEquals(setOf(outside, unowned), remote.files.keys)
+    }
+
+    @Test fun resetClearsOnlyMarkersForVerifiedDeletionsAndStillReportsUnresolvedConflicts() = runBlocking {
+        val deleted = remote.seed("protected:old:owned")
+        val retained = remote.seed("protected:old:foreign")
+        val unresolved = setOf(retained.id, "path:${retained.path.lowercase()}", "missing-id", "path:/ar-backups/missing")
+        journal.value = JournalState(owned = listOf(deleted),
+            contestedUploads = unresolved + deleted.id + "path:${deleted.path.lowercase()}")
+        adapter.value = "local data"
+        val reset = resetEngine(RetentionScope.OWNED_ONLY)
+        var state = reset.reviewPasswordReset()
+        val recovery = assertNotNull(reset.resetPassword(state, resetPassword) { state = it }.recovery)
+        reset.finishPasswordReset(state)
+        assertEquals(setOf(retained, recovery), remote.files.keys)
+        assertEquals(unresolved, journal.value.contestedUploads)
+        assertEquals(SyncDecision.CONFLICT, reset.check(resetPassword).decision)
+    }
+
+    @Test fun renewedReviewPreservesDeletionEvidenceButKeepsAMarkerForAReusedPath() = runBlocking {
+        val deleted = remote.seed("protected:old:owned")
+        val pathMarker = "path:${deleted.path.lowercase()}"
+        journal.value = JournalState(owned = listOf(deleted), contestedUploads = setOf(deleted.id, pathMarker))
+        adapter.value = "local data"
+        val reset = resetEngine(RetentionScope.OWNED_ONLY)
+        var state = reset.reviewPasswordReset()
+        reset.resetPassword(state, resetPassword) { state = it }
+        val replacement = remote.uploadNew(deleted.path.uppercase(), "protected:old:new file".encodeToByteArray())
+        assertError(SyncError.REMOTE_CHANGED) { reset.resetPassword(state, resetPassword) { state = it } }
+        state = reset.reviewPasswordReset(state)
+        assertEquals(listOf(deleted), state.verifiedDeletions)
+        val recovery = assertNotNull(reset.resetPassword(state, resetPassword) { state = it }.recovery)
+        reset.finishPasswordReset(state)
+        assertEquals(setOf(replacement, recovery), remote.files.keys)
+        assertEquals(setOf(pathMarker), journal.value.contestedUploads)
     }
 
     private class Journal : SyncJournal {

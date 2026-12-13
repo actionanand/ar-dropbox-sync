@@ -17,6 +17,46 @@ class PasswordPolicyDeviceTest {
     private val policy = PasswordPolicy(8, 18, requireUppercase = true, requireLowercase = true,
         requireNumber = true, requireSpecialCharacter = true, rejectWeakPasswords = true)
 
+    @Test fun emptyCloudResetValidatesTheNewPasswordAndUploadsOnlyWhenThereIsLocalData() = runBlocking {
+        for (hasLocalData in listOf(false, true)) {
+            fixture { sync, notes, remote ->
+                val data = listOf("Protected local note")
+                if (hasLocalData) notes.add(data.single())
+                val schedule = BackupSchedule(BackupFrequency.OFF, network = BackupNetwork.WIFI)
+                success(sync.setSchedule(schedule))
+                val review = success(sync.reviewPasswordReset())
+                assertTrue(review.files.isEmpty())
+                assertEquals(hasLocalData, review.willBackUpLocalData)
+                val weak = "Password1!".toCharArray()
+                val next = "Tq9!wS3r".toCharArray()
+                try {
+                    assertEquals(SyncResult.Failure(SyncError.PASSWORD_POLICY), sync.confirmPasswordReset(review, weak, weak))
+                    assertEquals(SyncResult.Failure(SyncError.PASSWORD_POLICY), sync.confirmPasswordReset(review, next, weak))
+                    assertTrue(remote.list().isEmpty())
+                    val result = success(sync.confirmPasswordReset(review, next, next))
+                    assertEquals(PasswordStatus.READY, sync.state.value.password)
+                    assertEquals(schedule, sync.state.value.schedule)
+                    if (hasLocalData) {
+                        assertEquals(result.recovery, remote.list().single())
+                    } else {
+                        assertNull(result.recovery)
+                        assertTrue(remote.list().isEmpty())
+                        notes.add(data.single())
+                        success(sync.setSchedule(schedule.copy(frequency = BackupFrequency.MANUAL)))
+                        success(sync.syncNow())
+                    }
+                    val stored = remote.download(remote.list().single(), Long.MAX_VALUE)
+                    assertTrue(PasswordEnvelope.recognizes(stored))
+                    assertEquals(data, notes.decode(PasswordEnvelope.decrypt(stored, next, Long.MAX_VALUE)))
+                    assertEquals(data, notes.snapshot())
+                } finally {
+                    weak.fill('\u0000')
+                    next.fill('\u0000')
+                }
+            }
+        }
+    }
+
     @Test fun forgottenPasswordResetResumesAfterLostDeleteResponseAndKeepsSchedule() = runBlocking {
         var loseResponse = true
         fixture(scope = RetentionScope.MANAGED_DIRECTORY, wrapRemote = { remote -> object : BackupRemote by remote {

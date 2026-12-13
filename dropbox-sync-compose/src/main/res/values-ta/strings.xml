@@ -149,4 +149,6 @@
     <string name="ar_dropbox_reset_removing">பார்வையிட்ட Dropbox காப்புப்பிரதிகள் நீக்கப்படுகின்றன…</string>
     <string name="ar_dropbox_reset_changed">Dropbox கோப்புகள் மாறிவிட்டன. தொடரும் முன் தற்போதைய கோப்புகளைப் பார்வையிடவும்.</string>
     <string name="ar_dropbox_reset_failed">கடவுச்சொல் மீட்டமைப்பை முடிக்க முடியவில்லை. இணைப்பு கிடைத்ததும் மீண்டும் முயலவும்.</string>
+    <string name="ar_dropbox_reset_no_files_backup">நீக்க வேண்டிய நிர்வகிக்கப்பட்ட Dropbox காப்புப்பிரதிகள் இல்லை. இந்தச் சாதனத்தின் புதிய குறியாக்கப்பட்ட காப்புப்பிரதி உருவாக்கப்பட்டுச் சரிபார்க்கப்படும்.</string>
+    <string name="ar_dropbox_reset_no_files_password">நீக்க வேண்டிய நிர்வகிக்கப்பட்ட Dropbox காப்புப்பிரதிகள் இல்லை. புதிய கடவுச்சொல் எதிர்காலக் காப்புப்பிரதிகளைப் பாதுகாக்கும்.</string>
 </resources>
