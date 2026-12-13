@@ -8,6 +8,55 @@ An overload of `initializeWithPasswordPolicy` accepts a `weakPasswordTerms` set.
 
 `setBackupPassword` requires matching confirmation. It applies policy to creation and verifies the actual password when adopting a pre-existing encrypted backup. `unlockBackupPassword(CharArray)` only adopts a password after verifying the existing encrypted head. `changeBackupPassword` authenticates the old password separately from new-password validation. `SyncError.PASSWORD_POLICY` remains the native failure code for invalid password input or confirmation. `DropboxSync.ARDS_V1_OVERHEAD_BYTES` exposes the v1 size overhead for ByteArray hosts.
 
+## Forgotten-password reset in 1.2.1
+
+Use the original password to unlock and restore whenever available. A reset
+irreversibly removes the reviewed backups. The Compose panel can present the
+review, warning, password policy, confirmation, and progress. Custom hosts can
+use the same operation:
+
+1. Call `reviewPasswordReset()` with a verified account and password protection
+   enabled. Display the returned `accountName`, exact `files`, and whether
+   local data will produce a recovery copy. Require explicit consent after
+   explaining permanent loss of the reviewed contents.
+2. Pass the exact review, new password and confirmation to
+   `confirmPasswordReset(review, password, confirmation)`. Clear the caller's
+   password arrays in `finally`. The library applies its configured policy and
+   host weak-password terms. Reviews are in-memory and bound to the current
+   verified session.
+3. If a confirmed reset pauses, observe `passwordResetPending`. The operation
+   records exact intended mutations and retains the new password in the device
+   vault. Call `resumePasswordReset()` to retry. On `REMOTE_CHANGED`, obtain
+   a new review and explicitly confirm it with `confirmPasswordReset(review)`.
+   If the recovery revision changed, the renewed review uses a new recovery
+   path. Further deletion requires the renewed consent and, when local data
+   exists, verification of the new copy.
+
+The reset respects the managed directory, filename identity, and retention
+ownership scope. `OWNED_ONLY` requires exact receipts. In
+`MANAGED_DIRECTORY`, eligible matching files can include backup history from
+another device. Keep hand-managed archives outside that directory. An
+empty-device reset requires that the matching history can be removed within the
+configured scope. With local data, a fresh encrypted copy is verified before
+any deletion. Even in fixed-filename mode, the reset first writes a distinct
+managed recovery file. A subsequent ordinary sync can restore the fixed name.
+
+A genuinely empty managed listing can be reset. If the device also has no
+data, the validated new password is saved for future backups. If the device
+has data, reset creates and verifies an encrypted copy. A nonempty listing
+needs at least one eligible file to start a reset. Reset clears conflict
+markers only for verified removals. Markers for
+retained files, reused paths, and unresolved uploads remain available for
+normal conflict review.
+
+Ordinary sync, queued work, restore changes and password rotation are blocked
+on the connected device while its reset is pending. Resolve or explicitly
+abandon a pending upload before starting a reset. Account binding, schedule,
+network preferences and local application data are kept. Dropbox revision
+conditions protect each mutation individually. Other devices can still make
+changes, so the library checks the listing before each deletion and pauses if
+the reviewed set changes.
+
 The built-in Android provider checks the protection marker on the immutable retained payload before a protected resume. If you supply a recoverable file provider, implement `ProtectedFileBackupRecovery.resumeProtected` to verify the retained hash and invoke the supplied protection check before sending bytes. A provider that implements only `RecoverableFileBackupRemote` cannot resume an upload while the host requires encryption. Already committed uploads still go through receipt verification.
 
 Import `com.actionanand.ar.dropboxsync.*`. Initialize `DropboxSync<T>` once per stable storage namespace from Application.onCreate. Register the same adapter for background work.

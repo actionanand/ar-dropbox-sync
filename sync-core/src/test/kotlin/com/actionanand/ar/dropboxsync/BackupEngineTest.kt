@@ -437,6 +437,185 @@ class BackupEngineTest {
         assertEquals(expected, error.error)
     }
 
+    private val resetPassword = "replacement".toCharArray()
+    private fun resetEngine(scope: RetentionScope = RetentionScope.MANAGED_DIRECTORY, count: Int = 2) =
+        BackupEngine(config.copy(retentionScope = scope, retentionCount = count), adapter, remote, journal,
+            object : BackupProtection {
+                override fun encrypted(bytes: ByteArray) = bytes.decodeToString().startsWith("protected:")
+                override fun encode(bytes: ByteArray, password: CharArray?) =
+                    if (password == null) bytes else ("protected:" + password.concatToString() + ":" + bytes.decodeToString()).encodeToByteArray()
+                override fun decode(bytes: ByteArray, password: CharArray?): ByteArray {
+                    if (!encrypted(bytes)) return bytes
+                    if (password == null) throw SyncException(SyncError.PASSWORD_REQUIRED)
+                    val prefix = "protected:" + password.concatToString() + ":"
+                    if (!bytes.decodeToString().startsWith(prefix)) throw SyncException(SyncError.INCORRECT_PASSWORD_OR_TAMPERED)
+                    return bytes.decodeToString().removePrefix(prefix).encodeToByteArray()
+                }
+            }, { if (!active) throw SyncException(SyncError.SESSION_CHANGED) })
+
+    @Test fun resetProtectsRecoveryAndResumesAfterUploadAndDeletionResponsesAreLost() = runBlocking {
+        val fixed = remote.uploadNew(config.fixedBackupPath, "protected:old:archive".encodeToByteArray())
+        val second = remote.seed("protected:old:second")
+        val unrelated = remote.uploadNew("/ar-backups/unrelated.txt", "leave".encodeToByteArray())
+        val outside = remote.uploadNew("/elsewhere/Backup-archive.backup", "leave".encodeToByteArray())
+        adapter.value = "local data"
+        var state = resetEngine(count = 1).reviewPasswordReset()
+        assertEquals(setOf(fixed, second), state.candidates.toSet())
+        remote.failAfterUpload = true
+        assertError(SyncError.NETWORK) { resetEngine(count = 1).resetPassword(state, resetPassword) { state = it } }
+        assertTrue(setOf(fixed, second).all { it in remote.files })
+        assertNotNull(state.attempted)
+        assertNull(state.recovery)
+        remote.failAfterUpload = false
+        remote.failAfterDelete = true
+        assertError(SyncError.NETWORK) { resetEngine(count = 1).resetPassword(state, resetPassword) { state = it } }
+        val recovery = assertNotNull(state.recovery)
+        assertNotEquals(config.fixedBackupPath, recovery.path)
+        assertEquals(fixed, state.deleting)
+        assertFalse(fixed in remote.files)
+        assertTrue(recovery in remote.files)
+        remote.failAfterDelete = false
+        assertEquals(recovery, resetEngine(count = 1).resetPassword(state, resetPassword) { state = it }.recovery)
+        assertEquals(listOf(fixed, second), state.verifiedDeletions)
+        resetEngine(count = 1).finishPasswordReset(state)
+        assertEquals(setOf(recovery, unrelated, outside), remote.files.keys)
+        assertEquals(listOf(recovery), journal.value.owned)
+        assertEquals(adapter.fingerprint("local data"), journal.value.baseline)
+        assertEquals("local data", adapter.value)
+    }
+
+    @Test fun resetStopsForChangedRevisionAndCanUseANewReviewWithoutDeletingThatRevisionEarly() = runBlocking {
+        val original = remote.seed("protected:old:archive")
+        adapter.value = "local data"
+        val reset = resetEngine()
+        var state = reset.reviewPasswordReset()
+        val changed = remote.replaceIfCurrent(original, "protected:old:updated".encodeToByteArray())
+        assertError(SyncError.REMOTE_CHANGED) { reset.resetPassword(state, resetPassword) { state = it } }
+        assertEquals(setOf(changed), remote.files.keys)
+        state = reset.reviewPasswordReset(state)
+        val newRecovery = assertNotNull(reset.resetPassword(state, resetPassword) { state = it }.recovery)
+        assertEquals(setOf(newRecovery), remote.files.keys)
+    }
+
+    @Test fun resetWithNoLocalDataDeletesOnlyReviewedHistoryAndPreservesTheDatabase() = runBlocking {
+        val target = remote.seed("protected:old:archive")
+        val unrelated = remote.uploadNew("/ar-backups/other.txt", "outside scope".encodeToByteArray())
+        val reset = resetEngine()
+        var state = reset.reviewPasswordReset()
+        assertTrue(state.emptyLocal)
+        assertEquals(listOf(target), state.candidates)
+        assertNull(reset.resetPassword(state, resetPassword) { state = it }.recovery)
+        reset.finishPasswordReset(state)
+        assertEquals(setOf(unrelated), remote.files.keys)
+        assertNull(journal.value.baseline)
+        assertEquals("", adapter.value)
+    }
+
+    @Test fun resetWithReplacedRecoveryRequiresANewReviewAndVerifiesADifferentRecoveryBeforeDeleting() = runBlocking {
+        val old = remote.seed("protected:old:archive")
+        adapter.value = "local data"
+        val reset = resetEngine()
+        var state = reset.reviewPasswordReset()
+        var recovery: BackupFile? = null
+        assertError(SyncError.SESSION_CHANGED) {
+            reset.resetPassword(state, resetPassword) {
+                state = it
+                recovery = it.recovery
+                if (recovery != null) throw SyncException(SyncError.SESSION_CHANGED)
+            }
+        }
+        val replaced = remote.replaceIfCurrent(assertNotNull(recovery), "protected:other:updated".encodeToByteArray())
+        assertError(SyncError.REMOTE_CHANGED) { reset.resetPassword(state, resetPassword) { state = it } }
+        assertEquals(setOf(old, replaced), remote.files.keys)
+        val priorPath = state.recoveryPath
+        state = reset.reviewPasswordReset(state)
+        assertNotEquals(priorPath, state.recoveryPath)
+        assertEquals(setOf(old, replaced), state.candidates.toSet())
+        val fresh = reset.resetPassword(state, resetPassword) { state = it }.recovery
+        assertEquals(listOf(fresh), remote.files.keys.toList())
+    }
+
+    @Test fun resetHonorsOwnedOnlyAndExistingPendingWork() = runBlocking {
+        val owned = remote.seed("protected:old:owned")
+        val otherDevice = remote.seed("protected:old:foreign")
+        journal.value = JournalState(owned = listOf(owned))
+        val reset = resetEngine(RetentionScope.OWNED_ONLY)
+        assertError(SyncError.INVALID_SELECTION) { reset.reviewPasswordReset() }
+        adapter.value = "local data"
+        var state = reset.reviewPasswordReset()
+        assertEquals(listOf(owned), state.candidates)
+        val recovery = assertNotNull(reset.resetPassword(state, resetPassword) { state = it }.recovery)
+        assertEquals(setOf(otherDevice, recovery), remote.files.keys)
+        val pending = PendingBackup("/ar-backups/unconfirmed.backup", "hash", 10, "fingerprint", listOf(otherDevice))
+        journal.value = journal.value.copy(pending = pending)
+        assertError(SyncError.PENDING_UPLOAD) { reset.reviewPasswordReset() }
+        assertEquals(pending, journal.value.pending)
+    }
+
+    @Test fun resetOnAnEmptyCloudOnlyUploadsWhenLocalDataExists() = runBlocking {
+        val reset = resetEngine(RetentionScope.OWNED_ONLY)
+        var state = reset.reviewPasswordReset()
+        assertTrue(state.emptyLocal)
+        assertNull(reset.resetPassword(state, resetPassword) { state = it }.recovery)
+        reset.finishPasswordReset(state)
+        assertTrue(remote.files.isEmpty())
+
+        adapter.value = "local data"
+        state = reset.reviewPasswordReset()
+        assertFalse(state.emptyLocal)
+        assertTrue(state.candidates.isEmpty())
+        val recovery = assertNotNull(reset.resetPassword(state, resetPassword) { state = it }.recovery)
+        reset.finishPasswordReset(state)
+        assertEquals(listOf(recovery), remote.list())
+        assertEquals("local data", reset.preview(recovery, resetPassword).ticket.preview.summary)
+        assertEquals("local data", adapter.value)
+    }
+
+    @Test fun aNonemptyListingOutsideTheOwnershipOrFilenameScopeCannotStartAnEmptyCloudReset() = runBlocking {
+        val outside = remote.uploadNew("/other/Backup-archive.backup", "outside".encodeToByteArray())
+        assertError(SyncError.INVALID_SELECTION) { resetEngine().reviewPasswordReset() }
+        val unowned = remote.seed("protected:old:foreign")
+        for (local in listOf("", "fresh local data")) {
+            adapter.value = local
+            assertError(SyncError.INVALID_SELECTION) { resetEngine(RetentionScope.OWNED_ONLY).reviewPasswordReset() }
+        }
+        assertEquals(setOf(outside, unowned), remote.files.keys)
+    }
+
+    @Test fun resetClearsOnlyMarkersForVerifiedDeletionsAndStillReportsUnresolvedConflicts() = runBlocking {
+        val deleted = remote.seed("protected:old:owned")
+        val retained = remote.seed("protected:old:foreign")
+        val unresolved = setOf(retained.id, "path:${retained.path.lowercase()}", "missing-id", "path:/ar-backups/missing")
+        journal.value = JournalState(owned = listOf(deleted),
+            contestedUploads = unresolved + deleted.id + "path:${deleted.path.lowercase()}")
+        adapter.value = "local data"
+        val reset = resetEngine(RetentionScope.OWNED_ONLY)
+        var state = reset.reviewPasswordReset()
+        val recovery = assertNotNull(reset.resetPassword(state, resetPassword) { state = it }.recovery)
+        reset.finishPasswordReset(state)
+        assertEquals(setOf(retained, recovery), remote.files.keys)
+        assertEquals(unresolved, journal.value.contestedUploads)
+        assertEquals(SyncDecision.CONFLICT, reset.check(resetPassword).decision)
+    }
+
+    @Test fun renewedReviewPreservesDeletionEvidenceButKeepsAMarkerForAReusedPath() = runBlocking {
+        val deleted = remote.seed("protected:old:owned")
+        val pathMarker = "path:${deleted.path.lowercase()}"
+        journal.value = JournalState(owned = listOf(deleted), contestedUploads = setOf(deleted.id, pathMarker))
+        adapter.value = "local data"
+        val reset = resetEngine(RetentionScope.OWNED_ONLY)
+        var state = reset.reviewPasswordReset()
+        reset.resetPassword(state, resetPassword) { state = it }
+        val replacement = remote.uploadNew(deleted.path.uppercase(), "protected:old:new file".encodeToByteArray())
+        assertError(SyncError.REMOTE_CHANGED) { reset.resetPassword(state, resetPassword) { state = it } }
+        state = reset.reviewPasswordReset(state)
+        assertEquals(listOf(deleted), state.verifiedDeletions)
+        val recovery = assertNotNull(reset.resetPassword(state, resetPassword) { state = it }.recovery)
+        reset.finishPasswordReset(state)
+        assertEquals(setOf(replacement, recovery), remote.files.keys)
+        assertEquals(setOf(pathMarker), journal.value.contestedUploads)
+    }
+
     private class Journal : SyncJournal {
         var value = JournalState()
         override fun read() = value
@@ -472,6 +651,7 @@ class BackupEngineTest {
         var failDownload = false
         var failAfterUpload = false
         var failBeforeUpload = false
+        var failAfterDelete = false
         var concurrentUpload = false
         var concurrentBefore = false
         var afterUpload: () -> Unit = {}
@@ -520,7 +700,10 @@ class BackupEngineTest {
             return updated
         }
 
-        override suspend fun deleteIfCurrent(file: BackupFile) { check(files.remove(file) != null) }
+        override suspend fun deleteIfCurrent(file: BackupFile) {
+            check(files.remove(file) != null)
+            if (failAfterDelete) throw SyncException(SyncError.NETWORK)
+        }
         suspend fun seed(value: String) = uploadNew("/ar-backups/Backup-other-${counter + 1}.backup", value.toByteArray())
     }
 }

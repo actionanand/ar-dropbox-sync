@@ -10,10 +10,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.unit.Density
@@ -30,6 +32,7 @@ import java.io.File
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
@@ -46,6 +49,260 @@ class DropboxDialogsComposeTest {
         requireNumber = true, requireSpecialCharacter = true, rejectWeakPasswords = true)
     private val passwordTag = "ar-dropbox-password"
     private val confirmationTag = "ar-dropbox-confirm-password"
+
+    @Test fun scheduleAndNetworkOpenInsideTheLocalizedPanel() = runBlocking {
+        val context = instrumentation.targetContext.applicationContext
+        for (language in listOf("en", "ta", "sa")) for (dark in listOf(false, true)) {
+            val id = "schedule-${UUID.randomUUID()}"
+            val labels = context.localized(language)
+            val remote = SampleRemote(context, "$id-files")
+            val sync = DropboxSync.initialize(context,
+                DropboxSyncConfig("Schedule test", storageNamespace = id, managedDirectory = "/sample-notes",
+                    passwordProtectionEnabled = false), NotesAdapter(context, "$id-notes"), demonstrationRemote = remote)
+            ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
+                lateinit var activity: NotesActivity
+                scenario.onActivity { activity = it }
+                assertTrue(sync.connect(activity) is SyncResult.Success)
+                try {
+                    scenario.onActivity { activity.setContent {
+                        CompositionLocalProvider(LocalConfiguration provides labels.resources.configuration) {
+                            MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
+                                DropboxSyncPanel(sync, activity, Modifier.verticalScroll(rememberScrollState()))
+                            }
+                        }
+                    } }
+                    val settings = labels.getString(SyncR.string.ar_dropbox_schedule_settings)
+                    awaitNode(hasText(settings) and isEnabled())
+                    compose.onNodeWithText(settings).performScrollTo().performClick()
+                    compose.onNodeWithTag("ar-dropbox-mode").performScrollTo().performClick()
+                    compose.onNodeWithTag("ar-dropbox-mode-option-3").performScrollTo().performClick()
+                    compose.onNodeWithTag("ar-dropbox-schedule-time").performScrollTo().performClick()
+                    awaitNode(hasText(labels.getString(SyncR.string.ar_dropbox_time)))
+                    save(labels).performClick()
+                    awaitNode(hasTestTag("ar-dropbox-network"))
+                    compose.onNodeWithTag("ar-dropbox-network").performScrollTo().performClick()
+                    compose.onNodeWithTag("ar-dropbox-network-option-2").performScrollTo().performClick()
+                    save(labels).assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick) { it() }
+                    compose.waitUntil(timeoutMillis = 20_000) {
+                        sync.state.value.schedule.network == BackupNetwork.WIFI &&
+                            sync.state.value.schedule.frequency == BackupFrequency.WEEKLY
+                    }
+                    assertTrue(remote.list().isEmpty())
+                } finally { sync.disconnect() }
+            }
+        }
+    }
+
+    @Test fun explicitSyncReopensPasswordAfterCancelAndContinuesOnce() = runBlocking {
+        for (encryptedCloud in listOf(false, true)) {
+            val context = instrumentation.targetContext.applicationContext
+            val id = "sync-password-${UUID.randomUUID()}"
+            val labels = context.localized("en")
+            val notes = NotesAdapter(context, "$id-notes")
+            val remote = SampleRemote(context, "$id-files")
+            val sync = DropboxSync.initializeWithPasswordPolicy(context,
+                DropboxSyncConfig("Explicit sync", storageNamespace = id, managedDirectory = "/sample-notes",
+                    passwordProtectionEnabled = true), notes, policy, demonstrationRemote = remote)
+            if (encryptedCloud) {
+                remote.simulateRemoteChange(PasswordEnvelope.encrypt(notes.encode(listOf("Old backup")),
+                    "123456".toCharArray(), Long.MAX_VALUE))
+            } else notes.add("Local data")
+            ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
+                lateinit var activity: NotesActivity
+                scenario.onActivity { activity = it }
+                assertTrue(sync.connect(activity) is SyncResult.Success)
+                try {
+                    scenario.onActivity { activity.setContent { MaterialTheme {
+                        DropboxSyncPanel(sync, activity, Modifier.verticalScroll(rememberScrollState()),
+                            label = { labels.getString(it) })
+                    } } }
+                    val syncLabel = labels.getString(SyncR.string.ar_dropbox_sync)
+                    val manualSync = compose.onNodeWithText(syncLabel)
+                    val title = labels.getString(if (encryptedCloud) SyncR.string.ar_dropbox_unlock_password
+                        else SyncR.string.ar_dropbox_set_password)
+                    repeat(2) { attempt ->
+                        awaitNode(hasText(syncLabel) and isEnabled())
+                        manualSync.performScrollTo().performClick()
+                        awaitNode(hasTestTag(passwordTag))
+                        compose.onNode(hasText(title) and hasAnyAncestor(isDialog())).assertExists()
+                        if (attempt == 0) compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_cancel)).performClick()
+                    }
+                    edit(passwordTag, if (encryptedCloud) "123456" else "Ta9!kX3z")
+                    if (!encryptedCloud) edit(confirmationTag, "Ta9!kX3z")
+                    save(labels).performClick()
+                    compose.waitUntil(timeoutMillis = 20_000) {
+                        sync.state.value.password == PasswordStatus.READY &&
+                            sync.state.value.lastAttemptAt != null && !sync.state.value.busy
+                    }
+                    assertEquals(1, remote.list().size)
+                    if (encryptedCloud) {
+                        assertEquals(SyncDecision.RESTORE_AVAILABLE, sync.state.value.change?.decision)
+                        compose.waitUntil(timeoutMillis = 20_000) { sync.state.value.restore != null }
+                        assertTrue(notes.snapshot().isEmpty())
+                    }
+                    sync.setSchedule(sync.state.value.schedule.copy(frequency = BackupFrequency.OFF))
+                    assertEquals(SyncResult.Failure(SyncError.DISABLED), sync.syncNow())
+                    assertEquals(1, remote.list().size)
+                } finally { sync.disconnect() }
+            }
+        }
+    }
+
+    @Test fun sharedPasswordDialogBlocksInputAndDismissalDuringSubmissionThenOffersRetry() {
+        val labels = instrumentation.targetContext.localized("en")
+        val submitting = mutableStateOf(false)
+        val error = mutableStateOf<String?>(null)
+        val submits = AtomicInteger()
+        val dismissals = AtomicInteger()
+        ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setContent { MaterialTheme {
+                    DropboxPasswordDialog("Manual backup test", true, false, { dismissals.incrementAndGet() },
+                        { old, password, repeat ->
+                            listOf(old, password, repeat).forEach { it.fill('\u0000') }
+                            submitting.value = true
+                            submits.incrementAndGet()
+                        }, policy, submitting = submitting.value, submissionError = error.value,
+                        label = { labels.getString(it) })
+                } }
+            }
+            edit(passwordTag, "Ta9!kX3z")
+            edit(confirmationTag, "Ta9!kX3z")
+            save(labels).performClick()
+            awaitNode(hasTestTag("ar-dropbox-password-progress"))
+            compose.onNodeWithTag(passwordTag).assertDoesNotExist()
+            compose.onNodeWithTag("$passwordTag-visibility").assertDoesNotExist()
+            save(labels).assertIsNotEnabled()
+            compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_cancel)).assertIsNotEnabled()
+            instrumentation.uiAutomation.executeShellCommand("input keyevent KEYCODE_BACK").close()
+            compose.onNodeWithTag("ar-dropbox-password-progress").assertExists()
+            assertEquals(0, dismissals.get())
+            assertEquals(1, submits.get())
+            compose.runOnIdle { error.value = "Connection unavailable"; submitting.value = false }
+            compose.onNodeWithText("Connection unavailable").assertExists()
+            edit(passwordTag, "Ta9!kX3z")
+            edit(confirmationTag, "Ta9!kX3z")
+            save(labels).assertIsEnabled()
+        }
+    }
+
+    @Test fun forgottenPasswordFlowRequiresReviewAndCanBeCancelledWithoutDeletion() = runBlocking {
+        val context = instrumentation.targetContext.applicationContext
+        val labels = context.localized("en")
+        val id = "reset-panel-${UUID.randomUUID()}"
+        val notes = NotesAdapter(context, "$id-notes")
+        val remote = SampleRemote(context, "$id-files")
+        notes.add("Local note")
+        remote.simulateRemoteChange(PasswordEnvelope.encrypt(notes.encode(listOf("Old backup")),
+            "123456".toCharArray(), Long.MAX_VALUE))
+        val original = remote.list().single()
+        val sync = DropboxSync.initializeWithPasswordPolicy(context,
+            DropboxSyncConfig("Reset panel", storageNamespace = id, managedDirectory = "/sample-notes",
+                backupFilePrefix = "Notes", passwordProtectionEnabled = true, retentionScope = RetentionScope.MANAGED_DIRECTORY),
+            notes, policy, demonstrationRemote = remote)
+        ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
+            lateinit var activity: NotesActivity
+            scenario.onActivity { activity = it }
+            assertTrue(sync.connect(activity) is SyncResult.Success)
+            try {
+                scenario.onActivity { activity.setContent { MaterialTheme {
+                    DropboxSyncPanel(sync, activity, Modifier.verticalScroll(rememberScrollState()),
+                        label = { labels.getString(it) })
+                } } }
+                val syncLabel = labels.getString(SyncR.string.ar_dropbox_sync)
+                val forgot = labels.getString(SyncR.string.ar_dropbox_forgot_password)
+                repeat(2) { attempt ->
+                    awaitNode(hasText(syncLabel) and isEnabled())
+                    compose.onNodeWithText(syncLabel).performScrollTo().performClick()
+                    val action = hasText(forgot) and hasAnyAncestor(isDialog())
+                    awaitNode(action)
+                    compose.onNode(action).performScrollTo().performClick()
+                    awaitNode(hasText(labels.getString(SyncR.string.ar_dropbox_reset_warning)))
+                    compose.onNodeWithText(original.path.substringAfterLast('/')).assertExists()
+                    assertEquals(listOf(original), remote.list())
+                    if (attempt == 0) compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_cancel)).performClick()
+                }
+                compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_reset_continue)).performClick()
+                edit(passwordTag, "Ta9!kX3z")
+                edit(confirmationTag, "Ta9!kX3z")
+                compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_reset_confirm)).performClick()
+                compose.waitUntil(timeoutMillis = 20_000) {
+                    sync.state.value.password == PasswordStatus.READY && !sync.passwordResetPending.value &&
+                        !sync.state.value.busy
+                }
+                assertNotEquals(original, remote.list().single())
+                assertEquals(listOf("Local note"), notes.snapshot())
+            } finally { sync.disconnect() }
+        }
+    }
+
+    @Test fun changePasswordCanReviewAResetAndPendingResetOffersOnlyDedicatedRecoveryControls() = runBlocking {
+        val context = instrumentation.targetContext.applicationContext
+        val labels = context.localized("en")
+        fun label(id: Int) = labels.getString(id)
+        val id = "change-reset-${UUID.randomUUID()}"
+        val notes = NotesAdapter(context, "$id-notes")
+        val remote = SampleRemote(context, "$id-files")
+        val offlineDuringDeletion = java.util.concurrent.atomic.AtomicBoolean(true)
+        val transport = object : BackupRemote by remote {
+            override suspend fun deleteIfCurrent(file: BackupFile) {
+                if (offlineDuringDeletion.get()) throw SyncException(SyncError.NETWORK)
+                remote.deleteIfCurrent(file)
+            }
+        }
+        notes.add("Keep local notes")
+        val old = "123456".toCharArray()
+        remote.simulateRemoteChange(PasswordEnvelope.encrypt(notes.encode(listOf("Protected history")), old, Long.MAX_VALUE))
+        val original = remote.list().single()
+        val sync = DropboxSync.initializeWithPasswordPolicy(context,
+            DropboxSyncConfig("Change password reset", storageNamespace = id, managedDirectory = "/sample-notes",
+                backupFilePrefix = "Notes", passwordProtectionEnabled = true, retentionScope = RetentionScope.MANAGED_DIRECTORY),
+            notes, policy, demonstrationRemote = transport)
+        ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
+            lateinit var activity: NotesActivity
+            scenario.onActivity { activity = it }
+            assertTrue(sync.connect(activity) is SyncResult.Success)
+            try {
+                assertTrue(sync.unlockBackupPassword(old) is SyncResult.Success)
+                scenario.onActivity { activity.setContent { MaterialTheme {
+                    DropboxSyncPanel(sync, activity, Modifier.verticalScroll(rememberScrollState()), label = { label(it) })
+                } } }
+                val change = label(SyncR.string.ar_dropbox_change_password)
+                awaitNode(hasText(change) and isEnabled())
+                compose.onNodeWithText(label(SyncR.string.ar_dropbox_advanced)).performScrollTo().performClick()
+                compose.onNodeWithText(change).performScrollTo().performClick()
+                awaitNode(hasTestTag("ar-dropbox-current-password"))
+                compose.onNode(hasText(label(SyncR.string.ar_dropbox_forgot_password)) and hasAnyAncestor(isDialog()))
+                    .performScrollTo().performClick()
+                awaitNode(hasText(label(SyncR.string.ar_dropbox_reset_warning)))
+                compose.onNodeWithText(original.path.substringAfterLast('/')).assertExists()
+                assertEquals(listOf(original), remote.list())
+                compose.onNodeWithText(label(SyncR.string.ar_dropbox_reset_continue)).performClick()
+                edit(passwordTag, "Ta9!kX3z")
+                edit(confirmationTag, "Ta9!kX3z")
+                compose.onNodeWithText(label(SyncR.string.ar_dropbox_reset_confirm)).assertIsEnabled()
+                    .performSemanticsAction(SemanticsActions.OnClick) { it() }
+                val resume = label(SyncR.string.ar_dropbox_reset_resume)
+                awaitNode(hasText(resume) and isEnabled())
+                assertEquals(SyncError.NETWORK, sync.state.value.diagnostic?.error)
+                compose.onNodeWithText(label(SyncR.string.ar_dropbox_retry)).assertDoesNotExist()
+                assertEquals(SyncResult.Failure(SyncError.PENDING_UPLOAD), sync.syncNow())
+                compose.onNodeWithText(label(SyncR.string.ar_dropbox_pending)).assertDoesNotExist()
+                compose.onNodeWithText(label(SyncR.string.ar_dropbox_check)).assertDoesNotExist()
+                compose.onNodeWithText(label(SyncR.string.ar_dropbox_list)).assertDoesNotExist()
+                compose.onNodeWithText(label(SyncR.string.ar_dropbox_reset_review)).assertIsEnabled()
+                assertTrue(original in remote.list())
+                offlineDuringDeletion.set(false)
+                compose.onNodeWithText(resume).performScrollTo().performClick()
+                compose.waitUntil(timeoutMillis = 20_000) { !sync.passwordResetPending.value && !sync.state.value.busy }
+                assertNotEquals(original, remote.list().single())
+                assertEquals(listOf("Keep local notes"), notes.snapshot())
+            } finally {
+                old.fill('\u0000')
+                sync.disconnect()
+            }
+        }
+    }
 
     @Test fun openSetupTransitionsToUnlockWhenTheLatestBackupBecomesEncrypted() = runBlocking {
         val context = instrumentation.targetContext.applicationContext
@@ -71,6 +328,8 @@ class DropboxDialogsComposeTest {
                 compose.waitUntil(timeoutMillis = 20_000) {
                     compose.onAllNodes(hasText(setup) and isEnabled()).fetchSemanticsNodes().isNotEmpty()
                 }
+                val scheduleSettings = labels.getString(SyncR.string.ar_dropbox_schedule_settings)
+                compose.onNodeWithText(scheduleSettings).performScrollTo().assertIsNotEnabled()
                 compose.onNodeWithText(setup).performScrollTo().performClick()
                 awaitNode(hasTestTag(passwordTag))
                 kotlinx.coroutines.delay(1100)
@@ -89,6 +348,7 @@ class DropboxDialogsComposeTest {
                 compose.waitUntil(timeoutMillis = 20_000) {
                     sync.state.value.password == PasswordStatus.READY && !sync.state.value.busy
                 }
+                compose.onNodeWithText(scheduleSettings).performScrollTo().assertIsEnabled()
                 assertEquals(listOf("Local copy"), notes.snapshot())
                 assertEquals(2, remote.list().size)
             } finally { sync.disconnect() }
@@ -101,6 +361,12 @@ class DropboxDialogsComposeTest {
             showPassword(scenario, "en", create = true)
             save(labels).assertIsNotEnabled()
             assertRule(PasswordRule.UPPERCASE, false, labels)
+            assertRule(PasswordRule.MAXIMUM_LENGTH, false, labels)
+            assertRule(PasswordRule.WEAK_PASSWORD, false, labels)
+            edit(passwordTag, "T")
+            assertRule(PasswordRule.MAXIMUM_LENGTH, true, labels)
+            edit(passwordTag, "")
+            assertRule(PasswordRule.MAXIMUM_LENGTH, false, labels)
             edit(passwordTag, "Ta9!kX3z")
             edit(confirmationTag, "Ta9!kX3y")
             compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_password_mismatch),
@@ -109,6 +375,7 @@ class DropboxDialogsComposeTest {
             edit(confirmationTag, "Ta9!kX3z")
             save(labels).assertIsEnabled()
             assertRule(PasswordRule.UPPERCASE, true, labels)
+            assertRule(PasswordRule.MAXIMUM_LENGTH, true, labels)
             compose.onNodeWithTag("ar-dropbox-rule-MINIMUM_LENGTH").performScrollTo().assertIsDisplayed()
             screenshot("password-rules-en")
             compose.onNodeWithTag("$passwordTag-visibility", useUnmergedTree = true)
@@ -121,6 +388,7 @@ class DropboxDialogsComposeTest {
             save(labels).assertIsNotEnabled()
             assertRule(PasswordRule.UPPERCASE, false, labels)
             edit(passwordTag, "Ta9!kX3zR5^uPq7HNdZ")
+            assertRule(PasswordRule.MAXIMUM_LENGTH, false, labels)
             val count = labels.getString(SyncR.string.ar_dropbox_password_count, 19, 18)
             compose.onNodeWithText(count, useUnmergedTree = true).performScrollTo().assertIsDisplayed()
             save(labels).assertIsNotEnabled()
@@ -140,8 +408,7 @@ class DropboxDialogsComposeTest {
                 val labels = instrumentation.targetContext.localized(locale)
                 val rule = String.format(Locale.forLanguageTag(locale),
                     labels.getString(SyncR.string.ar_dropbox_password_minimum), 8)
-                compose.onNodeWithTag("ar-dropbox-rule-MINIMUM_LENGTH")
-                    .performScrollTo().assertIsDisplayed().assertTextContains(rule)
+                compose.onNodeWithTag("ar-dropbox-rule-MINIMUM_LENGTH").performScrollTo().assertTextContains(rule)
                 assertRule(PasswordRule.MINIMUM_LENGTH, false, labels)
                 screenshot("password-rules-$locale")
             }

@@ -64,6 +64,7 @@
     <string name="ar_dropbox_advanced">மேலும் காப்புப்பிரதி செயல்கள்</string>
     <string name="ar_dropbox_hide_advanced">காப்புப்பிரதி செயல்களை மறை</string>
     <string name="ar_dropbox_progress">Dropbox செயல் நடைபெறுகிறது</string>
+    <string name="ar_dropbox_password_validating">கடவுச்சொல்லைச் சரிபார்த்து காப்புப்பிரதியைத் தயாரிக்கிறது. காத்திருக்கவும்.</string>
     <string name="ar_dropbox_authorizing">Dropbox அங்கீகாரத்திற்காகக் காத்திருக்கிறது</string>
     <string name="ar_dropbox_last_success">கடைசி வெற்றிகரமான ஒத்திசைவு</string>
     <string name="ar_dropbox_local_changes">உள்ளூர் மாற்றங்கள் நிலுவையில் உள்ளன</string>
@@ -133,4 +134,21 @@
     <string name="ar_dropbox_unlock_password">குறியாக்கப்பட்ட காப்புப்பிரதியைத் திற</string>
     <string name="ar_dropbox_password_setup_reason">புதிய Dropbox காப்புப்பிரதிகளைக் குறியாக்கக் கடவுச்சொல் தேவை.</string>
     <string name="ar_dropbox_password_required_status">காப்புப்பிரதிக் கடவுச்சொல் தேவை</string>
+    <string name="ar_dropbox_forgot_password">கடவுச்சொல் மறந்துவிட்டதா?</string>
+    <string name="ar_dropbox_reset_title">காப்புப்பிரதிக் கடவுச்சொல்லை மீட்டமை</string>
+    <string name="ar_dropbox_reset_warning">பார்வையிட்ட Dropbox காப்புப்பிரதிகள் நிரந்தரமாக நீக்கப்படும். அவற்றிலுள்ள தரவை இனி அணுக முடியாது. அசல் கடவுச்சொல் இருந்தால் அதைப் பயன்படுத்தி மீட்டெடுக்கவும்.</string>
+    <string name="ar_dropbox_reset_keep_local">சாதனத்திலுள்ள தரவு அப்படியே இருக்கும். பார்வையிட்ட காப்புப்பிரதிகளை நீக்கும் முன் புதிய குறியாக்கப்பட்ட மீட்புப் பிரதி சரிபார்க்கப்படும்.</string>
+    <string name="ar_dropbox_reset_empty">இந்தச் சாதனத்தில் காப்பெடுக்கத் தரவு இல்லை. மாற்றுப் பிரதி உருவாக்காமல் பார்வையிட்ட Dropbox காப்புப்பிரதிகள் நீக்கப்படும்.</string>
+    <string name="ar_dropbox_reset_confirm">கடவுச்சொல் மீட்டமைப்பை உறுதிசெய்</string>
+    <string name="ar_dropbox_reset_continue">புதிய கடவுச்சொல் அமைக்கத் தொடரவும்</string>
+    <string name="ar_dropbox_reset_pending">காப்புப்பிரதிக் கடவுச்சொல் மீட்டமைப்பு முடியவில்லை</string>
+    <string name="ar_dropbox_reset_resume">கடவுச்சொல் மீட்டமைப்பைத் தொடர்</string>
+    <string name="ar_dropbox_reset_review">Dropbox கோப்புகளை மீண்டும் பார்வையிடு</string>
+    <string name="ar_dropbox_password_uploading">குறியாக்கப்பட்ட காப்புப்பிரதி பதிவேற்றப்படுகிறது…</string>
+    <string name="ar_dropbox_password_preparing">காப்புப்பிரதி தயாரிக்கப்பட்டுச் சரிபார்க்கப்படுகிறது…</string>
+    <string name="ar_dropbox_reset_removing">பார்வையிட்ட Dropbox காப்புப்பிரதிகள் நீக்கப்படுகின்றன…</string>
+    <string name="ar_dropbox_reset_changed">Dropbox கோப்புகள் மாறிவிட்டன. தொடரும் முன் தற்போதைய கோப்புகளைப் பார்வையிடவும்.</string>
+    <string name="ar_dropbox_reset_failed">கடவுச்சொல் மீட்டமைப்பை முடிக்க முடியவில்லை. இணைப்பு கிடைத்ததும் மீண்டும் முயலவும்.</string>
+    <string name="ar_dropbox_reset_no_files_backup">நீக்க வேண்டிய நிர்வகிக்கப்பட்ட Dropbox காப்புப்பிரதிகள் இல்லை. இந்தச் சாதனத்தின் புதிய குறியாக்கப்பட்ட காப்புப்பிரதி உருவாக்கப்பட்டுச் சரிபார்க்கப்படும்.</string>
+    <string name="ar_dropbox_reset_no_files_password">நீக்க வேண்டிய நிர்வகிக்கப்பட்ட Dropbox காப்புப்பிரதிகள் இல்லை. புதிய கடவுச்சொல் எதிர்காலக் காப்புப்பிரதிகளைப் பாதுகாக்கும்.</string>
 </resources>

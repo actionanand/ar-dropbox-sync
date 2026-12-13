@@ -121,6 +121,7 @@ class BackupEngine<T : Any>(
         }
         val targetPassword = newPassword ?: password
         val logical = fingerprint(inspection.local)
+        checkpoint(SyncStage.VERIFYING)
         return withPayload(inspection.local, logical, targetPassword) { size, hash, upload ->
             val name = if (config.singleBackupMode) config.fixedBackupName else
                 "${config.backupFilePrefix}-${System.currentTimeMillis()}-${UUID.randomUUID()}.${config.backupFileExtension}"
@@ -157,10 +158,11 @@ class BackupEngine<T : Any>(
             BackupOutcome(ChangeCheck(decision, uploaded), uploaded, cleanupWarning)        }
     }
 
-    private suspend fun withPayload(
+    private suspend fun <R> withPayload(
         snapshot: T, logical: String, password: CharArray?,
-        action: suspend (Long, String, suspend (PendingBackup, BackupFile?) -> BackupFile) -> BackupOutcome,
-    ): BackupOutcome {
+        resumable: Boolean = true,
+        action: suspend (Long, String, suspend (PendingBackup, BackupFile?) -> BackupFile) -> R,
+    ): R {
         val transport = remote as? FileBackupRemote
         if (adapter is FileBackupDataAdapter<T>) {
             if (transport == null) fail(SyncError.CAPACITY_OR_ADAPTER)
@@ -177,7 +179,7 @@ class BackupEngine<T : Any>(
                             coroutine.ensureActive()
                             active()
                         }
-                        submitFile(transport, encrypted, action)
+                        submitFile(transport, encrypted, resumable, action)
                     }
                 }
                 if (password != null) {
@@ -186,7 +188,7 @@ class BackupEngine<T : Any>(
                     validateArraySize(encrypted.size.toLong())
                     file.writeBytes(encrypted)
                 }
-                submitFile(transport, file, action)
+                submitFile(transport, file, resumable, action)
             }
         }
         val data = adapter.encode(snapshot)
@@ -199,15 +201,151 @@ class BackupEngine<T : Any>(
         }
     }
 
-    private suspend fun submitFile(transport: FileBackupRemote, file: java.io.File,
-        action: suspend (Long, String, suspend (PendingBackup, BackupFile?) -> BackupFile) -> BackupOutcome,
-    ): BackupOutcome {
+    private suspend fun <R> submitFile(transport: FileBackupRemote, file: java.io.File, resumable: Boolean,
+        action: suspend (Long, String, suspend (PendingBackup, BackupFile?) -> BackupFile) -> R,
+    ): R {
         validateSize(file.length())
         return action(file.length(), hashFile(file)) { pending, replaced ->
-            if (transport is RecoverableFileBackupRemote) transport.uploadPending(pending, file)
+            if (resumable && transport is RecoverableFileBackupRemote) transport.uploadPending(pending, file)
             else if (replaced == null) transport.uploadNew(pending.path, file) else transport.replaceIfCurrent(replaced, file)
         }
     }
+
+    /** Review only exact revisions in the configured filename identity and retention scope. */
+    suspend fun reviewPasswordReset(previous: PasswordResetState? = null): PasswordResetState {
+        val history = journal.read()
+        if (history.pending != null) fail(SyncError.PENDING_UPLOAD)
+        val files = list()
+        val found = previous?.let { reset -> files.singleOrNull { it.path.equals(reset.recoveryPath, ignoreCase = true) } }
+        val recovery = found?.takeIf { file ->
+            previous?.attempted?.let { attempt ->
+                file.path.equals(attempt.path, ignoreCase = true) && file.size == attempt.size &&
+                    file.contentHash == attempt.hash && (previous.recovery == null || previous.recovery == file)
+            } == true
+        }
+        // If an upload completed after a lost response with a different receipt, or a verified
+        // recovery revision changed, the renewed review needs a different recovery path.
+        val reuseAttempt = previous != null && (recovery != null || (found == null && previous.recovery == null))
+        val attempt = previous?.attempted.takeIf { reuseAttempt }
+        val recoveryPath = previous?.recoveryPath.takeIf { reuseAttempt } ?:
+            "${config.dropboxDirectory}/${config.backupFilePrefix}-${System.currentTimeMillis()}-${UUID.randomUUID()}" +
+                ".${config.backupFileExtension}"
+        val owned = history.owned.toSet()
+        val candidates = files.filter { file ->
+            file != recovery && config.isManagedBackupPath(file.path) &&
+                (file in owned || (config.retentionScope == RetentionScope.MANAGED_DIRECTORY && recognizedResetBackup(file)))
+        }
+        if (files.isNotEmpty() && candidates.isEmpty() && previous == null) fail(SyncError.INVALID_SELECTION)
+        val empty = recovery == null && adapter.isEmpty(validated(adapter.snapshot()))
+        // A reset without a recovery copy cannot leave a protected head outside its deletion scope.
+        if (empty && files.any { config.isManagedBackupPath(it.path) && it !in candidates })
+            fail(SyncError.INVALID_SELECTION)
+        return PasswordResetState(files, candidates, recoveryPath, empty, attempt, previous?.recovery.takeIf { reuseAttempt })
+            .withVerifiedDeletions(previous?.verifiedDeletions.orEmpty())
+    }
+
+    private suspend fun recognizedResetBackup(file: BackupFile): Boolean = try {
+        decode(file, null)
+        true
+    } catch (error: SyncException) {
+        when (error.error) {
+            SyncError.PASSWORD_REQUIRED -> true
+            SyncError.INVALID_BACKUP, SyncError.TOO_LARGE -> false
+            else -> throw error
+        }
+    }
+
+    /** Every mutation has an exact persisted intent before it is sent to the provider. */
+    suspend fun resetPassword(
+        initial: PasswordResetState, password: CharArray, persist: (PasswordResetState) -> Unit,
+    ): PasswordResetOutcome {
+        var state = initial
+        fun record(next: PasswordResetState, removed: BackupFile? = null) {
+            active()
+            val recorded = next.withVerifiedDeletions(state.verifiedDeletions + listOfNotNull(removed))
+            persist(recorded)
+            state = recorded
+        }
+        var files = list()
+        val recoveryOnRemote = files.singleOrNull { it.path.equals(state.recoveryPath, ignoreCase = true) }
+        // Reconcile only the one persisted operation whose response may have been lost.
+        if (!state.emptyLocal && state.recovery == null && recoveryOnRemote != null) {
+            val attempt = state.attempted ?: fail(SyncError.REMOTE_CHANGED)
+            requireReceipt(attempt, recoveryOnRemote)
+            if (files.filterNot { it == recoveryOnRemote } != state.reviewed.filterNot { it == recoveryOnRemote })
+                fail(SyncError.REMOTE_CHANGED)
+            verifyPasswordResetRecovery(recoveryOnRemote, attempt, password)
+            record(state.copy(reviewed = files, recovery = recoveryOnRemote))
+        }
+        val deleting = state.deleting
+        if (deleting != null && files == state.reviewed - deleting) {
+            record(state.copy(reviewed = files, candidates = state.candidates - deleting, deleting = null), deleting)
+        }
+        if (files != state.reviewed) fail(SyncError.REMOTE_CHANGED)
+        if (state.emptyLocal) {
+            if (!adapter.isEmpty(validated(adapter.snapshot()))) fail(SyncError.LOCAL_CHANGED)
+        } else if (state.recovery == null) {
+            val snapshot = validated(adapter.snapshot())
+            if (adapter.isEmpty(snapshot)) fail(SyncError.LOCAL_CHANGED)
+            val logical = fingerprint(snapshot)
+            checkpoint(SyncStage.VERIFYING)
+            withPayload(snapshot, logical, password, resumable = false) { size, hash, upload ->
+                if (list() != state.reviewed) fail(SyncError.REMOTE_CHANGED)
+                if (fingerprint(validated(adapter.snapshot())) != logical) fail(SyncError.LOCAL_CHANGED)
+                val attempt = PendingBackup(state.recoveryPath, hash, size, logical, emptyList())
+                record(state.copy(attempted = attempt))
+                checkpoint(SyncStage.UPLOADING)
+                val receipt = upload(attempt, null)
+                requireReceipt(attempt, receipt)
+                verifyPasswordResetRecovery(receipt, attempt, password)
+                files = list()
+                if (files.filterNot { it == receipt } != state.reviewed || receipt !in files)
+                    fail(SyncError.REMOTE_CHANGED)
+                record(state.copy(reviewed = files, recovery = receipt))
+            }
+        } else {
+            verifyPasswordResetRecovery(requireNotNull(state.recovery), requireNotNull(state.attempted), password)
+        }
+        for (file in state.candidates.asReversed()) {
+            if (file !in state.reviewed || !config.isManagedBackupPath(file.path) || file == state.recovery ||
+                (config.retentionScope == RetentionScope.OWNED_ONLY && file !in journal.read().owned))
+                fail(SyncError.INVALID_SELECTION)
+            checkpoint(SyncStage.RETENTION)
+            if (list() != state.reviewed) fail(SyncError.REMOTE_CHANGED)
+            if (state.emptyLocal && !adapter.isEmpty(validated(adapter.snapshot()))) fail(SyncError.LOCAL_CHANGED)
+            record(state.copy(deleting = file))
+            remote.deleteIfCurrent(file)
+            files = list()
+            if (files != state.reviewed - file) fail(SyncError.REMOTE_CHANGED)
+            record(state.copy(reviewed = files, candidates = state.candidates - file, deleting = null), file)
+        }
+        if (list() != state.reviewed) fail(SyncError.REMOTE_CHANGED)
+        return PasswordResetOutcome(state.recovery)
+    }
+
+    private suspend fun verifyPasswordResetRecovery(file: BackupFile, attempt: PendingBackup, password: CharArray) {
+        checkpoint(SyncStage.VERIFYING)
+        if (!isEncrypted(file) || fingerprint(decode(file, password)) != attempt.fingerprint)
+            fail(SyncError.INVALID_BACKUP)
+    }
+
+    /** Publish the new baseline only after the reset has finished its reviewed remote operations. */
+    fun finishPasswordReset(state: PasswordResetState) {
+        val recovery = state.recovery
+        val history = journal.read()
+        val resolved = state.verifiedDeletions.flatMap(::contestMarkers).toSet()
+        val stillPresent = state.reviewed.flatMap(::contestMarkers).toSet()
+        save(JournalState(
+            baseline = recovery?.let { state.attempted?.fingerprint },
+            lastSuccessAt = recovery?.let { System.currentTimeMillis() },
+            owned = (history.owned.filter { it in state.reviewed } + listOfNotNull(recovery)).distinct(),
+            remoteToken = remoteToken(state.reviewed),
+            contestedUploads = history.contestedUploads - (resolved - stillPresent),
+        ))
+    }
+
+    private fun contestMarkers(file: BackupFile) =
+        listOf(file.id, "path:" + file.path.lowercase(java.util.Locale.ROOT))
 
     suspend fun preview(file: BackupFile, password: CharArray?): PreparedRestore<T> {
         val files = list()

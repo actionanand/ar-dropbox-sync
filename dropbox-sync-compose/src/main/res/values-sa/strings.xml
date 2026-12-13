@@ -64,6 +64,7 @@
     <string name="ar_dropbox_advanced">अधिकाः सुरक्षाप्रतिलिपिक्रियाः</string>
     <string name="ar_dropbox_hide_advanced">सुरक्षाप्रतिलिपिक्रियाः गोपयन्तु</string>
     <string name="ar_dropbox_progress">Dropbox-क्रिया प्रचलति</string>
+    <string name="ar_dropbox_password_validating">कूटशब्दस्य परीक्षणं सुरक्षाप्रतिलिपेः सज्जीकरणं च प्रचलति। कृपया प्रतीक्षताम्।</string>
     <string name="ar_dropbox_authorizing">Dropbox-अनुमतेः प्रतीक्षा क्रियते</string>
     <string name="ar_dropbox_last_success">अन्तिमः सफलः समन्वयः</string>
     <string name="ar_dropbox_local_changes">स्थानीयपरिवर्तनानि समन्वयार्थम् अपेक्षितानि</string>
@@ -133,4 +134,21 @@
     <string name="ar_dropbox_unlock_password">गूढीकृतां प्रतिलिपिम् उद्घाटयन्तु</string>
     <string name="ar_dropbox_password_setup_reason">नूतनानां Dropbox सुरक्षाप्रतिलिपीनां गूढीकरणाय कूटशब्दः आवश्यकः।</string>
     <string name="ar_dropbox_password_required_status">सुरक्षाप्रतिलिप्याः कूटशब्दः आवश्यकः</string>
+    <string name="ar_dropbox_forgot_password">कूटशब्दः विस्मृतः किम्?</string>
+    <string name="ar_dropbox_reset_title">प्रतिलिपिकूटशब्दं पुनः स्थापयतु</string>
+    <string name="ar_dropbox_reset_warning">परीक्षिताः Dropbox प्रतिलिपयः स्थायिरूपेण विलोपयिष्यन्ते। तासां दत्तांशाः पुनः प्राप्तुं न शक्यन्ते। मूलकूटशब्दः उपलब्धः चेत् तेन पुनःस्थापनं करोतु।</string>
+    <string name="ar_dropbox_reset_keep_local">स्थानीयदत्तांशाः उपकरणे अवशिष्यन्ते। परीक्षितानां प्रतिलिपीनां विलोपनात् पूर्वं नूतना गूढीकृता प्रतिलिपिः सत्यापयिष्यते।</string>
+    <string name="ar_dropbox_reset_empty">अस्मिन् उपकरणे प्रतिलिप्यर्थं दत्तांशाः न सन्ति। नूतनप्रतिलिपिं विना परीक्षिताः Dropbox प्रतिलिपयः विलोपयिष्यन्ते।</string>
+    <string name="ar_dropbox_reset_confirm">कूटशब्दपुनःस्थापनं पुष्णातु</string>
+    <string name="ar_dropbox_reset_continue">नूतनकूटशब्दार्थम् अग्रे गच्छतु</string>
+    <string name="ar_dropbox_reset_pending">प्रतिलिपिकूटशब्दस्य पुनःस्थापनम् अपूर्णम्</string>
+    <string name="ar_dropbox_reset_resume">कूटशब्दपुनःस्थापनम् अनुवर्तयतु</string>
+    <string name="ar_dropbox_reset_review">Dropbox सञ्चिकाः पुनः परीक्षताम्</string>
+    <string name="ar_dropbox_password_uploading">गूढीकृता प्रतिलिपिः प्रेष्यते…</string>
+    <string name="ar_dropbox_password_preparing">प्रतिलिपिः सज्जीक्रियते सत्याप्यते च…</string>
+    <string name="ar_dropbox_reset_removing">परीक्षिताः Dropbox प्रतिलिपयः विलोप्यन्ते…</string>
+    <string name="ar_dropbox_reset_changed">Dropbox सञ्चिकाः परिवर्तिताः। अग्रे गमनात् पूर्वं वर्तमानसञ्चिकाः परीक्षताम्।</string>
+    <string name="ar_dropbox_reset_failed">कूटशब्दपुनःस्थापनं सम्पन्नं नाभवत्। सम्पर्के सति पुनः प्रयतताम्।</string>
+    <string name="ar_dropbox_reset_no_files_backup">विलोपनीयाः प्रबन्धिताः Dropbox प्रतिलिपयः न सन्ति। अस्य उपकरणस्य नूतना गूढीकृता प्रतिलिपिः निर्माय सत्यापयिष्यते।</string>
+    <string name="ar_dropbox_reset_no_files_password">विलोपनीयाः प्रबन्धिताः Dropbox प्रतिलिपयः न सन्ति। नूतनः कूटशब्दः भाविप्रतिलिपीः रक्षिष्यति।</string>
 </resources>

@@ -1,5 +1,99 @@
 # Validation history
 
+## 1.2.1 reset follow-up at `3afc935`
+
+Regression coverage opens **Forgot password?** from the Change password
+dialog using a verified account with a working stored password. The test
+confirms the reset, interrupts deletion, and verifies that the panel offers
+**Resume password reset** and **Review Dropbox files again** while hiding the
+ordinary retry, abandonment, and backup inspection controls.
+
+The empty-list tests verify policy and confirmation, an authenticated recovery
+copy when local data exists, and password setup without an upload when both
+sides are empty. Separate tests reject nonempty listings with no eligible files.
+Journal tests cover verified deletions after a lost response, evidence surviving
+re-review and Android storage, and preservation of unresolved markers for
+retained files and reused paths.
+
+| Check | Result |
+| --- | --- |
+| JVM | 89 passed across core, crypto, and Android. |
+| Android API 26 | All 7 native and 25 sample cases passed, including the isolated retry of the existing setup-prompt accessibility case. |
+| Android API 35 | All 7 native and 25 sample cases passed, including isolated retries of the two existing accessibility cases after dismissing an unrelated Google Messages ANR overlay. |
+| Build and lint | Debug, R8-minified release, and instrumentation APKs built. Debug and release lint reported zero errors. |
+| Localization and whitespace | All 151 keys matched across English, Tamil, and Sanskrit. `git diff --check` passed. |
+
+The public JVM descriptor check preserved the existing reset state, outcome,
+and engine members, including the original reset state constructor and copy.
+The run logs use the `recovery-edge-` prefix under `.gradle/ar-toolchain`.
+Live Dropbox reset and concurrent-device validation remain release gates.
+
+## 1.2.1 password setup and recovery
+
+The starting checkout was `804423b` on `fix/password-setup-recovery`.
+The crash was reproduced on an API 26 emulator inside the LocalTell debug
+host using the published 1.2.0 Compose AAR and LocalTell's own Material3
+runtime. The test connected the real panel to a synthetic account, left the
+backup password unset, and opened Schedule and network settings.
+
+```text
+FATAL EXCEPTION: main
+Process: com.actionanand.localtell.app.debug
+java.lang.NoSuchMethodError: No static method ExposedDropdownMenuBox(...)V
+  in androidx.compose.material3.ExposedDropdownMenu_androidKt
+  at com.actionanand.ar.dropboxsync.compose.DropboxDialogsKt.Choice(DropboxDialogs.kt:139)
+  at com.actionanand.ar.dropboxsync.compose.DropboxDialogsKt.DropboxScheduleDialog$lambda$22(DropboxDialogs.kt:74)
+```
+
+The experimental Material3 selector had a different binary signature in the
+host runtime. Password gating prevented the affected path before setup.
+Opening it after setup still required replacing the selector. The replacement
+uses stable observable selections in the dialog's scrollable content. The
+panel scopes localized resources without replacing the Android window context.
+The isolated LocalTell debug harness passed schedule, time and network
+selection in English, Tamil and Sanskrit on API 26 and API 35 using the fix
+and its original Material3 runtime.
+
+Minified testing exposed a separate startup failure. The R8 stack retraced
+to `Room.getGeneratedImplementation` calling the no-argument
+`WorkDatabase_Impl` constructor. The Android library now keeps that
+constructor. The corrected minified sample APK launched normally on both
+emulators. The separately shrunk instrumentation runner failed to load shared
+AndroidX tracing and Kotlin classes. The minified regression therefore used
+Android UI automation against an isolated LocalTell APK with the real panel,
+without loading the instrumentation runner in the app process.
+
+| Check | Result |
+| --- | --- |
+| JVM | 85 passed across core, crypto and Android. |
+| Debug instrumentation | 7 native library tests and 23 sample tests passed on each of API 26 and API 35. The sample matrix covers English, Tamil and Sanskrit with light and dark themes. |
+| Debug and release lint and assembly | Passed for both Android library modules and the sample. R8 ran for the sample release. |
+| Minified LocalTell runtime | All 12 combinations of API 26 or 35, English or Tamil or Sanskrit, and light or dark passed. The test opened the actual settings dialog after authentication, saved Wi-Fi, reopened it, and verified the selection. |
+| Resource key audit | 149 keys in each of English, Tamil and Sanskrit. |
+| Git whitespace | Passed. |
+
+JVM regressions cover a lost upload response, a lost conditional-delete
+response, a revised remote file, a replaced recovery point, an empty device,
+fixed-name safety, ownership and pending uploads. Android tests exercise an
+actual Android Keystore record reopened through a fresh store instance. The
+sample uses real Compose dialogs and synthetic Dropbox transport for the
+explicit Sync now retry, legacy unlock, restore review, progress, keyboard
+and confirmed reset flows.
+
+The API surface comparison preserved prior public members of `DropboxSync`,
+`DropboxDialogsKt` and `DropboxSyncPanelKt`. The loader uses host theme colors
+and displays stationary arcs when animations are disabled. [Loader inspiration](https://cssloaders.github.io/#circle)
+
+The baseline Logcat, instrumentation results and minified runtime UI logs are
+under `.gradle/ar-toolchain/recovery-*.log`. The reproduction used isolated
+APK builds and synthetic Dropbox transports.
+
+Live validation requires an isolated Dropbox account and managed folder.
+Exercise OAuth, interruption after a conditional delete, and a second device
+changing a reviewed revision while reset is pending. Verify the new encrypted
+copy independently, confirm unrelated files and the local database survive,
+and run a representative signed LocalTell upgrade before release.
+
 ## 1.2.0 candidate
 
 ### Hosted API 35 follow-up

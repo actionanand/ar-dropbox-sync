@@ -45,7 +45,7 @@ class DropboxDialogsDeviceTest {
     private val policy = PasswordPolicy(8, 18, requireUppercase = true, requireLowercase = true,
         requireNumber = true, requireSpecialCharacter = true, rejectWeakPasswords = true)
 
-    @Test fun manualSyncPromptsOnceAfterSetupIsDismissed() = runBlocking {
+    @Test fun explicitSyncReopensThePromptAfterDismissal() = runBlocking {
         ui.serviceInfo = ui.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS }
         val context = instrumentation.targetContext.applicationContext
         val id = "setup-dismissible-${UUID.randomUUID()}"
@@ -77,8 +77,8 @@ class DropboxDialogsDeviceTest {
                 await { true.takeIf { textOnce("Cancel") == null } }
                 hideKeyboard()
                 assertTrue(panelAction("Sync now", toEnd = true).performAction(AccessibilityNodeInfo.ACTION_CLICK))
-                await { true.takeIf { sync.state.value.diagnostic?.error == SyncError.SETUP_REQUIRED && !sync.state.value.busy } }
-                assertNull(textOnce("Cancel"))
+                assertTrue(clickable(text("Cancel")).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                await { true.takeIf { textOnce("Cancel") == null } }
                 assertTrue(remote.list().isEmpty())
                 assertTrue(panelAction("Set backup password", toEnd = false).performAction(AccessibilityNodeInfo.ACTION_CLICK))
                 await {

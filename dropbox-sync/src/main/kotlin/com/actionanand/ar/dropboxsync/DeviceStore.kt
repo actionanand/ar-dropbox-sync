@@ -113,7 +113,9 @@ internal class DeviceStore(private val context: Context, private val scope: Stri
     }
 
     fun password(account: String, pending: Boolean = false): CharArray? =
-        readSecret((if (pending) "rotation-" else "password-") + account)?.let { bytes ->
+        readPassword((if (pending) "rotation-" else "password-") + account)
+
+    private fun readPassword(name: String): CharArray? = readSecret(name)?.let { bytes ->
         try {
             val decoded = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes))
             CharArray(decoded.remaining()).also(decoded::get).also {
@@ -124,15 +126,57 @@ internal class DeviceStore(private val context: Context, private val scope: Stri
         }
     }
 
-    fun savePassword(account: String, password: CharArray, pending: Boolean = false) {
+    fun savePassword(account: String, password: CharArray, pending: Boolean = false) =
+        writePassword((if (pending) "rotation-" else "password-") + account, password)
+
+    private fun writePassword(name: String, password: CharArray) {
         val encoded = Charsets.UTF_8.newEncoder().encode(CharBuffer.wrap(password))
         val bytes = ByteArray(encoded.remaining()).also(encoded::get)
         try {
-            writeSecret((if (pending) "rotation-" else "password-") + account, bytes)
+            writeSecret(name, bytes)
         } finally {
             bytes.fill(0)
             if (encoded.hasArray()) encoded.array().fill(0)
         }
+    }
+
+    fun resetPassword(account: String): CharArray? = readPassword("reset-password-$account")
+    fun saveResetPassword(account: String, password: CharArray) = writePassword("reset-password-$account", password)
+
+    fun passwordReset(account: String): PasswordResetState? = guarded {
+        val bytes = readBytes("reset-$account", limit = Int.MAX_VALUE) ?: return@guarded null
+        val json = JSONObject(bytes.toString(Charsets.UTF_8))
+        require(json.getInt("version") == 1)
+        val path = json.getString("path")
+        PasswordResetState(
+            reviewed = json.getJSONArray("reviewed").files(),
+            candidates = json.getJSONArray("candidates").files(),
+            recoveryPath = path,
+            emptyLocal = json.getBoolean("empty"),
+            attempted = json.optJSONObject("attempted")?.let {
+                PendingBackup(path, it.getString("hash"), it.getLong("size"), it.getString("fingerprint"), emptyList())
+            },
+            recovery = json.optJSONObject("recovery")?.file(),
+            deleting = json.optJSONObject("deleting")?.file(),
+        ).withVerifiedDeletions(json.optJSONArray("verifiedDeletions")?.files().orEmpty())
+    }
+
+    fun savePasswordReset(account: String, state: PasswordResetState) = guarded {
+        val attempt = state.attempted?.let {
+            JSONObject().put("hash", it.hash).put("size", it.size).put("fingerprint", it.fingerprint)
+        }
+        val json = JSONObject().put("version", 1).put("path", state.recoveryPath).put("empty", state.emptyLocal)
+            .put("reviewed", state.reviewed.json()).put("candidates", state.candidates.json())
+            .put("attempted", attempt).put("recovery", state.recovery?.json()).put("deleting", state.deleting?.json())
+            .put("verifiedDeletions", state.verifiedDeletions.json())
+        writeBytes("reset-$account", json.toString().toByteArray(Charsets.UTF_8), limit = Int.MAX_VALUE)
+    }
+
+    fun clearPasswordReset(account: String) = guarded {
+        val name = "reset-$account"
+        file(name).delete()
+        check(readBytes(name, limit = Int.MAX_VALUE) == null)
+        file("reset-password-$account").delete()
     }
 
     fun rotationPending(account: String): Boolean = guarded { readBytes("rotation-" + account) != null }

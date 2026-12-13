@@ -63,6 +63,7 @@
     <string name="ar_dropbox_advanced">More backup actions</string>
     <string name="ar_dropbox_hide_advanced">Hide backup actions</string>
     <string name="ar_dropbox_progress">Dropbox operation in progress</string>
+    <string name="ar_dropbox_password_validating">Validating password and preparing backup. Please wait.</string>
     <string name="ar_dropbox_authorizing">Waiting for Dropbox authorization</string>
     <string name="ar_dropbox_last_success">Last successful sync</string>
     <string name="ar_dropbox_local_changes">Local changes pending</string>
@@ -132,4 +133,21 @@
     <string name="ar_dropbox_unlock_password">Unlock encrypted backup</string>
     <string name="ar_dropbox_password_setup_reason">A password is required to encrypt new Dropbox backups.</string>
     <string name="ar_dropbox_password_required_status">Backup password required</string>
+    <string name="ar_dropbox_forgot_password">Forgot password?</string>
+    <string name="ar_dropbox_reset_title">Reset backup password</string>
+    <string name="ar_dropbox_reset_warning">This permanently removes the reviewed Dropbox backups and access to their contents. Restore with the original password if you still have it.</string>
+    <string name="ar_dropbox_reset_keep_local">Local data stays on this device. A new encrypted recovery copy will be verified before the reviewed backups are removed.</string>
+    <string name="ar_dropbox_reset_empty">This device has no data to back up. The reviewed Dropbox backups will be removed without creating a replacement.</string>
+    <string name="ar_dropbox_reset_confirm">Confirm password reset</string>
+    <string name="ar_dropbox_reset_continue">Continue to new password</string>
+    <string name="ar_dropbox_reset_pending">Backup password reset incomplete</string>
+    <string name="ar_dropbox_reset_resume">Resume password reset</string>
+    <string name="ar_dropbox_reset_review">Review Dropbox files again</string>
+    <string name="ar_dropbox_password_uploading">Uploading encrypted backup…</string>
+    <string name="ar_dropbox_password_preparing">Preparing and verifying backup…</string>
+    <string name="ar_dropbox_reset_removing">Removing reviewed Dropbox backups…</string>
+    <string name="ar_dropbox_reset_changed">Dropbox files changed. Review the current files before continuing.</string>
+    <string name="ar_dropbox_reset_failed">Password reset could not finish. Retry when the connection is available.</string>
+    <string name="ar_dropbox_reset_no_files_backup">No managed Dropbox backups need to be removed. A new encrypted backup of this device will be created and verified.</string>
+    <string name="ar_dropbox_reset_no_files_password">No managed Dropbox backups need to be removed. The new password will protect future backups.</string>
 </resources>
