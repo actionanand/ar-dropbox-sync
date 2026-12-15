@@ -1,6 +1,6 @@
 # Password protection
 
-In 1.2.0, `PasswordPolicy` optionally checks minimum and maximum length, Unicode character classes, and guessed passwords. These rules govern only newly created passwords. Unlock and restore use the original password, even when it would fail current creation rules. The library uses the exact password without normalization, trimming, or truncation. Existing ARDS wire formats and password derivation are unchanged.
+Since 1.2.0, `PasswordPolicy` optionally checks minimum and maximum length, Unicode character classes, and guessed passwords. These rules govern only newly created passwords. Unlock and restore use the original password, even when it would fail current creation rules. The library uses the exact password without normalization, trimming, or truncation. ARDS v1 and v2 retain their wire formats and password derivation.
 
 Weak-password screening also checks complete repeated patterns and weak stems with up to six predictable characters around them. Hosts can pass `weakPasswordTerms = setOf(config.appName)` when initializing `DropboxSync`. Explicit terms participate only when `rejectWeakPasswords` is enabled. A term matches the entire password or its entire stem, so unrelated text containing the term can still pass. Rotations and creation use the same rules in Compose and the native facade.
 
@@ -32,3 +32,30 @@ Rotation saves the proposed password in a separate encrypted vault record. A dur
 Setup and rotation can save pending local state with the schedule OFF. Enable manual or scheduled sync and run sync to complete the upload. A deferred rotation returns `PENDING_UPLOAD`. Setting a password also queues an encryption upgrade when the current plaintext snapshot contains identical data.
 
 Review the managed folder when a receipt cannot be verified. Abandoning a pending upload keeps remote files and discards the proposed password. A verified rotation must be reconciled through sync. Encrypted retention requires candidate eligibility under the configured retention scope and the ability to verify the retained and candidate backups with the active password. Older backups encrypted with different passwords remain protected.
+
+## Manual backups
+
+```kotlin
+import com.actionanand.ar.dropboxsync.crypto.BackupCompression
+import com.actionanand.ar.dropboxsync.crypto.PasswordEnvelope
+import com.actionanand.ar.dropboxsync.crypto.StreamingEnvelope
+
+val logicalLimit = 20L * 1024 * 1024
+val storedLimit = StreamingEnvelope.storedSize(BackupCompression.maximumStoredSize(logicalLimit))
+val encrypted = PasswordEnvelope.encrypt(
+    originalPayload, newPassword, storedLimit, compressionEnabled = true, decodedLimit = logicalLimit,
+)
+val original = when {
+    PasswordEnvelope.recognizes(selectedFileBytes) ->
+        PasswordEnvelope.decrypt(selectedFileBytes, originalPassword, storedLimit, decodedLimit = logicalLimit)
+    BackupCompression.recognizes(selectedFileBytes) ->
+        BackupCompression.decompress(selectedFileBytes, logicalLimit)
+    else -> selectedFileBytes.also { require(it.size <= logicalLimit) }
+}
+```
+
+Check the stored limit while reading from the file picker, before allocating the input array. Use `PasswordPolicy` when the user creates a password and use the original password for restore. The three-argument `PasswordEnvelope.encrypt` still writes v1. The optional compression overload writes ARDS v3 when enabled. For unencrypted writes, `BackupCompression.compress(originalPayload, storedLimit)` writes ARGZ. Keep the host extension and validate and transactionally apply the decoded application payload.
+
+The byte-array codecs return new arrays and leave inputs intact. The caller owns and clears its original payload, any returned sensitive plaintext and password arrays. For large inputs, use the stream overloads with private scratch destinations, keep ownership of the streams, and publish only after successful completion. For v3 restore, `StreamingEnvelope.decryptCompressedPayload` authenticates into private ARGZ scratch. Then use `BackupCompression.decompress` with separate stored and decoded limits. Supply a checkpoint to propagate cancellation during streaming. The one-shot v1 encryption retains its original behavior.
+
+Codec failures report `SIZE`, `MALFORMED`, `UNSUPPORTED`, `AUTHENTICATION`, `PASSWORD` or `CRYPTO` through `PasswordEnvelope.Failure`. Stream I/O and cancellation propagate separately. See the [wire format](BACKUP-PROTOCOL.md).

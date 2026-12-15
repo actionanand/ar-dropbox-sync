@@ -1,5 +1,10 @@
 package com.actionanand.ar.dropboxsync
 
+import com.actionanand.ar.dropboxsync.crypto.BackupCompression
+import com.actionanand.ar.dropboxsync.crypto.PasswordEnvelope
+import com.actionanand.ar.dropboxsync.crypto.StreamingEnvelope
+import java.io.DataInputStream
+import java.io.File
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.util.UUID
@@ -168,10 +173,14 @@ class BackupEngine<T : Any>(
             if (transport == null) fail(SyncError.CAPACITY_OR_ADAPTER)
             return withTemporary(transport) { file ->
                 adapter.encodeTo(snapshot, file)
-                validateSize(file.length())
-                if (encryptedPrefix(file) || fingerprint(validated(adapter.decodeFrom(file))) != logical)
-                    fail(SyncError.INVALID_BACKUP)
-                if (password != null && file.length() > DropboxSyncConfig.MAX_BYTES - 57) {
+                if (!config.compressionEnabled) validateSize(file.length())
+                validateDecodedSize(file.length(), compressed = config.compressionEnabled)
+                if (encryptedPrefix(file) || BackupCompression.recognizes(prefix(file)) ||
+                    fingerprint(validated(adapter.decodeFrom(file))) != logical) fail(SyncError.INVALID_BACKUP)
+                if (config.compressionEnabled) {
+                    return@withTemporary withCompressedFile(transport, file, password, resumable, action)
+                }
+                if (password != null && file.length() > DropboxSyncConfig.MAX_BYTES - PasswordEnvelope.V1_OVERHEAD_BYTES) {
                     val streaming = protection as? StreamingBackupProtection ?: fail(SyncError.CAPACITY_OR_ADAPTER)
                     val coroutine = currentCoroutineContext()
                     return@withTemporary withTemporary(transport) { encrypted ->
@@ -192,12 +201,48 @@ class BackupEngine<T : Any>(
             }
         }
         val data = adapter.encode(snapshot)
-        validateArraySize(data.size.toLong())
-        val payload = protection.encode(data, password)
+        if (!config.compressionEnabled) validateArraySize(data.size.toLong())
+        validateDecodedSize(data.size.toLong(), compressed = config.compressionEnabled)
+        val checkpoint = payloadCheckpoint()
+        val payload = if (config.compressionEnabled) {
+            if (BackupCompression.recognizes(data) || arrayEncrypted(data)) fail(SyncError.INVALID_BACKUP)
+            val storedLimit = minOf(config.effectiveMaxBackupBytes, DropboxSyncConfig.MAX_BYTES)
+            compression { if (password == null) BackupCompression.compress(data, storedLimit, checkpoint)
+                else PasswordEnvelope.encrypt(data, password, storedLimit, true, decodedLimit(true), checkpoint) }
+        } else {
+            if (BackupCompression.recognizes(data)) fail(SyncError.INVALID_BACKUP)
+            protection.encode(data, password)
+        }
         validateArraySize(payload.size.toLong())
         if (fingerprint(validated(adapter.decode(data))) != logical) fail(SyncError.INVALID_BACKUP)
-        return action(payload.size.toLong(), DropboxContentHash.of(payload)) { pending, replaced ->
+        return action(payload.size.toLong(), DropboxContentHash.of(payload.inputStream(), checkpoint)) { pending, replaced ->
             if (replaced == null) remote.uploadNew(pending.path, payload) else remote.replaceIfCurrent(replaced, payload)
+        }
+    }
+
+    private suspend fun <R> withCompressedFile(
+        transport: FileBackupRemote, source: File, password: CharArray?, resumable: Boolean,
+        action: suspend (Long, String, suspend (PendingBackup, BackupFile?) -> BackupFile) -> R,
+    ): R {
+        val checkpoint = payloadCheckpoint()
+        val limit = config.effectiveMaxBackupBytes
+        return withTemporary(transport) { frame ->
+            compression {
+                source.inputStream().use { input ->
+                    frame.outputStream().use { BackupCompression.compress(input, source.length(), it, limit, checkpoint) }
+                }
+            }
+            if (password == null) return@withTemporary submitFile(transport, frame, resumable, action)
+            withTemporary(transport) { encrypted ->
+                compression {
+                    frame.inputStream().use { input ->
+                        encrypted.outputStream().use {
+                            StreamingEnvelope.encryptCompressedPayload(input, frame.length(), it, password, limit, checkpoint)
+                        }
+                    }
+                }
+                submitFile(transport, encrypted, resumable, action)
+            }
         }
     }
 
@@ -583,7 +628,7 @@ class BackupEngine<T : Any>(
         checkpoint(SyncStage.DOWNLOADING)
         validateArraySize(file.size)
         val bytes = remote.download(file, minOf(config.effectiveMaxBackupBytes, DropboxSyncConfig.MAX_BYTES))
-        if (bytes.size.toLong() != file.size || DropboxContentHash.of(bytes) != file.contentHash) fail(SyncError.INVALID_BACKUP)
+        if (bytes.size.toLong() != file.size || DropboxContentHash.of(bytes.inputStream(), payloadCheckpoint()) != file.contentHash) fail(SyncError.INVALID_BACKUP)
         return bytes
     }
 
@@ -597,8 +642,8 @@ class BackupEngine<T : Any>(
             } else {
                 val bytes = readVerified(file)
                 // Preserve snapshots protected by a different password or protection mode.
-                if (protection.encrypted(bytes) != (password != null)) false else {
-                    validated(adapter.decode(protection.decode(bytes, password)))
+                if (arrayEncrypted(bytes) != (password != null)) false else {
+                    readDecodedArray(bytes, password)
                     true
                 }
             }
@@ -617,7 +662,7 @@ class BackupEngine<T : Any>(
         return try {
             if (adapter is FileBackupDataAdapter<T>) withVerifiedFile(file) { source ->
                 readDecodedFile(source, password)
-            } else validated(adapter.decode(protection.decode(readVerified(file), password)))
+            } else readDecodedArray(readVerified(file), password)
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
         } catch (error: SyncException) {
@@ -627,11 +672,48 @@ class BackupEngine<T : Any>(
         }
     }
 
-    private suspend fun readDecodedFile(source: java.io.File, password: CharArray?): T {
+    private suspend fun readDecodedArray(bytes: ByteArray, password: CharArray?): T {
+        val checkpoint = payloadCheckpoint()
+        val decoded = when {
+            StreamingEnvelope.recognizesCompressed(bytes) -> {
+                if (password == null) fail(SyncError.PASSWORD_REQUIRED)
+                compression { PasswordEnvelope.decrypt(bytes, password, bytes.size.toLong(), decodedLimit(true), checkpoint) }
+            }
+            BackupCompression.recognizes(bytes) -> compression { BackupCompression.decompress(bytes, decodedLimit(true), checkpoint) }
+            else -> protection.decode(bytes, password)
+        }
+        validateDecodedSize(decoded.size.toLong())
+        return validated(adapter.decode(decoded))
+    }
+
+    private suspend fun readDecodedFile(source: File, password: CharArray?): T {
         val fileAdapter = adapter as? FileBackupDataAdapter<T> ?: fail(SyncError.CAPACITY_OR_ADAPTER)
+        val header = prefix(source)
+        if (BackupCompression.recognizes(header) || StreamingEnvelope.recognizesCompressed(header)) {
+            val transport = remote as? FileBackupRemote ?: fail(SyncError.CAPACITY_OR_ADAPTER)
+            val checkpoint = payloadCheckpoint()
+            return withTemporary(transport) { plaintext ->
+                if (StreamingEnvelope.recognizesCompressed(header)) {
+                    if (password == null) fail(SyncError.PASSWORD_REQUIRED)
+                    withTemporary(transport) { frame ->
+                        compression {
+                            source.inputStream().use { input ->
+                                frame.outputStream().use {
+                                    StreamingEnvelope.decryptCompressedPayload(input, source.length(), it,
+                                        password, config.effectiveMaxBackupBytes, checkpoint)
+                                }
+                            }
+                        }
+                        decompressFile(frame, plaintext, checkpoint)
+                    }
+                } else decompressFile(source, plaintext, checkpoint)
+                validated(fileAdapter.decodeFrom(plaintext))
+            }
+        }
         val streaming = (protection as? StreamingBackupProtection)?.takeIf { it.isStreaming(source) }
         if (streaming == null) {
             decodeFileEnvelope(source, password)
+            validateDecodedSize(source.length())
             return validated(fileAdapter.decodeFrom(source))
         }
         if (password == null) fail(SyncError.PASSWORD_REQUIRED)
@@ -642,7 +724,16 @@ class BackupEngine<T : Any>(
                 coroutine.ensureActive()
                 active()
             }
+            validateDecodedSize(plaintext.length())
             validated(fileAdapter.decodeFrom(plaintext))
+        }
+    }
+
+    private fun decompressFile(frame: File, plaintext: File, checkpoint: () -> Unit) = compression {
+        frame.inputStream().use { input ->
+            plaintext.outputStream().use {
+                BackupCompression.decompress(input, it, frame.length(), decodedLimit(true), checkpoint)
+            }
         }
     }
 
@@ -660,13 +751,19 @@ class BackupEngine<T : Any>(
 
     private suspend fun isEncrypted(file: BackupFile): Boolean =
         if (adapter is FileBackupDataAdapter<T>) withVerifiedFile(file, ::encryptedPrefix)
-        else protection.encrypted(readVerified(file))
+        else arrayEncrypted(readVerified(file))
 
-    private fun encryptedPrefix(source: java.io.File): Boolean {
-        if (source.length() < 8) return false
-        val header = ByteArray(8)
-        java.io.DataInputStream(source.inputStream()).use { it.readFully(header) }
-        return protection.encrypted(header)
+    private fun arrayEncrypted(bytes: ByteArray): Boolean =
+        StreamingEnvelope.recognizesCompressed(bytes) || protection.encrypted(bytes)
+
+    private fun encryptedPrefix(source: File): Boolean {
+        val header = prefix(source)
+        return header.size >= 8 && (StreamingEnvelope.recognizesCompressed(header) ||
+            protection.encrypted(header.copyOf(8)))
+    }
+
+    private fun prefix(source: File): ByteArray = ByteArray(minOf(source.length(), 9).toInt()).also {
+        DataInputStream(source.inputStream()).use { input -> input.readFully(it) }
     }
 
     private suspend fun <R> withVerifiedFile(file: BackupFile, action: suspend (java.io.File) -> R): R {
@@ -681,8 +778,39 @@ class BackupEngine<T : Any>(
     }
 
     private suspend fun hashFile(file: java.io.File): String {
+        val checkpoint = payloadCheckpoint()
+        return file.inputStream().use { DropboxContentHash.of(it, checkpoint) }
+    }
+
+    private suspend fun payloadCheckpoint(): () -> Unit {
         val coroutine = currentCoroutineContext()
-        return file.inputStream().use { DropboxContentHash.of(it) { coroutine.ensureActive(); active() } }
+        return { coroutine.ensureActive(); active() }
+    }
+
+    private fun decodedLimit(compressed: Boolean): Long {
+        val limit = config.maxDecodedBackupBytes ?: if (compressed) {
+            minOf(config.effectiveMaxBackupBytes, 1024L * 1024 * 1024)
+        } else Long.MAX_VALUE
+        return if (adapter is FileBackupDataAdapter<T>) limit else minOf(limit, DropboxSyncConfig.MAX_BYTES)
+    }
+
+    private fun validateDecodedSize(size: Long, compressed: Boolean = false) {
+        if (adapter !is FileBackupDataAdapter<T> && size > DropboxSyncConfig.MAX_BYTES)
+            fail(SyncError.CAPACITY_OR_ADAPTER)
+        if (size > decodedLimit(compressed)) fail(SyncError.TOO_LARGE)
+    }
+
+    private inline fun <R> compression(action: () -> R): R = try {
+        action()
+    } catch (error: PasswordEnvelope.Failure) {
+        fail(when (error.reason) {
+            PasswordEnvelope.Reason.SIZE -> SyncError.TOO_LARGE
+            PasswordEnvelope.Reason.PASSWORD -> SyncError.PASSWORD_POLICY
+            PasswordEnvelope.Reason.AUTHENTICATION -> SyncError.INCORRECT_PASSWORD_OR_TAMPERED
+            PasswordEnvelope.Reason.UNSUPPORTED -> SyncError.UNSUPPORTED_ENCRYPTION
+            PasswordEnvelope.Reason.MALFORMED -> SyncError.INVALID_BACKUP
+            PasswordEnvelope.Reason.CRYPTO -> SyncError.STORAGE
+        })
     }
 
     private inline fun <R> withTemporary(transport: FileBackupRemote, action: (java.io.File) -> R): R {

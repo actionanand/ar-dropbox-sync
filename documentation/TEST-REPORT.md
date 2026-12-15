@@ -1,5 +1,50 @@
 # Validation history
 
+## 1.3.0 compression candidate
+
+Validated on `feature/optional-backup-compression` from native baseline `6056bc1` (1.2.1). The local candidate uses 1.3.0 for all four Maven modules. Maven Central returned HTTP 404 for the four 1.3.0 POM URLs at the time of the check.
+
+### Pipeline and format
+
+Plaintext file adapters previously uploaded their export directly, bypassing byte-array protection. Compression now runs in `BackupEngine.withPayload` for both adapter types. It applies to ordinary, forced and scheduled writes, rotation and reset recovery. It preserves the host encoding and fingerprint. Receipt sizes and provider hashes cover the actual stored payload. Prepared-upload recovery still compares the existing recorded bytes and remote receipt. An unchanged-data check does not create a backup when only the write flag changes.
+
+`compressionEnabled` defaults to false. `maxDecodedBackupBytes` sets a separate logical limit. ARGZ stores a versioned, length-checked single GZIP member. ARDS v3 authenticates the complete ARGZ frame before any decompressed bytes reach the adapter. Existing raw and ARDS v1/v2 data remain readable. Manual callers can opt in with the new overload of `PasswordEnvelope.encrypt` and can use `BackupCompression` for unencrypted files. [Shared wire layouts and independent fixture](BACKUP-PROTOCOL.md) · [Manual APIs](ENCRYPTION.md#manual-backups)
+
+### Verification
+
+- JDK 17, the pinned Gradle 9.5.0 distribution, Kotlin 2.4.20, AGP 9.3.1 and Android SDK 36. The distribution SHA-256 matched the wrapper pin.
+- Passed all 101 JVM tests, Android lint, debug builds and the minified sample release build. The tests cover legacy readers, strict framing, wrong passwords, decoded limits, temporary-file cleanup, logical identity, rotation, reset and prepared retries in both write flag directions. All 11 large-file tests passed again under a 96 MiB JVM heap, including byte-verified 256 MiB encrypted backups and restores.
+- Node regenerated the independent fixture byte for byte. Kotlin read the Node ARGZ and ARDS v3 outputs, and Node Web Crypto opened the Kotlin writer's ARDS v3 output.
+- The repository artifact validator passed for the four locally staged Maven Central coordinates. The sample's debug and minified release builds resolved those four 1.3.0 artifacts through the existing isolated Maven consumer path. The artifact check inspected package files, POM licensing and generated documentation. External Dokka package-list lookups were unavailable in the offline environment.
+- The library passed 9 instrumentation tests on each of Android API 26 and API 35. They included a scheduled encrypted compressed upload and multi-record v3 verification with the Android provider. The sample passed all 25 tests on API 35. Gradle's `connectedDebugAndroidTest` stopped before launching tests because the offline cache lacked `com.android.tools.utp:android-test-plugin-host-additional-test-output:32.3.1`. The instrumentation APKs were run directly with the same AndroidJUnitRunner.
+- Tamil and Sanskrit translation validation and `git diff --check` passed.
+
+### Synthetic benchmark
+
+The JVM produced both encrypted forms from each identical input. The transaction fixture contains 24,000 generated JSON records. The media proxy is seeded incompressible bytes of the same size. The table reports observed GZIP times across two host runs and excludes encryption and I/O time.
+
+| Input | Original bytes | GZIP bytes | ARGZ bytes | ARDS v1 bytes | ARDS v3 bytes | Stored change | GZIP time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Transactions | 2,030,671 | 131,932 | 131,950 | 2,030,728 | 132,027 | −93.50% | 36–95 ms |
+| Incompressible media proxy | 2,030,671 | 2,031,309 | 2,031,327 | 2,030,728 | 2,031,420 | +0.034% | 85–196 ms |
+
+File adapters use fixed-size GZIP buffers and run authentication in 1 MiB records. They trade temporary disk space and added CPU work for bounded processing memory. The benchmark measures synthetic payloads on this host and gives no estimate for user data or real Dropbox throughput.
+
+### API and ABI
+
+`javap -public -s` compared `DropboxSyncConfig`, `BackupEngine`, `PasswordEnvelope` and `StreamingEnvelope` with their baseline 1.2.1 JARs. The existing descriptors remain, including the config constructor, Kotlin default-argument constructor, `copy` and `copy$default`. A Kotlin caller compiled against 1.2.1 ran against 1.3.0 without recompilation, exercising default configuration, copying, destructuring and legacy crypto calls. Kotlin callers retain existing named/default-argument source usage. The data class includes new properties in its primary constructor, generated equality, hash code and string representation. Reflection, Java source that calls the full positional constructor or `copy`, and code with typed Kotlin constructor or copy references may require source updates. The old calls remain available for JVM linkage. `sync-core` now declares `sync-crypto` as a runtime dependency in Maven metadata.
+
+### Changed files
+
+- `sync-core` implementation and tests include `build.gradle.kts`, `BackupEngine.kt`, `BackupModels.kt`, `BackupEngineTest.kt` and `LargeBackupTest.kt`.
+- `sync-crypto` implementation and tests include `BackupCompression.kt`, `PasswordEnvelope.kt`, `StreamingEnvelope.kt`, `BackupCompressionTest.kt` and `backup-compression.properties`.
+- `dropbox-sync` instrumentation changes are in `PasswordSetupPauseTest.kt` and `PreparedSnapshotTest.kt`.
+- Fixture generator `scripts/backup-compression-vector.mjs`, coordinated candidate version in `gradle.properties`, `README.md`, `CHANGELOG.md` and documentation in `API.md`, `BACKUP-PROTOCOL.md`, `CONFIGURATION.md`, `ENCRYPTION.md`, `FILE-BACKUPS.md`, `MIGRATION.md` and this report.
+
+### Remaining release checks
+
+The next Angular stage needs a strict ARGZ and ARDS v3 implementation and bidirectional tests with the two production libraries, including legacy and malformed files. The Node fixture checks cover the wire format without exercising the Angular runtime. Live Dropbox transfer, cancellation and recovery checks and consumer upgrade validation remain release checks. All staging for this change is local to the repository.
+
 ## 1.2.1 reset follow-up at `3afc935`
 
 Regression coverage opens **Forgot password?** from the Change password

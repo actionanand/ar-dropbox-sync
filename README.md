@@ -1,6 +1,6 @@
 # AR Dropbox Sync
 
-See [file and headless Android integration](documentation/FILE-BACKUPS.md) and the [shared backup protocol](documentation/BACKUP-PROTOCOL.md) for the 1.2.0 candidate.
+The local 1.3.0 candidate adds developer-opted GZIP compression for new backups and automatic format detection on restore. See [configuration and sizing](documentation/CONFIGURATION.md#compressed-backups-with-a-20-mib-logical-limit), [manual backup APIs](documentation/ENCRYPTION.md#manual-backups) and the [shared backup protocol](documentation/BACKUP-PROTOCOL.md).
 
 Hosts can add a `PasswordPolicy` for password creation and rotation. Existing encrypted backups can be unlocked using their original passwords. Backup size and retention are controlled by the host unless it opts into `BackupPreferencePolicy` editors. See [configuration](documentation/CONFIGURATION.md).
 
@@ -24,6 +24,7 @@ Reusable, open-source Dropbox backup, restore and snapshot synchronization for K
 - App Folder or dedicated subfolder; custom backup prefix, extension and size limit.
 - Unlimited retention by default, fixed-name single backup, or latest-N verified backups.
 - Optional password encryption (AES-256-GCM), password rotation and host password policy.
+- Optional GZIP compression for file and ByteArray adapters, with separate stored and decoded size limits.
 - Optional Material 3 settings panel follows the host's language (English, Tamil, Sanskrit); developer-configured fallback.
 - Sample notes app with a local fake Dropbox provider for development without credentials.
 
@@ -37,7 +38,7 @@ See [installation and compatibility](documentation/INSTALLATION.md) for minimum 
 
 ## Installation
 
-The examples below use the 1.2.0 candidate. Use an isolated Maven repository for candidate builds until public availability has been verified.
+The installation examples below use 1.2.0. The compression APIs in this branch are part of the 1.3.0 candidate. Use an isolated Maven repository for local candidate validation.
 
 ### Maven Central (preferred)
 

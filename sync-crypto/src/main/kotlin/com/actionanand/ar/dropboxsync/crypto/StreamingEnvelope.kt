@@ -14,18 +14,21 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
-/** ARDS v2, fixed-size independently authenticated records and an authenticated terminal record. */
+/** ARDS v2 and v3, fixed-size independently authenticated records and an authenticated terminal record. */
 object StreamingEnvelope {
     private val magic = byteArrayOf(0x41, 0x52, 0x44, 0x53, 0x0d, 0x0a, 0x1a, 0x0a)
-    private val domain = "ARDS-v2".toByteArray(Charsets.US_ASCII)
     private val random = SecureRandom()
     private const val segment = 1024 * 1024
     private const val tag = 16
     private const val headerSize = 8 + 1 + 4 + 16 + 8 + 8
     private const val iterations = 600_000
 
-    fun recognizes(prefix: ByteArray): Boolean = prefix.size >= 9 &&
-        magic.indices.all { prefix[it] == magic[it] } && prefix[8] == 2.toByte()
+    fun recognizes(prefix: ByteArray): Boolean = recognizes(prefix, 2)
+
+    fun recognizesCompressed(prefix: ByteArray): Boolean = recognizes(prefix, 3)
+
+    private fun recognizes(prefix: ByteArray, version: Byte): Boolean = prefix.size >= 9 &&
+        magic.indices.all { prefix[it] == magic[it] } && prefix[8] == version
 
     private fun records(length: Long): Long {
         if (length < 0) fail(PasswordEnvelope.Reason.MALFORMED)
@@ -38,11 +41,20 @@ object StreamingEnvelope {
         plaintextSize + headerSize + (records(plaintextSize) + 1) * tag
 
     fun encrypt(input: InputStream, length: Long, output: OutputStream, password: CharArray,
-        limit: Long, checkpoint: () -> Unit = {}) {
+        limit: Long, checkpoint: () -> Unit = {}) =
+        encrypt(input, length, output, password, limit, 2, checkpoint)
+
+    /** Encrypt an ARGZ frame as ARDS v3. The caller owns the streams. */
+    fun encryptCompressedPayload(input: InputStream, length: Long, output: OutputStream, password: CharArray,
+        limit: Long, checkpoint: () -> Unit = {}) =
+        encrypt(input, length, output, password, limit, 3, checkpoint)
+
+    private fun encrypt(input: InputStream, length: Long, output: OutputStream, password: CharArray,
+        limit: Long, version: Byte, checkpoint: () -> Unit) {
         if (storedSize(length) > limit) fail(PasswordEnvelope.Reason.SIZE)
         val salt = ByteArray(16).also(random::nextBytes)
         val nonce = ByteArray(8).also(random::nextBytes)
-        val header = ByteBuffer.allocate(headerSize).put(magic).put(2).putInt(iterations)
+        val header = ByteBuffer.allocate(headerSize).put(magic).put(version).putInt(iterations)
             .put(salt).put(nonce).putLong(length).array()
         output.write(header)
         transform(input, output, header, salt, nonce, length, password, true, checkpoint)
@@ -50,12 +62,25 @@ object StreamingEnvelope {
 
     /** Write only to a private scratch destination. Publish it after this method returns successfully. */
     fun decrypt(input: InputStream, storedLength: Long, output: OutputStream, password: CharArray,
-        limit: Long, checkpoint: () -> Unit = {}) {
+        limit: Long, checkpoint: () -> Unit = {}) =
+        decrypt(input, storedLength, output, password, limit, 2, Long.MAX_VALUE, checkpoint)
+
+    /** Authenticate the complete ARDS v3 envelope into private ARGZ scratch output. */
+    fun decryptCompressedPayload(input: InputStream, storedLength: Long, output: OutputStream, password: CharArray,
+        limit: Long, checkpoint: () -> Unit = {}) =
+        decrypt(input, storedLength, output, password, limit, 3, Long.MAX_VALUE, checkpoint)
+
+    internal fun decryptLegacy(input: InputStream, storedLength: Long, output: OutputStream, password: CharArray,
+        limit: Long, decodedLimit: Long, checkpoint: () -> Unit) =
+        decrypt(input, storedLength, output, password, limit, 2, decodedLimit, checkpoint)
+
+    private fun decrypt(input: InputStream, storedLength: Long, output: OutputStream, password: CharArray,
+        limit: Long, version: Byte, decodedLimit: Long, checkpoint: () -> Unit) {
         if (storedLength > limit) fail(PasswordEnvelope.Reason.SIZE)
         val source = DataInputStream(input)
         val header = ByteArray(headerSize)
         try { source.readFully(header) } catch (_: EOFException) { fail(PasswordEnvelope.Reason.MALFORMED) }
-        if (!recognizes(header)) fail(PasswordEnvelope.Reason.UNSUPPORTED)
+        if (!recognizes(header, version)) fail(PasswordEnvelope.Reason.UNSUPPORTED)
         val fields = ByteBuffer.wrap(header)
         fields.position(9)
         if (fields.int != iterations) fail(PasswordEnvelope.Reason.UNSUPPORTED)
@@ -63,6 +88,7 @@ object StreamingEnvelope {
         val nonce = ByteArray(8).also { fields.get(it) }
         val length = fields.long
         if (storedSize(length) != storedLength) fail(PasswordEnvelope.Reason.MALFORMED)
+        if (length > decodedLimit) fail(PasswordEnvelope.Reason.SIZE)
         transform(source, output, header, salt, nonce, length, password, false, checkpoint)
     }
 
@@ -70,6 +96,7 @@ object StreamingEnvelope {
         nonce: ByteArray, length: Long, password: CharArray, encrypting: Boolean, checkpoint: () -> Unit) {
         if (!PasswordEnvelope.validNewPassword(password)) fail(PasswordEnvelope.Reason.PASSWORD)
         checkpoint()
+        val domain = "ARDS-v${header[8]}".toByteArray(Charsets.US_ASCII)
         val spec = PBEKeySpec(password, domain + salt, iterations, 256)
         val buffer = ByteArray(segment + tag)
         var key: ByteArray? = null

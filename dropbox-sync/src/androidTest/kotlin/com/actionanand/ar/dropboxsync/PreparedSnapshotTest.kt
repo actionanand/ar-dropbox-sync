@@ -1,6 +1,9 @@
 package com.actionanand.ar.dropboxsync
 
 import androidx.test.core.app.ApplicationProvider
+import com.actionanand.ar.dropboxsync.crypto.PasswordEnvelope
+import com.actionanand.ar.dropboxsync.crypto.StreamingEnvelope
+import java.util.Random
 import android.content.Context
 import java.io.File
 import java.util.UUID
@@ -12,6 +15,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PreparedSnapshotTest {
+    @Test fun androidProviderAuthenticatesCompressedManualBackups() {
+        val original = ByteArray(1024 * 1024 + 17).also(Random(17)::nextBytes)
+        val password = "Sól-सुरक्षित-🔒-backup".toCharArray()
+        val protection = AndroidProtection(4L * 1024 * 1024)
+        val encrypted = PasswordEnvelope.encrypt(original, password, 4L * 1024 * 1024, true)
+        assertTrue(StreamingEnvelope.recognizesCompressed(encrypted))
+        assertArrayEquals(original, protection.decode(encrypted, password))
+        encrypted[encrypted.lastIndex] = (encrypted.last().toInt() xor 1).toByte()
+        val failure = org.junit.Assert.assertThrows(SyncException::class.java) { protection.decode(encrypted, password) }
+        assertEquals(SyncError.INCORRECT_PASSWORD_OR_TAMPERED, failure.error)
+    }
+
     @Test fun androidFileProtectionVerifiesMultipleRecords() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val source = File.createTempFile("ards-source-", ".test", context.cacheDir)

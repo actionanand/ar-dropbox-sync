@@ -1,5 +1,11 @@
 # Upgrading an existing Android backup implementation
 
+## Upgrading to the 1.3.0 candidate
+
+The write option defaults to false. Existing raw and ARDS v1/v2 backups remain readable. Opting in affects new backups. It does not rewrite history or trigger a backup of unchanged data. A retained upload resumes with its recorded bytes. Existing application schemas, naming mappings, credentials and schedules continue to apply.
+
+Upgrade readers before opting into compressed writes. Restore detection still runs if a later build turns the flag off. Older native or Angular readers require a supported uncompressed export. See the [format specification](BACKUP-PROTOCOL.md).
+
 ## Upgrading to 1.2.1
 
 Keep the current application ID, Dropbox app key, storage namespace, backup
