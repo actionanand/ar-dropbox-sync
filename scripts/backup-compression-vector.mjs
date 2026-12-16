@@ -12,7 +12,10 @@ function pack(data) {
   const header = Buffer.alloc(18);
   magic.copy(header);
   header.writeBigUInt64BE(BigInt(data.length), 10);
-  return Buffer.concat([header, gzipSync(data)]);
+  const gzip = gzipSync(data);
+  // Canonicalize the fixture's OS field; native readers accept all OS values.
+  gzip[9] = 255;
+  return Buffer.concat([header, gzip]);
 }
 
 function unpack(frame) {
