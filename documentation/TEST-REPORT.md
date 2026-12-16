@@ -1,8 +1,72 @@
 # Validation history
 
+## 1.4.1 final document-provider hardening
+
+**NOT READY FOR RELEASE.** The isolated live Dropbox checks and production-signed in-place LocalTell upgrade remain release gates.
+
+The final pass starts from independently reviewed commit `9cb52d734429113c5a6e71955e9e1332ccf5b9a7`. Review covered the full change from the published 1.4.0 tag, including public framing before vault access, authenticated retry, buffer ownership, and the legacy `decode` API. This pass changes the Compose file-access boundary and the sample. The approved core implementation, wire protocol, credential storage, and compression remain as reviewed.
+
+The final candidate source commit is `f2eb7d7fa21dfbc5b6291f096972a7b0e3ca72b6` on the local `fix/manual-backup-credential-recovery` branch. This report is a separate documentation change.
+
+LocalTell validation used base `06c9615bc3c511575c1901dc7bca46b791ce822e` and detached validation snapshot `b602d0ac41ceb9412a5ea6782eea2ee8fe65eb96` from `.gradle/harden141-localtell-source`. Only that checkout used `.gradle/harden141-consumer.init.gradle` to select the exact locally staged candidate.
+
+`ManualBackupControls` reports provider I/O, denied URI permissions and unavailable pickers as localized storage errors. A failed selection clears pending state and leaves the Open action available. Cancellation propagates and releases owned buffers. The sample handles open and save failures, keeps the prepared backup available for a retry, and shows success after the document stream closes. An interrupted external write may leave a partial document in the provider. Selecting another document invalidates the previous restore preview.
+
+Regressions are in the existing sample instrumentation source set. The CI workflow already runs the full sample and native instrumentation tasks. The test-only document provider exercises actual Android URI permissions and streams. The library controls tests cover callback exceptions, cancellation after handing off bytes, subsequent selection and a repeated create action. LocalTell's detached validation checkout adds missing-file and denied-destination assertions to its existing screen and FileProvider flow.
+
+### Final candidate artifacts
+
+The isolated stage uses the intended Maven Central and JitPack coordinates. The artifact audit passed for all four modules in each group. It checked the archives, sources, generated documentation, POMs, Gradle metadata and internal dependency versions. All 32 Kotlin sources in the Central-coordinate source archives matched the candidate checkout byte for byte. LocalTell's separate Gradle init script verified all four artifact versions and SHA-256 hashes on both debug and release runtime classpaths. Regenerating both stages from the candidate commit reproduced all 40 hashes, including the binaries already used by LocalTell. Its ordinary dependency declarations remain on published 1.4.0.
+
+The complete 40-file checksum manifest is saved as `.gradle/harden141-SHA256SUMS`, relative to the library root.
+
+| Binary | Central-coordinate staging SHA-256 | JitPack-coordinate staging SHA-256 |
+| --- | --- | --- |
+| `sync-core-1.4.1.jar` | `f5ef45a7410d0a65a6c8fbbd4099b2d27e4e8dabb3eac9574f3f8c38c619811b` | `f625630e5885235732a0437870265c2b92b6650434002051907d27f782e0288c` |
+| `sync-crypto-1.4.1.jar` | `3911dc784fb2b48b9fbc58464b11777eb2cb653b1d3cb7341afc357322065860` | `f9d1215dcb6f8a14082eabe0f0187c8803eddee95e90cf73b6a00224608777c0` |
+| `dropbox-sync-1.4.1.aar` | `29de953f011ce651429e05a2295b38e25487d1a15ee8a78a23b5b599cc2d1bda` | `29de953f011ce651429e05a2295b38e25487d1a15ee8a78a23b5b599cc2d1bda` |
+| `dropbox-sync-compose-1.4.1.aar` | `180e78e5e9f70ac7d653f2fb7baf69175a510e8890c84e4574ea5889cc7bd642` | `180e78e5e9f70ac7d653f2fb7baf69175a510e8890c84e4574ea5889cc7bd642` |
+
+`javap` verified 283 retained 1.4.0 public descriptors across 20 classes. The Kotlin client compiled against the published 1.4.0 core and crypto JARs ran against the final staged 1.4.1 JARs.
+
+### Final validation
+
+| Suite | Passed | Failed | Skipped |
+| --- | ---: | ---: | ---: |
+| Library JVM | 102 | 0 | 0 |
+| Large backup JVM with a 96 MiB heap | 11 | 0 | 0 |
+| LocalTell JVM | 312 | 0 | 1 |
+| LocalTell Python | 54 | 0 | 0 |
+| LocalTell API 26 full instrumentation | 19 | 0 | 0 |
+| LocalTell API 35 full instrumentation | 19 | 0 | 0 |
+| Native API 26 full instrumentation | 18 | 0 | 0 |
+| Native API 35 full instrumentation | 18 | 0 | 0 |
+| Sample API 26 full instrumentation | 34 | 0 | 0 |
+| Sample API 35 full instrumentation | 34 | 0 | 0 |
+| Focused API 26 sample document-provider regression | 2 | 0 | 0 |
+| LocalTell API 35 offline production screen | 1 | 0 | 0 |
+| Translation parity | 2 | 0 | 0 |
+| Independent Node protocol vectors | 2 | 0 | 0 |
+
+The JVM symlink test requires a Windows privilege this process lacks. The LocalTell JVM fixture restored the equivalent of 500 journeys and 100 saved places with custom names and matched the source fingerprint. It measured 5,039,945 raw bytes, 20,183 compressed bytes, and 20,260 encrypted compressed bytes. These are fixture measurements.
+
+The independent review of the preceding commit reported 27 manual credential-recovery assertions against a simulated vault. This pass used the Android Keystore in native instrumentation. Both coordinate groups passed isolated sample debug and minified release assembly, and Android lint passed on the committed hardening source. The test provider was absent from the sample release APK manifest. Dokka generated documentation with offline package-list warnings.
+
+The first API 26 sample run completed 26 cases before Android aborted a Binder transaction in the standalone test provider. The provider's Kotlin runtime was available in the instrumented app process and absent in the provider process. The test-only provider now uses Java and Android framework classes. After rebuilding the test APK, both focused tests and all 34 cases in the serial full suite passed.
+
+LocalTell lint, debug APK, minified APK and release AAB builds passed. Its geographic verifier matched the expected packaged asset in all three app artifacts. The native-symbol verifier completed and reported four AndroidX ABI copies without embedded symbols. The production screen exercised password recovery and retry, a real FileProvider destination that denied writing, and a selected FileProvider URI whose backing file had been deleted on API 26 and API 35. The denied write retained the prepared backup, and the missing selection cleared the preview and allowed a valid retry.
+
+All final native, sample and LocalTell instrumentation suites completed serially. The API 35 LocalTell screen also passed with Wi-Fi and mobile data disabled and no active default network. Git whitespace validation passed for the candidate and both LocalTell checkouts.
+
+### Remaining release gates
+
+- **Live Dropbox.** No authorized isolated live account and folder were provided for this pass. The integration checks used the demonstration transport. Live OAuth, upload, restore, retention, scheduling and account-change checks remain pending.
+- **Production-signed LocalTell upgrade.** Compatible production-signed APKs were unavailable. The earlier debug-signed credential retention check is recorded below and does not cover the production-signed app, its Dropbox credentials or its persisted schedules.
+- **Hosted validation and release approval.** The existing CI workflow discovers the new instrumentation tests. The local candidate has not been pushed or dispatched to a hosted release workflow. The local staging repositories consumed no Maven Central releases.
+
 ## 1.4.1 manual backup credential recovery candidate
 
-**NOT READY FOR RELEASE.** Live Dropbox validation and a representative signed LocalTell upgrade require an authorized test account and compatible signed APKs.
+Earlier validation before the final document-provider changes.
 
 ### Source
 
