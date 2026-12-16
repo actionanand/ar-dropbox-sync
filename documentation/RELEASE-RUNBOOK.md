@@ -108,7 +108,7 @@ Keep all other Gradle properties unchanged. Choose the version based on the chan
 | Release type | Example after 1.0.0 | Meaning |
 | --- | --- | --- |
 | Patch | 1.0.1 | Backward-compatible bug fixes |
-| Minor | 1.4.1 | Backward-compatible new features |
+| Minor | 1.1.0 | Backward-compatible new features |
 | Major | 2.0.0 | Breaking API changes |
 
 Use plain numeric major.minor.patch, without a v prefix. Choose a new version higher than the previous release; the workflow verifies the format, equality with arVersion and tag absence, but does not independently enforce increasing semantic versions.

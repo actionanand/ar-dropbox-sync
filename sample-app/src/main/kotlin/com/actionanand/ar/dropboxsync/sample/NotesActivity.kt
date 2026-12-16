@@ -73,7 +73,7 @@ class NotesActivity : ComponentActivity() {
             TextButton({ custom = !custom }) { Text(if (custom) "Use reusable Compose UI" else "Use custom UI") }
             if (custom) CustomSync(app.sync) else DropboxSyncPanel(app.sync, this@NotesActivity)
             HorizontalDivider()
-            ManualNotesBackups(app)
+            ManualNotesBackups(app.notes, app.manual)
         }
     }
 

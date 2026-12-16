@@ -70,6 +70,8 @@ ManualBackupControls(
 
 The controls use the existing Material password dialog, policy rules, visibility and accessibility semantics in English, Tamil and Sanskrit. They offer a one-time original-password prompt when the vault is unavailable and release the selected file on dismissal. They own input arrays returned by the loading callbacks and transfer successful output arrays to the host. The sample shows how to use the Android document picker, provide a save and share flow and guard a replacement against notes changed since preview. [Notes sample](../sample-app/README.md)
 
+If the picker is unavailable or the provider denies access, the controls show a storage error and allow another selection. A picker cancellation can return `null`. Coroutine cancellation propagates, and hosts that save to a provider asynchronously handle write failures in their save callback, as shown in the sample.
+
 ## Persistence and compatibility
 
 The manager reuses `DeviceStore` Keystore AES-GCM protection inside the app's `noBackupFilesDir`. The application ID and manual dataset namespace derive a separate storage scope. Manual operations never open a Dropbox account credential, rotation or reset record. Passwords are excluded from portable backups and Android automatic backup. They survive reopening the app and ordinary upgrades on the same installation. After device transfer or Keystore invalidation, use the original password to restore old files and explicitly reset the credential to resume protected backup creation.

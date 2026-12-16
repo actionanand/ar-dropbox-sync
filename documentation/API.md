@@ -2,7 +2,7 @@
 
 ## Manual restore recovery in 1.4.1
 
-`ManualBackupPasswordManager.decodeForRestore(bytes, password = null)` returns authenticated and decoded bytes on success, a `PasswordPrompt` when the original password can be tried, or a typed `Failure` for other backup errors. The prompt distinguishes a missing password, an authentication failure that can also indicate tampering, and an inaccessible saved credential after public validation. Supply the original password to retry independently of the vault. The library leaves the credential intact. Existing `decode` callers still receive `STORAGE` for saved-credential access failures. [Integration example](MANUAL-BACKUPS.md#native-api)
+`ManualBackupPasswordManager.decodeForRestore(bytes, password = null)` returns decoded bytes on success and authenticates encrypted backups before returning their contents. It returns a `PasswordPrompt` when the original password can be tried, or a typed `Failure` for other backup errors. The prompt distinguishes a missing password, an authentication failure that can also indicate tampering, and an inaccessible saved credential after public validation. Supply the original password to retry independently of the vault. The library leaves the credential intact. Existing `decode` callers still receive `STORAGE` for saved-credential access failures. [Integration example](MANUAL-BACKUPS.md#native-api)
 
 ## Restore authentication and manual password reuse in 1.4.0
 

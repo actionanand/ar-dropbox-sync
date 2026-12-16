@@ -1,5 +1,6 @@
 package com.actionanand.ar.dropboxsync.compose
 
+import android.content.ActivityNotFoundException
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.AlertDialog
@@ -20,6 +21,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import java.io.IOException
 
 private enum class ManualPasswordAction { SET, CHANGE, CONFIRM_RESET, RESET, RESTORE }
 
@@ -126,13 +128,24 @@ fun ManualBackupControls(
         }
     }
 
+    suspend fun withBackupAccess(block: suspend () -> Unit) {
+        try {
+            block()
+            return
+        } catch (_: IOException) {
+        } catch (_: SecurityException) {
+        } catch (_: ActivityNotFoundException) {
+        }
+        currentCoroutineContext().ensureActive()
+        error = ManualBackupError.STORAGE
+    }
+
     fun runAction(block: suspend () -> Unit) {
         if (busy || action != null) return
         busy = true
         error = null
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            try { block() } catch (_: java.io.IOException) { error = ManualBackupError.STORAGE }
-            finally { busy = false }
+            try { withBackupAccess(block) } finally { busy = false }
         }
     }
 
@@ -149,14 +162,19 @@ fun ManualBackupControls(
         TextButton({ runAction { create() } }, enabled = available) { Text(label(R.string.ar_manual_create)) }
         TextButton({
             runAction {
-                val stored = openBackup() ?: return@runAction
+                clearRestore()
                 try {
-                    currentCoroutineContext().ensureActive()
-                    pendingRestore = stored
+                    val stored = openBackup() ?: return@runAction
+                    try {
+                        currentCoroutineContext().ensureActive()
+                        pendingRestore = stored
+                    } finally {
+                        if (pendingRestore !== stored) stored.fill(0)
+                    }
+                    restore()
                 } finally {
-                    if (pendingRestore !== stored) stored.fill(0)
+                    if (action != ManualPasswordAction.RESTORE) clearRestore()
                 }
-                restore()
             }
         }, enabled = available) { Text(label(R.string.ar_manual_open)) }
         if (manager.config.passwordProtectionEnabled) {
@@ -212,26 +230,26 @@ fun ManualBackupControls(
                     passwordPrompt = null
                     scope.launch(start = CoroutineStart.UNDISPATCHED) {
                         try {
-                            if (requested == ManualPasswordAction.RESTORE) restore(next)
-                            else {
-                                val result = when (requested) {
-                                    ManualPasswordAction.SET -> manager.setPassword(next, confirmation)
-                                    ManualPasswordAction.CHANGE -> manager.changePassword(current, next, confirmation)
-                                    ManualPasswordAction.RESET -> manager.resetPassword(next, confirmation, confirmed = true)
-                                    else -> kotlin.error("Unexpected password action")
-                                }
-                                when (result) {
-                                    is ManualBackupResult.Success -> {
-                                        val resume = resumeCreation && requested == ManualPasswordAction.SET
-                                        dismiss()
-                                        status = ManualBackupPasswordState.CONFIGURED
-                                        if (resume) create()
+                            withBackupAccess {
+                                if (requested == ManualPasswordAction.RESTORE) restore(next)
+                                else {
+                                    val result = when (requested) {
+                                        ManualPasswordAction.SET -> manager.setPassword(next, confirmation)
+                                        ManualPasswordAction.CHANGE -> manager.changePassword(current, next, confirmation)
+                                        ManualPasswordAction.RESET -> manager.resetPassword(next, confirmation, confirmed = true)
+                                        else -> kotlin.error("Unexpected password action")
                                     }
-                                    is ManualBackupResult.Failure -> error = result.error
+                                    when (result) {
+                                        is ManualBackupResult.Success -> {
+                                            val resume = resumeCreation && requested == ManualPasswordAction.SET
+                                            dismiss()
+                                            status = ManualBackupPasswordState.CONFIGURED
+                                            if (resume) create()
+                                        }
+                                        is ManualBackupResult.Failure -> error = result.error
+                                    }
                                 }
                             }
-                        } catch (_: java.io.IOException) {
-                            error = ManualBackupError.STORAGE
                         } finally {
                             current.fill('\u0000'); next.fill('\u0000'); confirmation.fill('\u0000')
                             busy = false

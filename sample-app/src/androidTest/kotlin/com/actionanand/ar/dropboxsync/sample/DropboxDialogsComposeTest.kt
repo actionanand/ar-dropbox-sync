@@ -30,12 +30,17 @@ import com.actionanand.ar.dropboxsync.compose.ManualBackupControls
 import com.actionanand.ar.dropboxsync.compose.R as SyncR
 import com.actionanand.ar.dropboxsync.crypto.PasswordEnvelope
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -51,6 +56,78 @@ class DropboxDialogsComposeTest {
         requireNumber = true, requireSpecialCharacter = true, rejectWeakPasswords = true)
     private val passwordTag = "ar-dropbox-password"
     private val confirmationTag = "ar-dropbox-confirm-password"
+
+    @Test fun manualProviderErrorsAndCancelledReadAllowAnotherSelection() {
+        val context = instrumentation.targetContext
+        val manager = ManualBackupPasswordManager(context, ManualBackupPasswordConfig(
+            UUID.randomUUID().toString(), 4096, 2048,
+        ))
+        val cancelled = byteArrayOf(3, 4)
+        val expected = byteArrayOf(7, 8)
+        val restored = AtomicReference<ByteArray>()
+        val attempts = AtomicInteger()
+        val open = hasText(context.getString(SyncR.string.ar_manual_open))
+        val failure = hasText(context.getString(SyncR.string.ar_dropbox_error_storage))
+        ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
+            scenario.onActivity { it.setContent { MaterialTheme {
+                ManualBackupControls(manager, { error("Unexpected export") }, { error("Unexpected export") }, {
+                    when (attempts.incrementAndGet()) {
+                        1 -> throw IOException("Provider read failed")
+                        2 -> throw SecurityException("URI read grant revoked")
+                        3 -> throw FileNotFoundException("Selected file disappeared")
+                        4 -> {
+                            currentCoroutineContext().cancel()
+                            cancelled
+                        }
+                        else -> expected.copyOf()
+                    }
+                }, restored::set)
+            } } }
+            repeat(3) {
+                awaitNode(open and isEnabled())
+                compose.onNode(open and isEnabled()).performClick()
+                awaitNode(failure)
+                compose.onNode(isDialog()).assertDoesNotExist()
+                assertNull(restored.get())
+            }
+            compose.onNode(open and isEnabled()).performClick()
+            compose.waitUntil(20_000) { cancelled.all { it == 0.toByte() } }
+            awaitNode(open and isEnabled())
+            compose.onNode(failure).assertDoesNotExist()
+            compose.onNode(isDialog()).assertDoesNotExist()
+            assertNull(restored.get())
+            compose.onNode(open and isEnabled()).performClick()
+            compose.waitUntil(20_000) { restored.get()?.contentEquals(expected) == true }
+            compose.onNode(isDialog()).assertDoesNotExist()
+            assertEquals(5, attempts.get())
+        }
+    }
+
+    @Test fun repeatedCreateActionDoesNotStartAnotherBackup() {
+        val context = instrumentation.targetContext
+        val manager = ManualBackupPasswordManager(context, ManualBackupPasswordConfig(
+            UUID.randomUUID().toString(), 4096, 2048, passwordProtectionEnabled = false,
+        ))
+        val started = AtomicInteger()
+        val completed = AtomicInteger()
+        val payload = CompletableDeferred<ByteArray>()
+        val create = hasText(context.getString(SyncR.string.ar_manual_create))
+        ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
+            scenario.onActivity { it.setContent { MaterialTheme {
+                ManualBackupControls(manager, { started.incrementAndGet(); payload.await() },
+                    { it.fill(0); completed.incrementAndGet() }, { null }, { error("Unexpected restore") })
+            } } }
+            compose.onNode(create and isEnabled()).performSemanticsAction(SemanticsActions.OnClick) {
+                it()
+                it()
+            }
+            awaitNode(create and !isEnabled())
+            assertEquals(1, started.get())
+            payload.complete(byteArrayOf(1))
+            awaitNode(create and isEnabled())
+            assertEquals(1, completed.get())
+        }
+    }
 
     @Test fun manualControlsResumeOnceOfferTemporaryRestoreAndConfirmReset() {
         val labels = instrumentation.targetContext.localized("en")
