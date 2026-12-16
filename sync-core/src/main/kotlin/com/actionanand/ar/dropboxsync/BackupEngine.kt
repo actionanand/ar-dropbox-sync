@@ -392,13 +392,23 @@ class BackupEngine<T : Any>(
     private fun contestMarkers(file: BackupFile) =
         listOf(file.id, "path:" + file.path.lowercase(java.util.Locale.ROOT))
 
-    suspend fun preview(file: BackupFile, password: CharArray?): PreparedRestore<T> {
+    suspend fun preview(file: BackupFile, password: CharArray?): PreparedRestore<T> =
+        prepareRestore(file) { decode(file, password) }
+
+    /** Look up an owned password only for an encrypted, verified file and clear it after decoding. */
+    suspend fun previewWithSavedPassword(file: BackupFile, readPassword: () -> CharArray?): PreparedRestore<T> =
+        prepareRestore(file) { decode(file, null, readPassword) }
+
+    private suspend fun prepareRestore(file: BackupFile, read: suspend () -> T): PreparedRestore<T> {
         val files = list()
         if (file !in files) fail(SyncError.REMOTE_CHANGED)
-        val incoming = decode(file, password)
+        val incoming = read()
         val local = validated(adapter.snapshot())
         val details = adapter.previewRestore(local, incoming)
-        return PreparedRestore(RestoreTicket(UUID.randomUUID().toString(), file, details), fingerprint(local), files, incoming)
+        val localFingerprint = fingerprint(local)
+        currentCoroutineContext().ensureActive()
+        active()
+        return PreparedRestore(RestoreTicket(UUID.randomUUID().toString(), file, details), localFingerprint, files, incoming)
     }
 
     suspend fun restore(prepared: PreparedRestore<T>, mode: RestoreMode): RestoreReport {
@@ -658,17 +668,38 @@ class BackupEngine<T : Any>(
         }
     }
 
-    private suspend fun decode(file: BackupFile, password: CharArray?): T {
+    private suspend fun decode(file: BackupFile, password: CharArray?, readPassword: (() -> CharArray?)? = null): T {
+        var owned: CharArray? = null
         return try {
             if (adapter is FileBackupDataAdapter<T>) withVerifiedFile(file) { source ->
-                readDecodedFile(source, password)
-            } else readDecodedArray(readVerified(file), password)
+                if (readPassword != null && encryptedPrefix(source)) {
+                    val header = filePrefix(source, 45)
+                    validateRestoreEnvelope(header, source.length())
+                    owned = readPassword()
+                }
+                readDecodedFile(source, owned ?: password)
+            } else {
+                val bytes = readVerified(file)
+                if (readPassword != null && arrayEncrypted(bytes)) {
+                    validateRestoreEnvelope(bytes, bytes.size.toLong())
+                    owned = readPassword()
+                }
+                readDecodedArray(bytes, owned ?: password)
+            }
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
         } catch (error: SyncException) {
             throw error
         } catch (_: Exception) {
             fail(SyncError.INVALID_BACKUP)
+        } finally {
+            owned?.fill('\u0000')
+        }
+    }
+
+    private fun validateRestoreEnvelope(prefix: ByteArray, size: Long) {
+        if (PasswordEnvelope.recognizes(prefix)) compression {
+            PasswordEnvelope.validateStructure(prefix, size, config.effectiveMaxBackupBytes, decodedLimit(false))
         }
     }
 
@@ -762,7 +793,9 @@ class BackupEngine<T : Any>(
             protection.encrypted(header.copyOf(8)))
     }
 
-    private fun prefix(source: File): ByteArray = ByteArray(minOf(source.length(), 9).toInt()).also {
+    private fun prefix(source: File): ByteArray = filePrefix(source, 9)
+
+    private fun filePrefix(source: File, count: Long): ByteArray = ByteArray(minOf(source.length(), count).toInt()).also {
         DataInputStream(source.inputStream()).use { input -> input.readFully(it) }
     }
 

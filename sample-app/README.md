@@ -12,6 +12,12 @@ bash gradlew :sample-app:installDebug
 
 Open the sample on a device/emulator. Add notes, connect the demonstration provider, select a backup mode, sync, list and restore. Simulate a remote change to exercise conflict review. The keyless sample stores fake remote backups on the same device; it does not contact Dropbox. Its advanced demo profile enables password protection with a minimum of 12 characters and count 5; these are sample settings, not library defaults.
 
+## Manual backup demonstration
+
+Open **Manual backups** with or without a Dropbox connection. **Create manual backup** offers password setup on the first run. After setup the sample produces a compressed encrypted file and offers **Save backup file** through the document picker. A saved file can be shared. Later exports use the stored manual password. Change or reset it from the same controls. Earlier files keep their original passwords.
+
+**Open manual backup** tries the saved password on encrypted files and prompts for a one-time password when needed. Review the decoded notes before selecting **Replace notes**. The sample checks that the notes are still at the reviewed revision before replacing them. [Manual backup API](../documentation/MANUAL-BACKUPS.md)
+
 ## Run with your own Dropbox App Key
 
 Create a separate test Dropbox registration using [Dropbox setup](../documentation/DROPBOX-SETUP.md). On Linux/WSL:

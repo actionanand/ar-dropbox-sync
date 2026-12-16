@@ -80,16 +80,21 @@ object StreamingEnvelope {
         val source = DataInputStream(input)
         val header = ByteArray(headerSize)
         try { source.readFully(header) } catch (_: EOFException) { fail(PasswordEnvelope.Reason.MALFORMED) }
-        if (!recognizes(header, version)) fail(PasswordEnvelope.Reason.UNSUPPORTED)
-        val fields = ByteBuffer.wrap(header)
-        fields.position(9)
-        if (fields.int != iterations) fail(PasswordEnvelope.Reason.UNSUPPORTED)
+        val length = validateHeader(header, storedLength, version, decodedLimit)
+        val fields = ByteBuffer.wrap(header).apply { position(13) }
         val salt = ByteArray(16).also { fields.get(it) }
         val nonce = ByteArray(8).also { fields.get(it) }
-        val length = fields.long
+        transform(source, output, header, salt, nonce, length, password, false, checkpoint)
+    }
+
+    internal fun validateHeader(header: ByteArray, storedLength: Long, version: Byte, decodedLimit: Long): Long {
+        if (header.size < headerSize) fail(PasswordEnvelope.Reason.MALFORMED)
+        if (!recognizes(header, version) || ByteBuffer.wrap(header).getInt(9) != iterations)
+            fail(PasswordEnvelope.Reason.UNSUPPORTED)
+        val length = ByteBuffer.wrap(header).getLong(37)
         if (storedSize(length) != storedLength) fail(PasswordEnvelope.Reason.MALFORMED)
         if (length > decodedLimit) fail(PasswordEnvelope.Reason.SIZE)
-        transform(source, output, header, salt, nonce, length, password, false, checkpoint)
+        return length
     }
 
     private fun transform(input: InputStream, output: OutputStream, header: ByteArray, salt: ByteArray,

@@ -3,11 +3,13 @@ package com.actionanand.ar.dropboxsync
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.system.Os
 import android.util.AtomicFile
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.security.KeyStore
@@ -115,30 +117,96 @@ internal class DeviceStore(private val context: Context, private val scope: Stri
     fun password(account: String, pending: Boolean = false): CharArray? =
         readPassword((if (pending) "rotation-" else "password-") + account)
 
-    private fun readPassword(name: String): CharArray? = readSecret(name)?.let { bytes ->
+    private fun readPassword(name: String): CharArray? = readSecret(name)?.let(::decodePassword)
+
+    private fun decodePassword(bytes: ByteArray): CharArray =
         try {
             val decoded = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes))
-            CharArray(decoded.remaining()).also(decoded::get).also {
+            try { CharArray(decoded.remaining()).also(decoded::get) } finally {
                 if (decoded.hasArray()) decoded.array().fill('\u0000')
             }
         } finally {
             bytes.fill(0)
         }
-    }
 
     fun savePassword(account: String, password: CharArray, pending: Boolean = false) =
         writePassword((if (pending) "rotation-" else "password-") + account, password)
 
-    private fun writePassword(name: String, password: CharArray) {
+    private fun writePassword(name: String, password: CharArray) =
+        withEncodedPassword(password) { writeSecret(name, it) }
+
+    private inline fun withEncodedPassword(password: CharArray, write: (ByteArray) -> Unit) {
         val encoded = Charsets.UTF_8.newEncoder().encode(CharBuffer.wrap(password))
         val bytes = ByteArray(encoded.remaining()).also(encoded::get)
         try {
-            writeSecret(name, bytes)
+            write(bytes)
         } finally {
             bytes.fill(0)
             if (encoded.hasArray()) encoded.array().fill(0)
         }
     }
+
+    /** The manual manager serializes these transactions across in-process instances. */
+    fun <T> withManualLock(action: () -> T): T {
+        val lock = guarded {
+            check(root.isDirectory || root.mkdirs() || root.isDirectory)
+            RandomAccessFile(File(root, "manual-lock"), "rw")
+        }
+        lock.use { handle ->
+            guarded { handle.channel.lock() }.use { return action() }
+        }
+    }
+
+    fun manualPassword(): CharArray? = guarded {
+        val record = readManualRecord() ?: return@guarded null
+        val slot = record.first().toInt()
+        require(slot in 0..1)
+        decodePassword(openSecret("manual-password-$slot", record.copyOfRange(1, record.size), manualAlias(slot)))
+    }
+
+    fun saveManualPassword(password: CharArray, reset: Boolean,
+        replace: (File, File) -> Unit = { from, to -> Os.rename(from.path, to.path) },
+    ) = guarded {
+        val previousSlot = if (reset) readManualSlotForReset() else readManualRecord()?.first()?.toInt()
+        val slot = if (reset) 1 - (previousSlot ?: 1) else previousSlot ?: 0
+        require(slot in 0..1)
+        val keyAlias = manualAlias(slot)
+        // Reset can recover an invalidated key. The record still points to the previous slot until rename.
+        if (reset) keyStore().deleteEntry(keyAlias)
+        withEncodedPassword(password) { bytes ->
+            val sealed = byteArrayOf(slot.toByte()) + sealSecret("manual-password-$slot", bytes, keyAlias)
+            val staged = File.createTempFile("manual-password-", ".new", root)
+            try {
+                staged.outputStream().use {
+                    it.write(sealed)
+                    it.fd.sync()
+                }
+                replace(staged, File(root, "manual-password"))
+            } finally {
+                staged.delete()
+            }
+        }
+    }
+
+    private fun readManualSlotForReset(): Int? {
+        val record = File(root, "manual-password")
+        if (!record.isFile) return null
+        return record.inputStream().use { it.read() }.takeIf { it in 0..1 }
+    }
+
+    private fun readManualRecord(): ByteArray? {
+        val record = File(root, "manual-password")
+        if (!record.exists()) return null
+        return record.inputStream().use {
+            require(it.channel.size() in 30L..65_537L)
+            val bytes = ByteArray(it.channel.size().toInt())
+            java.io.DataInputStream(it).readFully(bytes)
+            require(it.read() == -1)
+            bytes
+        }
+    }
+
+    private fun manualAlias(slot: Int) = "$alias.manual.$slot"
 
     fun resetPassword(account: String): CharArray? = readPassword("reset-password-$account")
     fun saveResetPassword(account: String, password: CharArray) = writePassword("reset-password-$account", password)
@@ -236,19 +304,27 @@ internal class DeviceStore(private val context: Context, private val scope: Stri
 
     private fun readSecret(name: String): ByteArray? = guarded {
         val bytes = readBytes(name) ?: return@guarded null
+        openSecret(name, bytes, alias)
+    }
+
+    private fun openSecret(name: String, bytes: ByteArray, keyAlias: String): ByteArray {
         require(bytes.size in 29..65536 && bytes[0] == 1.toByte())
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        val key = keyStore().getKey(alias, null) ?: error("Missing vault key")
+        val key = keyStore().getKey(keyAlias, null) ?: error("Missing vault key")
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes, 1, 12))
         cipher.updateAAD((scope + "/" + name).toByteArray())
-        cipher.doFinal(bytes, 13, bytes.size - 13)
+        return cipher.doFinal(bytes, 13, bytes.size - 13)
     }
 
     private fun writeSecret(name: String, bytes: ByteArray) = guarded {
+        writeBytes(name, sealSecret(name, bytes, alias))
+    }
+
+    private fun sealSecret(name: String, bytes: ByteArray, keyAlias: String): ByteArray {
         val store = keyStore()
-        val key = store.getKey(alias, null) as? SecretKey ?: KeyGenerator
+        val key = store.getKey(keyAlias, null) as? SecretKey ?: KeyGenerator
             .getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
-                init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                init(KeyGenParameterSpec.Builder(keyAlias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                     .setKeySize(256).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                     .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
             }.generateKey()
@@ -256,7 +332,7 @@ internal class DeviceStore(private val context: Context, private val scope: Stri
         cipher.init(Cipher.ENCRYPT_MODE, key)
         cipher.updateAAD((scope + "/" + name).toByteArray())
         require(cipher.iv.size == 12)
-        writeBytes(name, byteArrayOf(1) + cipher.iv + cipher.doFinal(bytes))
+        return byteArrayOf(1) + cipher.iv + cipher.doFinal(bytes)
     }
 
     private fun keyStore(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

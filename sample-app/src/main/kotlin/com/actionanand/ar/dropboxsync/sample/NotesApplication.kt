@@ -17,12 +17,22 @@ class NotesApplication : Application() {
         private set
     lateinit var sync: DropboxSync<List<String>>
         private set
+    lateinit var manual: ManualBackupPasswordManager
+        private set
     var demo: SampleRemote? = null
         private set
 
     override fun onCreate() {
         super.onCreate()
         notes = NotesAdapter(this)
+        manual = ManualBackupPasswordManager(this, ManualBackupPasswordConfig(
+            datasetNamespace = "sample-notes",
+            maxStoredBytes = 2L * 1024 * 1024,
+            maxDecodedBytes = 1024L * 1024,
+            compressionEnabled = true,
+            passwordPolicy = PasswordPolicy(minimumLength = 12, maximumLength = 64, rejectWeakPasswords = true),
+            weakPasswordTerms = setOf("AR Dropbox Sync Sample"),
+        ))
         if (BuildConfig.DROPBOX_APP_KEY.isEmpty()) demo = SampleRemote(this)
         val config = if (demo == null && !BuildConfig.SAMPLE_ENCRYPTION) {
             DropboxSyncConfig("AR Dropbox Sync Sample", BuildConfig.DROPBOX_APP_KEY)

@@ -278,10 +278,12 @@ class DropboxSync<T : Any> private constructor(
         }
     }
 
+    /** Null uses the current account's saved password for encrypted files. An explicit password is temporary. */
     suspend fun previewRestore(file: BackupFile, password: CharArray? = null): SyncResult<RestoreTicket> =
         withEngine(reflectPasswordFailure = false) { binding, engine ->
             clearPreview()
-            val preview = engine.preview(file, password)
+            val preview = if (password != null) engine.preview(file, password)
+                else engine.previewWithSavedPassword(file) { store.password(binding.account) }
             prepared = preview
             preparedGeneration = binding.generation
             preview.ticket.also { ticket -> mutable.update { it.copy(restore = ticket) } }
@@ -399,7 +401,7 @@ class DropboxSync<T : Any> private constructor(
     private suspend fun configurePassword(password: CharArray, confirmation: CharArray?, creationOnly: Boolean = false): SyncResult<Unit> =
         withEngine { binding, engine ->
             if (!config.passwordProtectionEnabled) fail(SyncError.DISABLED)
-            if (confirmation != null && !samePassword(password, confirmation)) fail(SyncError.PASSWORD_POLICY)
+            if (confirmation != null && !passwordsEqual(password, confirmation)) fail(SyncError.PASSWORD_POLICY)
             if (!PasswordEnvelope.validNewPassword(password)) fail(SyncError.PASSWORD_POLICY)
             if (store.journal(binding.account).read().pending?.rotation == true) fail(SyncError.PENDING_UPLOAD)
             withPassword(binding) { old ->
@@ -439,9 +441,9 @@ class DropboxSync<T : Any> private constructor(
             requireNoPasswordReset(binding)
             if (!config.passwordProtectionEnabled) fail(SyncError.DISABLED)
             validatePassword(next, confirmation)
-            if (samePassword(old, next)) fail(SyncError.PASSWORD_POLICY)
+            if (passwordsEqual(old, next)) fail(SyncError.PASSWORD_POLICY)
             withPassword(binding) { saved ->
-                if (saved == null || !samePassword(saved, old)) fail(SyncError.INCORRECT_PASSWORD_OR_TAMPERED)
+                if (saved == null || !passwordsEqual(saved, old)) fail(SyncError.INCORRECT_PASSWORD_OR_TAMPERED)
             }
             if (store.journal(binding.account).read().pending != null) fail(SyncError.PENDING_UPLOAD)
             store.savePassword(binding.account, next, pending = true)
@@ -613,7 +615,7 @@ class DropboxSync<T : Any> private constructor(
         mutable.update { it.copy(lastAttemptAt = attempted) }
         val candidate = store.password(account, pending = true)
         val wasRotating = store.journal(account).read().pending?.rotation == true
-        if (!wasRotating && current != null && candidate?.let { samePassword(current, it) } == true) {
+        if (!wasRotating && current != null && candidate?.let { passwordsEqual(current, it) } == true) {
             candidate?.fill('\u0000')
             store.clearRotation(account)
         }
@@ -730,13 +732,7 @@ class DropboxSync<T : Any> private constructor(
     }
 
     private fun validatePassword(password: CharArray, confirmation: CharArray) {
-        if (!validateNewBackupPassword(password).isValid || !samePassword(password, confirmation)) fail(SyncError.PASSWORD_POLICY)
-    }
-
-    private fun samePassword(first: CharArray, second: CharArray): Boolean {
-        var difference = first.size xor second.size
-        for (index in first.indices) difference = difference or (first[index].code xor (second.getOrNull(index)?.code ?: 0))
-        return difference == 0
+        if (!validateNewBackupPassword(password).isValid || !passwordsEqual(password, confirmation)) fail(SyncError.PASSWORD_POLICY)
     }
 
     private inline fun <R> withPassword(binding: Binding, block: (CharArray?) -> R): R {

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sample_manual_saved">Manual backup saved.</string>
+    <string name="sample_manual_write_failed">The selected backup file could not be written.</string>
+    <string name="sample_manual_invalid_notes">This file does not contain valid sample notes.</string>
+    <string name="sample_manual_ready">Manual backup ready.</string>
+    <string name="sample_manual_save">Save backup file</string>
+    <string name="sample_manual_share">Share saved file</string>
+    <string name="sample_manual_review">Review manual restore</string>
+    <string name="sample_manual_replace_question">Replace the notes on this device with %1$d notes from the backup?</string>
+    <string name="sample_manual_restored">Restored %1$d notes.</string>
+    <string name="sample_manual_restore_retry">The notes changed or could not be saved. Reopen the backup to review it again.</string>
+    <string name="sample_manual_replace">Replace notes</string>
+    <string name="sample_manual_cancel">Cancel</string>
+</resources>

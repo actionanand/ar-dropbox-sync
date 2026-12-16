@@ -151,4 +151,17 @@
     <string name="ar_dropbox_reset_failed">கடவுச்சொல் மீட்டமைப்பை முடிக்க முடியவில்லை. இணைப்பு கிடைத்ததும் மீண்டும் முயலவும்.</string>
     <string name="ar_dropbox_reset_no_files_backup">நீக்க வேண்டிய நிர்வகிக்கப்பட்ட Dropbox காப்புப்பிரதிகள் இல்லை. இந்தச் சாதனத்தின் புதிய குறியாக்கப்பட்ட காப்புப்பிரதி உருவாக்கப்பட்டுச் சரிபார்க்கப்படும்.</string>
     <string name="ar_dropbox_reset_no_files_password">நீக்க வேண்டிய நிர்வகிக்கப்பட்ட Dropbox காப்புப்பிரதிகள் இல்லை. புதிய கடவுச்சொல் எதிர்காலக் காப்புப்பிரதிகளைப் பாதுகாக்கும்.</string>
+    <string name="ar_manual_title">கைமுறை காப்புப்பிரதிகள்</string>
+    <string name="ar_manual_create">கைமுறை காப்புப்பிரதியை உருவாக்கு</string>
+    <string name="ar_manual_open">கைமுறை காப்புப்பிரதியைத் திற</string>
+    <string name="ar_manual_set">கைமுறை காப்புப்பிரதிக்கான கடவுச்சொல்லை அமை</string>
+    <string name="ar_manual_change">கைமுறை காப்புப்பிரதிக்கான கடவுச்சொல்லை மாற்று</string>
+    <string name="ar_manual_reset">கைமுறை காப்புப்பிரதிக்கான கடவுச்சொல்லை மீட்டமை</string>
+    <string name="ar_manual_restore_password">காப்புப்பிரதியின் அசல் கடவுச்சொல்லை உள்ளிடவும்</string>
+    <string name="ar_manual_password_recovery">கடவுச்சொல் இந்தச் சாதனத்தில் பாதுகாப்பாகச் சேமிக்கப்படும். காப்புப்பிரதிகளுக்குப் பயன்படுத்தும் ஒவ்வொரு கடவுச்சொல்லின் பிரதியையும் வைத்திருங்கள்.</string>
+    <string name="ar_manual_reset_warning">சேமித்த கைமுறை காப்புப்பிரதிக் கடவுச்சொல்லை மீட்டமைக்கவா? ஏற்கெனவே உள்ள காப்புப்பிரதிகள் அப்படியே இருக்கும். அவற்றைத் திறக்க அசல் கடவுச்சொற்கள் தேவை.</string>
+    <string name="ar_manual_already_configured">கைமுறை காப்புப்பிரதிக்கான கடவுச்சொல் ஏற்கெனவே அமைக்கப்பட்டுள்ளது. அதை மாற்ற கடவுச்சொல்லை மாற்று என்பதைப் பயன்படுத்தவும்.</string>
+    <string name="ar_manual_wrong_current">தற்போதைய கைமுறை காப்புப்பிரதிக் கடவுச்சொல் தவறானது.</string>
+    <string name="ar_manual_unsupported">இந்தக் காப்புப்பிரதி வடிவம் ஆதரிக்கப்படவில்லை.</string>
+    <string name="ar_manual_crypto">காப்புப்பிரதியைப் பாதுகாப்பாகக் குறியாக்கவோ குறிவிலக்கவோ முடியவில்லை.</string>
 </resources>

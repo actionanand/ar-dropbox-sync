@@ -1,5 +1,52 @@
 # Validation history
 
+## 1.4.0 backup password reuse candidate
+
+The candidate is based on `9bb0f03` on `feature/backup-password-reuse`. Dropbox history previously forwarded a null password directly to the engine. The Compose panel also handled only `PASSWORD_REQUIRED` as a prompt condition. The facade now asks for the matching account and dataset's saved password after validating the selected encrypted file's revision, content hash and public framing. The panel handles both missing passwords and authentication failures. A temporary historical password never changes the currently saved password or rotation state. Explicit password-free probes used during password setup still call the original engine method.
+
+Manual file encryption previously exposed codecs only. `ManualBackupPasswordManager` now adds opt-in persistence and typed offline operations. It uses the existing Keystore AES-GCM vault protection with a domain-separated manual scope derived from the Android package and dataset namespace. A coroutine lock and an app-private file lock serialize access. Atomic record replacement and alternating reset key slots preserve the prior record if replacement fails. Raw and ARGZ restores and explicit password overrides can run independently of the vault. The Compose controls handle setup, reset consent, change and one-time restore passwords. The sample supplies document I/O, a save/share flow and a separate notes restore confirmation. [Manual password API](MANUAL-BACKUPS.md)
+
+### Verification
+
+- The repository's JDK 17, Gradle 9.5.0, Kotlin 2.4.20, AGP 9.3.1 and SDK 36 were used. The JVM suite passed 101 tests with zero failures or skips. Lint, source debug and minified release builds, and both instrumentation APK builds passed.
+- The four 1.4.0 modules were staged separately under the Maven Central and JitPack coordinate groups. The artifact validator passed for each group. Both isolated sample consumers resolved the four matching modules and passed debug and minified release assembly. Offline Dokka generation completed with warnings about external package-list lookups.
+- The 16-test native instrumentation suite passed on Android API 26 and API 35. The full API 35 sample suite passed all 27 tests. The full API 26 sample run passed 26 tests and timed out in the existing password-dismissal accessibility fixture. After removing the extra global Back action from that fixture, it passed a targeted rerun on both API levels. The corrected history-dialog test also passed independently on both API levels. Instrumentation APKs ran directly through AndroidJUnitRunner on the emulators.
+- Manual credential setup in one instrumentation process and encode verification after a force-stop and fresh instrumentation process passed on API 26 and API 35. Tests used synthetic passwords and local mock transport.
+- Translation validation found all 164 library keys and all 12 new sample keys present in Tamil and Sanskrit.
+
+### Compatibility
+
+Compared the published Maven Central 1.3.0 artifacts to the staged 1.4.0 artifacts with `javap -public -s`. The config, engine, facade, crypto codecs, Compose password dialogs and panel retained their existing JVM method descriptors, including default-argument bridges. Compiler-generated accessors for private implementation were excluded. A Kotlin JVM caller compiled against the published 1.3.0 core and crypto artifacts ran with the candidate artifacts without recompilation.
+
+Dropbox history preview has one intentional behavior change for existing callers. Null now tries the saved password for verified encrypted backups. Explicit passwords, legacy file support and restore confirmation retain their existing behavior. Adoption of the manual password manager is opt-in, and its vault scope is separate from legacy Dropbox data.
+
+### Changed files
+
+- `sync-core` updates `BackupEngine.kt` and `LargeBackupTest.kt`. `sync-crypto` updates `PasswordEnvelope.kt` and `StreamingEnvelope.kt` for reusable public framing checks. Raw, ARGZ and ARDS v1, v2 and v3 layouts are preserved.
+- `dropbox-sync` updates `DropboxSync.kt` and `DeviceStore.kt`, adds `ManualBackupPasswordManager.kt), and adds `ManualBackupPasswordManagerTest.kt` and `SavedRestorePasswordTest.kt` under Android instrumentation.
+- `dropbox-sync-compose` updates `DropboxDialogs.kt` and `DropboxSyncPanel.kt`, adds `ManualBackupControls.kt`, and updates the English, Tamil and Sanskrit `strings.xml` resources.
+- `sample-app` updates `NotesActivity.kt`, `NotesApplication.kt` and `README.md`, adds `ManualNotesBackups.kt` and the three localized `manual_backups.xml` resource files, and updates `DemoSyncTest.kt`, `DropboxDialogsComposeTest.kt` and `DropboxDialogsDeviceTest.kt`.
+- Repository documentation updates include `README.md`, `CHANGELOG.md`, `documentation/API.md`, `ENCRYPTION.md`, `INSTALLATION.md`, `INTEGRATION-GUIDE.md`, `PUBLISHING.md`, `RELEASE-RUNBOOK.md`, the new `MANUAL-BACKUPS.md` guide and this report. `gradle.properties` supplies 1.4.0 to all four modules and the sample.
+
+### Release handover
+
+Live Dropbox testing and signed consumer upgrade validation remain pending release checks. The existing workflows still govern review, real Dropbox validation with synthetic data, release authorization, Central staging and JitPack verification. Confirm public 1.4.0 availability in the intended registry before upgrading ordinary consumer dependencies. [Publishing checklist](PUBLISHING.md) · [Release runbook](RELEASE-RUNBOOK.md)
+
+Review the local diff before committing and pushing the feature branch from WSL2.
+
+```bash
+cd /mnt/c/AR_Files/code/ar-dropbox-sync
+git branch --show-current
+git status --short
+git diff --check
+git diff --stat
+git add -- README.md CHANGELOG.md gradle.properties documentation dropbox-sync dropbox-sync-compose sample-app sync-core sync-crypto
+git diff --cached --check
+git diff --cached --stat
+git commit -m "Add reusable backup password management"
+git push -u origin feature/backup-password-reuse
+```
+
 ## 1.3.0 compression candidate
 
 Validated on `feature/optional-backup-compression` from native baseline `6056bc1` (1.2.1). The local candidate uses 1.3.0 for all four Maven modules. Maven Central returned HTTP 404 for the four 1.3.0 POM URLs at the time of the check.

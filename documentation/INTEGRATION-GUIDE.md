@@ -115,3 +115,7 @@ The sample uses a bounded List<String> encoded as UTF-8 JSON, a SHA-256 fingerpr
 | changes | After local writes | Emit notification without exposing data |
 
 Use canReplace=false when replacement of a nonempty dataset is prohibited by your app. Use canMerge=false if merging is unsupported or would exceed capacity. Do not display or enable a restore action the adapter cannot safely execute.
+
+## Manual file backups
+
+Hosts can opt into offline password reuse with a separate `ManualBackupPasswordManager` and a stable manual dataset namespace. `ManualBackupControls` handles setup, change, reset and historical password prompts. The host keeps its format, document picker, backup-ready actions, schema validation and transactional restore confirmation. [Manual backup examples](MANUAL-BACKUPS.md)

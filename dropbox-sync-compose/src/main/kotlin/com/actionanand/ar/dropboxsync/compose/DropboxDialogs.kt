@@ -225,6 +225,26 @@ internal fun DropboxPasswordDialogContent(
     progress: Int = R.string.ar_dropbox_password_validating,
     onForgotPassword: (() -> Unit)? = null,
     reset: Boolean = false,
+) = PasswordDialogContent(title, confirmPassword, oldPassword, onDismiss, onSubmit, passwordPolicy,
+    weakPasswordTerms, legacyMinimumLength, submitting, submissionError, label, progress, onForgotPassword, reset)
+
+@Composable
+internal fun PasswordDialogContent(
+    title: String,
+    confirmPassword: Boolean,
+    oldPassword: Boolean,
+    onDismiss: () -> Unit,
+    onSubmit: (CharArray, CharArray, CharArray) -> Unit,
+    passwordPolicy: PasswordPolicy,
+    weakPasswordTerms: Set<String>,
+    legacyMinimumLength: Int? = null,
+    submitting: Boolean = false,
+    submissionError: String? = null,
+    label: @Composable (Int) -> String,
+    progress: Int = R.string.ar_dropbox_password_validating,
+    onForgotPassword: (() -> Unit)? = null,
+    reset: Boolean = false,
+    manualPassword: Boolean = false,
 ) {
     var current by remember { mutableStateOf("") }
     var value by remember { mutableStateOf("") }
@@ -267,8 +287,11 @@ internal fun DropboxPasswordDialogContent(
                     }
                 } else {
                     if (confirmPassword) {
-                        if (!oldPassword && !reset) Text(label(R.string.ar_dropbox_password_setup_reason))
-                        Text(label(R.string.ar_dropbox_recovery))
+                        if (manualPassword) Text(label(R.string.ar_manual_password_recovery))
+                        else {
+                            if (!oldPassword && !reset) Text(label(R.string.ar_dropbox_password_setup_reason))
+                            Text(label(R.string.ar_dropbox_recovery))
+                        }
                         PasswordRules(passwordPolicy, legacyMinimumLength, validation, value.isNotEmpty(), locale, label)
                     }
                     if (submissionError != null) Text(submissionError, color = MaterialTheme.colorScheme.error)

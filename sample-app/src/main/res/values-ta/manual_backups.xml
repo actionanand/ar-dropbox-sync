@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sample_manual_saved">கைமுறை காப்புப்பிரதி சேமிக்கப்பட்டது.</string>
+    <string name="sample_manual_write_failed">தேர்ந்தெடுத்த காப்புப்பிரதிக் கோப்பில் எழுத முடியவில்லை.</string>
+    <string name="sample_manual_invalid_notes">இந்தக் கோப்பில் செல்லுபடியாகும் மாதிரிக் குறிப்புகள் இல்லை.</string>
+    <string name="sample_manual_ready">கைமுறை காப்புப்பிரதி தயார்.</string>
+    <string name="sample_manual_save">காப்புப்பிரதிக் கோப்பைச் சேமி</string>
+    <string name="sample_manual_share">சேமித்த கோப்பைப் பகிர்</string>
+    <string name="sample_manual_review">கைமுறை மீட்டமைப்பை மதிப்பாய்வு செய்</string>
+    <string name="sample_manual_replace_question">இந்தச் சாதனத்தில் உள்ள குறிப்புகளுக்குப் பதிலாகக் காப்புப்பிரதியில் உள்ள %1$d குறிப்புகளை வைக்கவா?</string>
+    <string name="sample_manual_restored">%1$d குறிப்புகள் மீட்டமைக்கப்பட்டன.</string>
+    <string name="sample_manual_restore_retry">குறிப்புகள் மாறிவிட்டன அல்லது அவற்றைச் சேமிக்க முடியவில்லை. மீண்டும் மதிப்பாய்வு செய்யக் காப்புப்பிரதியைத் திறக்கவும்.</string>
+    <string name="sample_manual_replace">குறிப்புகளை மாற்று</string>
+    <string name="sample_manual_cancel">ரத்துசெய்</string>
+</resources>

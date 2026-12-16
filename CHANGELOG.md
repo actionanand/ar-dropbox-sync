@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0 candidate
+
+- Try the current saved Dropbox password when previewing encrypted history. Accept one-time passwords for historical backups while preserving current credentials and scheduling.
+- Add opt-in offline Keystore-backed manual password management, bounded encode and decode APIs, and reusable English, Tamil and Sanskrit Compose controls.
+- Demonstrate manual document export, sharing and explicit restore preview in the sample. Preserve raw, ARGZ and ARDS v1–v3 compatibility.
+
 ## 1.3.0 candidate
 
 - Add opt-in GZIP for new native backups, with automatic reading of raw, ARGZ and ARDS v1, v2 and v3 files. Default writes keep the prior format.

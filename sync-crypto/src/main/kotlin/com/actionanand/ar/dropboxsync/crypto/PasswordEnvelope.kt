@@ -88,11 +88,27 @@ object PasswordEnvelope {
     fun decrypt(envelope: ByteArray, password: CharArray, limit: Long): ByteArray =
         decrypt(envelope, password, limit, limit)
 
+    /** Check public framing and lengths before asking for a password. This does not authenticate any bytes. */
+    fun validateStructure(prefix: ByteArray, storedLength: Long, limit: Long, decodedLimit: Long) {
+        if (storedLength > limit || decodedLimit < 0) throw Failure(Reason.SIZE)
+        if (!recognizes(prefix) || prefix.size < 13 || storedLength < V1_OVERHEAD_BYTES)
+            throw Failure(Reason.MALFORMED)
+        when (prefix[8]) {
+            VERSION -> {
+                if (prefix.size < HEADER_BYTES) throw Failure(Reason.MALFORMED)
+                if (ByteBuffer.wrap(prefix).getInt(9) != ITERATIONS) throw Failure(Reason.UNSUPPORTED)
+                if (storedLength - V1_OVERHEAD_BYTES > decodedLimit) throw Failure(Reason.SIZE)
+            }
+            2.toByte() -> StreamingEnvelope.validateHeader(prefix, storedLength, 2, decodedLimit)
+            3.toByte() -> StreamingEnvelope.validateHeader(prefix, storedLength, 3, Long.MAX_VALUE)
+            else -> throw Failure(Reason.UNSUPPORTED)
+        }
+    }
+
     /** Read supported ARDS versions independently of the current write option. */
     fun decrypt(envelope: ByteArray, password: CharArray, limit: Long, decodedLimit: Long,
         checkpoint: () -> Unit = {}): ByteArray {
-        if (envelope.size.toLong() > limit) throw Failure(Reason.SIZE)
-        if (!recognizes(envelope) || envelope.size < HEADER_BYTES + TAG_BYTES) throw Failure(Reason.MALFORMED)
+        validateStructure(envelope, envelope.size.toLong(), limit, decodedLimit)
         if (!validPassword(password)) throw Failure(Reason.PASSWORD)
         if (StreamingEnvelope.recognizesCompressed(envelope)) {
             return SensitiveBuffer().use { frame ->
@@ -113,12 +129,9 @@ object PasswordEnvelope {
             }
         }
         val header = envelope.copyOf(HEADER_BYTES)
-        val fields = ByteBuffer.wrap(header, magic.size, HEADER_BYTES - magic.size)
-        if (fields.get() != VERSION) throw Failure(Reason.UNSUPPORTED)
-        if (fields.int != ITERATIONS) throw Failure(Reason.UNSUPPORTED)
+        val fields = ByteBuffer.wrap(header).apply { position(13) }
         val salt = ByteArray(SALT_BYTES).also { fields.get(it) }
         val nonce = ByteArray(NONCE_BYTES).also { fields.get(it) }
-        if (envelope.size - V1_OVERHEAD_BYTES > decodedLimit) throw Failure(Reason.SIZE)
         checkpoint()
         return crypt(Cipher.DECRYPT_MODE, password, salt, nonce, header, envelope, HEADER_BYTES)
     }

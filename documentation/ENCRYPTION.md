@@ -25,7 +25,7 @@ The reader checks size, version and work factor before decryption. Large file ad
 
 The device vault uses a Keystore AES-256-GCM key. The record type and namespace are authenticated. Secrets are stored under Android's no-backup directory. They may become inaccessible after a device reset or policy change. Lost portable backup passwords cannot be recovered.
 
-Explicit restore always requires a password for an encrypted file. A device can adopt another device's password after verifying the latest encrypted backup. Failure to decrypt the current backup pauses writes. Turning off password management hides setup controls while continuing to use a previously saved password for new writes.
+Dropbox history preview tries the verified account and dataset's saved password for an encrypted file. If it is missing or authentication fails, enter the selected file's original password. The restore password is temporary and historical failures leave the current password status and schedule alone. A device can adopt another device's current password only through the explicit unlock flow. A sync failure to decrypt the current backup can pause writes. Turning off Dropbox password management hides setup controls while retaining use of a saved password for writes.
 
 Rotation saves the proposed password in a separate encrypted vault record. A durable verified receipt precedes password promotion. A later sync can recover an interruption or retry the vault write without another upload. Concurrent changes require explicit review. Rotation leaves earlier files in place, where they can still require their original passwords.
 
@@ -34,6 +34,8 @@ Setup and rotation can save pending local state with the schedule OFF. Enable ma
 Review the managed folder when a receipt cannot be verified. Abandoning a pending upload keeps remote files and discards the proposed password. A verified rotation must be reconciled through sync. Encrypted retention requires candidate eligibility under the configured retention scope and the ability to verify the retained and candidate backups with the active password. Older backups encrypted with different passwords remain protected.
 
 ## Manual backups
+
+Use the [offline manual backup password manager](MANUAL-BACKUPS.md) for persistent reuse and reusable Compose controls. These lower-level APIs remain available for one-time passwords and hosts that manage their own flow.
 
 ```kotlin
 import com.actionanand.ar.dropboxsync.crypto.BackupCompression

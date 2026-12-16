@@ -150,4 +150,17 @@
     <string name="ar_dropbox_reset_failed">Password reset could not finish. Retry when the connection is available.</string>
     <string name="ar_dropbox_reset_no_files_backup">No managed Dropbox backups need to be removed. A new encrypted backup of this device will be created and verified.</string>
     <string name="ar_dropbox_reset_no_files_password">No managed Dropbox backups need to be removed. The new password will protect future backups.</string>
+    <string name="ar_manual_title">Manual backups</string>
+    <string name="ar_manual_create">Create manual backup</string>
+    <string name="ar_manual_open">Open manual backup</string>
+    <string name="ar_manual_set">Set manual backup password</string>
+    <string name="ar_manual_change">Change manual backup password</string>
+    <string name="ar_manual_reset">Reset manual backup password</string>
+    <string name="ar_manual_restore_password">Enter the original backup password</string>
+    <string name="ar_manual_password_recovery">The password is saved securely on this device. Keep a copy of each password you use for backups.</string>
+    <string name="ar_manual_reset_warning">Reset the saved manual backup password? Existing backups will stay as they are and still require their original passwords.</string>
+    <string name="ar_manual_already_configured">A manual backup password is already configured. Use Change password to update it.</string>
+    <string name="ar_manual_wrong_current">The current manual backup password is incorrect.</string>
+    <string name="ar_manual_unsupported">This backup format is unsupported.</string>
+    <string name="ar_manual_crypto">The backup could not be encrypted or decrypted safely.</string>
 </resources>

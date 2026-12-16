@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.actionanand.ar.dropboxsync.*
@@ -92,9 +93,10 @@ private fun DropboxSyncPanelContent(
     var syncAfterUnlock by remember(state.connection, state.enabled) { mutableStateOf<Boolean?>(null) }
     var passwordSubmitting by remember { mutableStateOf(false) }
     var passwordFailure by remember(passwordAction) { mutableStateOf<SyncError?>(null) }
+    var restoreInitialFailure by remember { mutableStateOf<SyncError?>(null) }
     var resetReview by remember(state.connection, state.enabled) { mutableStateOf<PasswordResetReview?>(null) }
     var confirmedReset by remember(state.connection, state.enabled) { mutableStateOf<PasswordResetReview?>(null) }
-    var selected by remember { mutableStateOf<BackupFile?>(null) }
+    var selected by remember(state.connection, state.enabled, resetPending) { mutableStateOf<BackupFile?>(null) }
     var advanced by remember { mutableStateOf(false) }
     var listed by remember(state.connection, state.enabled, resetPending) { mutableStateOf(false) }
     var pendingSelection by remember(state.connection, state.enabled, resetPending) { mutableStateOf<BackupFile?>(null) }
@@ -111,10 +113,14 @@ private fun DropboxSyncPanelContent(
 
     suspend fun prepareReview(file: BackupFile, verifiedPassword: CharArray? = null) {
         selected = file
+        visibleTicketId = null
+        val connection = sync.state.value.connection
         when (val result = sync.previewRestore(file, verifiedPassword)) {
-            is SyncResult.Success -> visibleTicketId = result.value.id
-            is SyncResult.Failure -> if (result.error == SyncError.PASSWORD_REQUIRED) {
+            is SyncResult.Success -> if (selected == file && sync.state.value.connection == connection) visibleTicketId = result.value.id
+            is SyncResult.Failure -> if (selected == file && sync.state.value.connection == connection &&
+                result.error in restorePasswordErrors) {
                 passwordAction = PasswordAction.RESTORE
+                restoreInitialFailure = result.error.takeIf { it == SyncError.INCORRECT_PASSWORD_OR_TAMPERED }
             }
         }
     }
@@ -466,10 +472,14 @@ private fun DropboxSyncPanelContent(
             title = label(action.passwordTitle()),
             confirmPassword = action in setOf(PasswordAction.SET, PasswordAction.CHANGE, PasswordAction.RESET),
             oldPassword = action == PasswordAction.CHANGE,
-            onDismiss = { passwordAction = null; syncAfterUnlock = null; confirmedReset = null },
+            onDismiss = {
+                passwordAction = null; selected = null; restoreInitialFailure = null
+                syncAfterUnlock = null; confirmedReset = null
+            },
             onSubmit = { old, value, confirmation ->
                 passwordSubmitting = true
                 passwordFailure = null
+                restoreInitialFailure = null
                 scope.launch(start = CoroutineStart.UNDISPATCHED) {
                     try {
                         val result = when (action) {
@@ -491,7 +501,10 @@ private fun DropboxSyncPanelContent(
                         } else if (result is SyncResult.Failure && !(action == PasswordAction.CHANGE &&
                                 sync.state.value.password == PasswordStatus.ROTATION_PENDING) && !(action == PasswordAction.SET &&
                                 sync.state.value.password == PasswordStatus.ENCRYPTION_PENDING)) {
-                            passwordFailure = result.error
+                            if (action == PasswordAction.RESTORE && result.error !in restorePasswordErrors) {
+                                passwordAction = null
+                                selected = null
+                            } else passwordFailure = result.error
                         } else {
                             val resume = syncAfterUnlock
                             syncAfterUnlock = null
@@ -520,7 +533,7 @@ private fun DropboxSyncPanelContent(
             weakPasswordTerms = sync.weakPasswordTerms,
             legacyMinimumLength = sync.config.minimumPasswordLength,
             submitting = state.busy || passwordSubmitting,
-            submissionError = passwordFailure?.let {
+            submissionError = (passwordFailure ?: restoreInitialFailure.takeIf { action == PasswordAction.RESTORE })?.let {
                 if (action == PasswordAction.RESET && it == SyncError.REMOTE_CHANGED) label(R.string.ar_dropbox_reset_changed)
                 else errorLabel?.invoke(it) ?: label(it.resource())
             },
@@ -531,6 +544,8 @@ private fun DropboxSyncPanelContent(
         ) }
     }
 }
+
+private val restorePasswordErrors = setOf(SyncError.PASSWORD_REQUIRED, SyncError.INCORRECT_PASSWORD_OR_TAMPERED)
 
 private fun SyncStage.passwordProgress(reset: Boolean): Int = when (this) {
     SyncStage.UPLOADING -> R.string.ar_dropbox_password_uploading
@@ -581,7 +596,8 @@ fun DropboxBackupList(
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         for (file in sorted.take(shown)) {
             val date = Instant.ofEpochMilli(file.modifiedAtMillis).atZone(ZoneId.systemDefault())
-            OutlinedCard(onClick = { onSelect(file) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+            OutlinedCard(onClick = { onSelect(file) }, enabled = !busy,
+                modifier = Modifier.fillMaxWidth().testTag("ar-dropbox-backup-${file.id}")) {
                 Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {

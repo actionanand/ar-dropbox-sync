@@ -151,4 +151,17 @@
     <string name="ar_dropbox_reset_failed">कूटशब्दपुनःस्थापनं सम्पन्नं नाभवत्। सम्पर्के सति पुनः प्रयतताम्।</string>
     <string name="ar_dropbox_reset_no_files_backup">विलोपनीयाः प्रबन्धिताः Dropbox प्रतिलिपयः न सन्ति। अस्य उपकरणस्य नूतना गूढीकृता प्रतिलिपिः निर्माय सत्यापयिष्यते।</string>
     <string name="ar_dropbox_reset_no_files_password">विलोपनीयाः प्रबन्धिताः Dropbox प्रतिलिपयः न सन्ति। नूतनः कूटशब्दः भाविप्रतिलिपीः रक्षिष्यति।</string>
+    <string name="ar_manual_title">हस्तचालिताः सञ्चयरक्षाः</string>
+    <string name="ar_manual_create">हस्तचालितां सञ्चयरक्षां रचयतु</string>
+    <string name="ar_manual_open">हस्तचालितां सञ्चयरक्षाम् उद्घाटयतु</string>
+    <string name="ar_manual_set">हस्तचालितसञ्चयरक्षायाः गुप्तपदं स्थापयतु</string>
+    <string name="ar_manual_change">हस्तचालितसञ्चयरक्षायाः गुप्तपदं परिवर्तयतु</string>
+    <string name="ar_manual_reset">हस्तचालितसञ्चयरक्षायाः गुप्तपदं पुनः स्थापयतु</string>
+    <string name="ar_manual_restore_password">सञ्चयरक्षायाः मूलगुप्तपदं प्रविशतु</string>
+    <string name="ar_manual_password_recovery">गुप्तपदम् अस्मिन् उपकरणे सुरक्षितं सञ्चीयते। सञ्चयरक्षासु प्रयुक्तस्य प्रत्येकस्य गुप्तपदस्य प्रतिं रक्षतु।</string>
+    <string name="ar_manual_reset_warning">सञ्चितं गुप्तपदं पुनः स्थापयितुम् इच्छति वा? पूर्वसञ्चयरक्षाः यथावत् तिष्ठन्ति। ताः उद्घाटयितुं मूलगुप्तपदानि आवश्यकानि।</string>
+    <string name="ar_manual_already_configured">हस्तचालितसञ्चयरक्षायाः गुप्तपदं पूर्वमेव स्थापितम्। तत् परिवर्तयितुं गुप्तपदपरिवर्तनं चिनोतु।</string>
+    <string name="ar_manual_wrong_current">हस्तचालितसञ्चयरक्षायाः वर्तमानगुप्तपदम् अशुद्धम्।</string>
+    <string name="ar_manual_unsupported">अयं सञ्चयरक्षाविन्यासः असमर्थितः।</string>
+    <string name="ar_manual_crypto">सञ्चयरक्षायाः सुरक्षितं गूढीकरणं विगूढीकरणं वा न शक्यम्।</string>
 </resources>

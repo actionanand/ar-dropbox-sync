@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sample_manual_saved">हस्तचालिता सञ्चयरक्षा सञ्चिता।</string>
+    <string name="sample_manual_write_failed">चयनितायां सञ्चयरक्षासञ्चिकायां लेखनं न शक्यम्।</string>
+    <string name="sample_manual_invalid_notes">अस्यां सञ्चिकायां वैधाः उदाहरणटिप्पण्यः न सन्ति।</string>
+    <string name="sample_manual_ready">हस्तचालिता सञ्चयरक्षा सज्जा।</string>
+    <string name="sample_manual_save">सञ्चयरक्षासञ्चिकां सञ्चिनोतु</string>
+    <string name="sample_manual_share">सञ्चितां सञ्चिकां संविभजतु</string>
+    <string name="sample_manual_review">हस्तचालितं पुनःस्थापनं समीक्षताम्</string>
+    <string name="sample_manual_replace_question">अस्मिन् उपकरणे विद्यमानानां टिप्पणीणां स्थाने सञ्चयरक्षायाः %1$d टिप्पणीः स्थापयतु वा?</string>
+    <string name="sample_manual_restored">%1$d टिप्पण्यः पुनः स्थापिताः।</string>
+    <string name="sample_manual_restore_retry">टिप्पण्यः परिवर्तिताः अथवा सञ्चेतुं न शक्यन्ते। पुनः समीक्षितुं सञ्चयरक्षाम् उद्घाटयतु।</string>
+    <string name="sample_manual_replace">टिप्पणीः प्रतिस्थापयतु</string>
+    <string name="sample_manual_cancel">निरस्यतु</string>
+</resources>

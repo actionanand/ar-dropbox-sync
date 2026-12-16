@@ -75,16 +75,13 @@ class DropboxDialogsDeviceTest {
                 assertTrue(panelAction("Sync now", toEnd = true).performAction(AccessibilityNodeInfo.ACTION_CLICK))
                 assertTrue(clickable(text("Cancel")).performAction(AccessibilityNodeInfo.ACTION_CLICK))
                 await { true.takeIf { textOnce("Cancel") == null } }
-                hideKeyboard()
+                instrumentation.waitForIdleSync()
                 assertTrue(panelAction("Sync now", toEnd = true).performAction(AccessibilityNodeInfo.ACTION_CLICK))
                 assertTrue(clickable(text("Cancel")).performAction(AccessibilityNodeInfo.ACTION_CLICK))
                 await { true.takeIf { textOnce("Cancel") == null } }
                 assertTrue(remote.list().isEmpty())
                 assertTrue(panelAction("Set backup password", toEnd = false).performAction(AccessibilityNodeInfo.ACTION_CLICK))
-                await {
-                    hideKeyboard()
-                    textOnce("Cancel")
-                }
+                text("Cancel")
                 Unit
             } finally { sync.disconnect() }
         }

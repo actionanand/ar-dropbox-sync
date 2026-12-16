@@ -24,7 +24,10 @@ class LargeBackupTest {
         assertTrue(uploaded.size < 8L * 1024 * 1024)
         adapter.value = 0
         val restored = engine(adapter, remote, 8L * 1024 * 1024, journal = journal, decodedLimit = largeSize)
-        assertTrue(restored.restore(restored.preview(uploaded, password), RestoreMode.REPLACE).changed)
+        val saved = password.copyOf()
+        val preview = restored.previewWithSavedPassword(uploaded) { saved }
+        assertTrue(saved.all { it == '\u0000' })
+        assertTrue(restored.restore(preview, RestoreMode.REPLACE).changed)
         assertEquals(largeSize, adapter.value)
         assertTrue(directory.root.listFiles().orEmpty().none { it.name.endsWith(".work") })
     }
@@ -73,7 +76,7 @@ class LargeBackupTest {
         })
         assertFailsWith<kotlinx.coroutines.CancellationException> { reopened.preview(uploaded, null) }
         assertTrue(directory.root.listFiles().orEmpty().none { it.name.endsWith(".work") })
-        engine(adapter, remote).preview(uploaded, null)
+        engine(adapter, remote).previewWithSavedPassword(uploaded) { error("ARGZ restore must not open the vault") }
         assertEquals(listOf(uploaded), remote.list())
     }
 
