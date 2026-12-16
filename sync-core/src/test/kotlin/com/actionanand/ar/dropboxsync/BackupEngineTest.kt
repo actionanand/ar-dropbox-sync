@@ -1,5 +1,7 @@
 package com.actionanand.ar.dropboxsync
 
+import com.actionanand.ar.dropboxsync.crypto.BackupCompression
+import com.actionanand.ar.dropboxsync.crypto.StreamingEnvelope
 import kotlinx.coroutines.runBlocking
 import kotlin.test.*
 
@@ -12,6 +14,65 @@ class BackupEngineTest {
     private val engine = BackupEngine(config, adapter, remote, journal, Plaintext(), {
         if (!active) throw SyncException(SyncError.SESSION_CHANGED)
     })
+
+    @Test fun compressedArrayBackupsKeepLogicalIdentityAcrossWriteFlagChanges() = runBlocking {
+        val value = "{\"name\":\"தமிழ் 🌿\"}".repeat(500)
+        val storedLimit = 1024L
+        val compressedConfig = config.copy(compressionEnabled = true, maxDecodedBackupBytes = value.encodeToByteArray().size.toLong())
+        val compressed = BackupEngine(compressedConfig, adapter, remote, journal, Plaintext(), {})
+        adapter.value = value
+        val uploaded = assertNotNull(compressed.sync(null).uploaded)
+        val payload = remote.download(uploaded, storedLimit)
+        assertTrue(BackupCompression.recognizes(payload))
+        assertEquals(DropboxContentHash.of(payload), uploaded.contentHash)
+        assertEquals(adapter.fingerprint(value), journal.value.baseline)
+
+        val reopened = BackupEngine(compressedConfig.copy(compressionEnabled = false), adapter, remote, journal, Plaintext(), {})
+        assertNull(reopened.sync(null).uploaded)
+        adapter.value = ""
+        assertEquals(value, reopened.preview(uploaded, null).ticket.preview.summary)
+        val tooSmall = BackupEngine(compressedConfig.copy(maxDecodedBackupBytes = 32), adapter, remote, journal, Plaintext(), {})
+        assertError(SyncError.TOO_LARGE) { tooSmall.preview(uploaded, null) }
+        assertEquals(listOf(uploaded), remote.list())
+    }
+
+    @Test fun rotationRetryAndPasswordResetUseVerifiedCompressedPayloads() = runBlocking {
+        val enabled = config.copy(compressionEnabled = true, passwordProtectionEnabled = true,
+            retentionScope = RetentionScope.MANAGED_DIRECTORY)
+        val compressed = BackupEngine(enabled, adapter, remote, journal, Plaintext(), {})
+        val original = "first password".toCharArray()
+        val next = "second password".toCharArray()
+        adapter.value = "payload ".repeat(100)
+        val first = assertNotNull(compressed.sync(original).uploaded)
+        assertError(SyncError.STORAGE) {
+            compressed.sync(original, force = true, newPassword = next,
+                commitPassword = { throw SyncException(SyncError.STORAGE) })
+        }
+        val pending = assertNotNull(journal.value.pending)
+        assertTrue(pending.verifiedRotation)
+        val reopened = BackupEngine(enabled.copy(compressionEnabled = false), adapter, remote, journal, Plaintext(), {})
+        var committed = false
+        val rotated = assertNotNull(reopened.sync(original, pendingPassword = next, commitPassword = { committed = true }).uploaded)
+        assertTrue(committed)
+        assertEquals(pending.hash, rotated.contentHash)
+        assertTrue(StreamingEnvelope.recognizesCompressed(remote.download(rotated, 1024)))
+        assertEquals(adapter.value, reopened.preview(rotated, next).ticket.preview.summary)
+
+        val resetPassword = "third password".toCharArray()
+        var review = compressed.reviewPasswordReset()
+        assertError(SyncError.NETWORK) {
+            remote.failAfterUpload = true
+            compressed.resetPassword(review, resetPassword) { review = it }
+        }
+        assertNotNull(review.attempted)
+        assertTrue(first in remote.list())
+        remote.failAfterUpload = false
+        val reset = assertNotNull(reopened.resetPassword(review, resetPassword) { review = it }.recovery)
+        assertTrue(StreamingEnvelope.recognizesCompressed(remote.download(reset, 1024)))
+        assertEquals(adapter.value, reopened.preview(reset, resetPassword).ticket.preview.summary)
+        reopened.finishPasswordReset(review)
+        assertEquals(listOf(reset), remote.list())
+    }
 
     @Test fun emptyLocalAndRemoteAreCurrent() = runBlocking {
         val outcome = engine.sync(null)

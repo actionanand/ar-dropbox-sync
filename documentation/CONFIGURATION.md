@@ -15,7 +15,9 @@
 | `retentionCount` | Null (omitted), zero or any negative value means unlimited: no automatic deletion. One uses a fixed filename and revision-conditional replacement; positive values greater than one retain that many eligible backups according to `retentionScope`. Protected, invalid or unrecognized files may remain beyond the requested count. |
 | `retentionEnabled` | True. Set false to disable retention and fixed-name replacement regardless of count. |
 | `retentionScope` | `OWNED_ONLY` (default): only exact device-owned receipts. `MANAGED_DIRECTORY`: opt in to retaining the newest matching, valid backups across installations/devices in a dedicated non-root app-controlled directory. |
-| `maxBackupBytes` | Omitted, null, zero and negative values mean no application limit. Every positive byte count is enforced on the stored backup, including encryption overhead. ByteArray and ARDS v1 operations also have a 64 MiB library capacity boundary. Large encrypted file adapters use ARDS v2 within the provider and device limits. |
+| `maxBackupBytes` | Omitted, null, zero and negative values mean no application limit on stored backups. A positive limit covers the whole file, including framing and encryption overhead. ByteArray and ARDS v1 paths also have a 64 MiB capacity boundary. |
+| `compressionEnabled` | False. Opt in to GZIP for new uploads, before encryption when a password is active. Restore always detects the stored format. |
+| `maxDecodedBackupBytes` | Optional positive limit on original encoded bytes for writes and restores. When omitted, the compressed format uses the lesser of the stored limit and 1 GiB. ByteArray adapters also enforce their 64 MiB boundary. |
 | `passwordProtectionEnabled` | False. Set true for password setup and rotation. Previously configured password protection and explicit encrypted restore remain supported. |
 | `defaultLanguage` | `DropboxLanguage.ENGLISH`; used only when the primary host locale is unsupported. |
 | `minimumPasswordLength` | Legacy optional minimum for new passwords, measured in UTF-16 code units. When a `PasswordPolicy` is supplied, both configurations apply. |
@@ -116,6 +118,26 @@ DropboxSyncConfig(
 ```
 
 Password setup must complete before an encrypted upload. The host locale still wins when supported. Saved schedules take precedence over initialSchedule on later starts.
+
+### Compressed backups with a 20 MiB logical limit
+
+```kotlin
+import com.actionanand.ar.dropboxsync.DropboxSyncConfig
+import com.actionanand.ar.dropboxsync.crypto.BackupCompression
+import com.actionanand.ar.dropboxsync.crypto.StreamingEnvelope
+
+val logicalLimit = 20L * 1024 * 1024
+val frameAllowance = BackupCompression.maximumStoredSize(logicalLimit)
+val config = DropboxSyncConfig(
+    appName = "My App",
+    compressionEnabled = true,
+    passwordProtectionEnabled = true,
+    maxDecodedBackupBytes = logicalLimit,
+    maxBackupBytes = StreamingEnvelope.storedSize(frameAllowance),
+)
+```
+
+Use the coordinated `sync-crypto` dependency for sizing. `frameAllowance` covers unencrypted ARGZ alone. A smaller stored budget may reject incompressible files that fit the logical limit. Changing the write flag leaves unchanged data current and preserves prepared uploads. See [file adapters](FILE-BACKUPS.md) and the [migration notes](MIGRATION.md).
 
 ## Validation constraints
 

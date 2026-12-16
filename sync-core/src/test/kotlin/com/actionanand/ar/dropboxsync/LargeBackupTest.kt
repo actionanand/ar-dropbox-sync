@@ -2,6 +2,7 @@ package com.actionanand.ar.dropboxsync
 
 import java.io.File
 import java.io.RandomAccessFile
+import com.actionanand.ar.dropboxsync.crypto.BackupCompression
 import com.actionanand.ar.dropboxsync.crypto.StreamingEnvelope
 import com.actionanand.ar.dropboxsync.crypto.PasswordEnvelope
 import kotlinx.coroutines.runBlocking
@@ -12,6 +13,69 @@ import kotlin.test.*
 class LargeBackupTest {
     @get:Rule val directory = TemporaryFolder()
     private val largeSize = 256L * 1024 * 1024
+
+    @Test fun largeCompressedFilesUseDiskAndRestoreWithCompressionDisabled() = runBlocking {
+        val adapter = FileAdapter(largeSize, verifyBytes = true)
+        val remote = Remote(directory.root)
+        val journal = MemoryJournal()
+        val password = "Streaming-🔒".toCharArray()
+        val uploaded = assertNotNull(engine(adapter, remote, 8L * 1024 * 1024, journal = journal,
+            compressed = true, decodedLimit = largeSize).sync(password).uploaded)
+        assertTrue(uploaded.size < 8L * 1024 * 1024)
+        adapter.value = 0
+        val restored = engine(adapter, remote, 8L * 1024 * 1024, journal = journal, decodedLimit = largeSize)
+        assertTrue(restored.restore(restored.preview(uploaded, password), RestoreMode.REPLACE).changed)
+        assertEquals(largeSize, adapter.value)
+        assertTrue(directory.root.listFiles().orEmpty().none { it.name.endsWith(".work") })
+    }
+
+    @Test fun preparedCompressedUploadResumesWithoutChangingItsBytes() = runBlocking {
+        val journal = MemoryJournal()
+        val adapter = FileAdapter(1024)
+        val remote = Remote(directory.root, pauseUpload = true)
+        val password = "Retry-🔒".toCharArray()
+        assertFailsWith<kotlinx.coroutines.CancellationException> {
+            engine(adapter, remote, journal = journal, requireProtection = true, compressed = true).sync(password)
+        }
+        val retained = File(directory.root, "retained").readBytes()
+        val pending = assertNotNull(journal.read().pending)
+        assertTrue(StreamingEnvelope.recognizesCompressed(retained))
+        assertEquals(DropboxContentHash.of(retained), pending.hash)
+        assertTrue(directory.root.listFiles().orEmpty().none { it.name.endsWith(".work") })
+        remote.pauseUpload = false
+        val reopened = engine(adapter, remote, journal = journal, requireProtection = true)
+        val uploaded = assertNotNull(reopened.sync(password).uploaded)
+        assertEquals(pending.hash, uploaded.contentHash)
+        assertEquals(pending.size, uploaded.size)
+        assertContentEquals(retained, File(directory.root, "remote-1").readBytes())
+        assertFalse(File(directory.root, "retained").exists())
+    }
+
+    @Test fun plaintextFileCompressionAndCancellationCleanUpPrivateScratch() = runBlocking {
+        val adapter = FileAdapter(1024 * 1024)
+        val remote = Remote(directory.root)
+        var interrupted = false
+        val cancelled = engine(adapter, remote, compressed = true, active = {
+            if (directory.root.listFiles().orEmpty().count { it.name.endsWith(".work") } == 2) {
+                interrupted = true
+                throw kotlinx.coroutines.CancellationException()
+            }
+        })
+        assertFailsWith<kotlinx.coroutines.CancellationException> { cancelled.sync(null) }
+        assertTrue(interrupted)
+        assertTrue(directory.root.listFiles().isNullOrEmpty())
+
+        val uploaded = assertNotNull(engine(adapter, remote, compressed = true).sync(null, force = true).uploaded)
+        assertTrue(BackupCompression.recognizes(File(directory.root, "remote-1").readBytes()))
+        val reopened = engine(adapter, remote, active = {
+            if (directory.root.listFiles().orEmpty().count { it.name.endsWith(".work") } == 2)
+                throw kotlinx.coroutines.CancellationException()
+        })
+        assertFailsWith<kotlinx.coroutines.CancellationException> { reopened.preview(uploaded, null) }
+        assertTrue(directory.root.listFiles().orEmpty().none { it.name.endsWith(".work") })
+        engine(adapter, remote).preview(uploaded, null)
+        assertEquals(listOf(uploaded), remote.list())
+    }
 
     @Test fun configuredPasswordCannotResumePlaintextButCanUploadAfterAbandoningIt() = runBlocking {
         val journal = MemoryJournal()
@@ -119,11 +183,12 @@ class LargeBackupTest {
         assertNotNull(journal.read().pending)
         val reopened = Remote(directory.root)
         adapter.value++
+        val upgraded = engine(adapter, reopened, journal = journal, compressed = true)
         assertEquals(SyncError.LOCAL_CHANGED, assertFailsWith<SyncException> {
-            engine(adapter, reopened, journal = journal).sync(null)
+            upgraded.sync(null)
         }.error)
         adapter.value--
-        val uploaded = assertNotNull(engine(adapter, reopened, journal = journal).sync(null).uploaded)
+        val uploaded = assertNotNull(upgraded.sync(null).uploaded)
         assertEquals(1024L, uploaded.size)
         assertNull(journal.read().pending)
         assertFalse(File(directory.root, "retained").exists())
@@ -167,9 +232,13 @@ class LargeBackupTest {
         },
         journal: SyncJournal = MemoryJournal(),
         requireProtection: Boolean = false,
+        compressed: Boolean = false,
+        decodedLimit: Long? = null,
+        active: () -> Unit = {},
     ) = BackupEngine(
-        DropboxSyncConfig("Sample", maxBackupBytes = limit, passwordProtectionEnabled = requireProtection),
-        adapter, remote, journal, protection, {},
+        DropboxSyncConfig("Sample", maxBackupBytes = limit, passwordProtectionEnabled = requireProtection,
+            compressionEnabled = compressed, maxDecodedBackupBytes = decodedLimit),
+        adapter, remote, journal, protection, active,
     )
 
     private class MemoryJournal : SyncJournal {

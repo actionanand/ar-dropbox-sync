@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.0 candidate
+
+- Add opt-in GZIP for new native backups, with automatic reading of raw, ARGZ and ARDS v1, v2 and v3 files. Default writes keep the prior format.
+- Add independent stored and decoded limits, size allowances and a disk-backed compression path. Keep fingerprints based on application data and resume prepared uploads using their recorded bytes.
+- Add compression-capable manual APIs, a shared protocol specification and independent Node Web Crypto fixtures for later browser integration.
+
 ## 1.2.1
 
 - Replace the experimental Material3 schedule selector that crashed with newer host runtimes. Gate advanced settings on password setup or unlock when protection is enabled.

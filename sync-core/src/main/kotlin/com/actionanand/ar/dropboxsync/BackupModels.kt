@@ -28,7 +28,66 @@ data class DropboxSyncConfig(
     val defaultLanguage: DropboxLanguage = DropboxLanguage.ENGLISH,
     /** Opt in only for a dedicated app-controlled subdirectory. */
     val retentionScope: RetentionScope = RetentionScope.OWNED_ONLY,
+    /** Compress new backups. Restore always recognizes compression, regardless of this option. */
+    val compressionEnabled: Boolean = false,
+    /** Logical payload ceiling in bytes, separate from the stored-file ceiling. */
+    val maxDecodedBackupBytes: Long? = null,
 ) {
+    // Retain JVM entry points for consumers compiled against 1.2.1, including their default masks.
+    @Deprecated("Binary compatibility with 1.2.1", level = DeprecationLevel.HIDDEN)
+    constructor(
+        appName: String,
+        appKey: String = "",
+        applicationId: String? = null,
+        enabled: Boolean = true,
+        managedDirectory: String? = null,
+        backupFilePrefix: String = "Backup",
+        backupFileExtension: String = "backup",
+        retentionCount: Int? = null,
+        retentionEnabled: Boolean = true,
+        maxBackupBytes: Long? = null,
+        passwordProtectionEnabled: Boolean = false,
+        initialSchedule: BackupSchedule = BackupSchedule(),
+        storageNamespace: String = "default",
+        minimumPasswordLength: Int? = null,
+        appFolderName: String = appName,
+        defaultLanguage: DropboxLanguage = DropboxLanguage.ENGLISH,
+        retentionScope: RetentionScope = RetentionScope.OWNED_ONLY,
+    ) : this(
+        appName, appKey, applicationId, enabled, managedDirectory, backupFilePrefix,
+        backupFileExtension, retentionCount, retentionEnabled, maxBackupBytes,
+        passwordProtectionEnabled, initialSchedule, storageNamespace, minimumPasswordLength,
+        appFolderName, defaultLanguage, retentionScope,
+        compressionEnabled = false, maxDecodedBackupBytes = null,
+    )
+
+    @Deprecated("Binary compatibility with 1.2.1", level = DeprecationLevel.HIDDEN)
+    fun copy(
+        appName: String = this.appName,
+        appKey: String = this.appKey,
+        applicationId: String? = this.applicationId,
+        enabled: Boolean = this.enabled,
+        managedDirectory: String? = this.managedDirectory,
+        backupFilePrefix: String = this.backupFilePrefix,
+        backupFileExtension: String = this.backupFileExtension,
+        retentionCount: Int? = this.retentionCount,
+        retentionEnabled: Boolean = this.retentionEnabled,
+        maxBackupBytes: Long? = this.maxBackupBytes,
+        passwordProtectionEnabled: Boolean = this.passwordProtectionEnabled,
+        initialSchedule: BackupSchedule = this.initialSchedule,
+        storageNamespace: String = this.storageNamespace,
+        minimumPasswordLength: Int? = this.minimumPasswordLength,
+        appFolderName: String = this.appFolderName,
+        defaultLanguage: DropboxLanguage = this.defaultLanguage,
+        retentionScope: RetentionScope = this.retentionScope,
+    ): DropboxSyncConfig = copy(
+        appName, appKey, applicationId, enabled, managedDirectory, backupFilePrefix,
+        backupFileExtension, retentionCount, retentionEnabled, maxBackupBytes,
+        passwordProtectionEnabled, initialSchedule, storageNamespace, minimumPasswordLength,
+        appFolderName, defaultLanguage, retentionScope,
+        compressionEnabled = compressionEnabled, maxDecodedBackupBytes = maxDecodedBackupBytes,
+    )
+
     init {
         require(appName.isNotBlank())
         require(appKey.isEmpty() || appKey.matches(Regex("[a-z0-9]{15}"))) { "Invalid Dropbox App Key" }
@@ -44,6 +103,7 @@ data class DropboxSyncConfig(
         require(retentionScope != RetentionScope.MANAGED_DIRECTORY || dropboxDirectory.isNotEmpty()) {
             "Managed-directory retention requires a dedicated non-root directory"
         }
+        require(maxDecodedBackupBytes == null || maxDecodedBackupBytes > 0)
         require(minimumPasswordLength == null || minimumPasswordLength > 0)
     }
 

@@ -8,6 +8,8 @@ File transfer uses the configured size limit and the available device and provid
 
 ARDS v1 readers retain the 64 MiB protected-file boundary. Large file-adapter backups use [ARDS v2 streaming encryption](BACKUP-PROTOCOL.md). Provision disk space for the export, encrypted payload, durable upload copy and verification scratch files. Large plaintext uploads also retain a private copy until the remote result is verified or the upload is explicitly abandoned.
 
+With compression enabled, the library streams original adapter bytes into an ARGZ scratch file and, for encrypted writes, streams the frame into ARDS v3. Restore authenticates the entire encrypted stream before inflating to a separate private file. Original, compressed, encrypted and verification files can coexist, and a resumable upload may also have a durable copy of the stored bytes. Plan disk space as well as stored and decoded limits. Compression and file hashing use 64 KiB chunks. Encryption uses 1 MiB records. Compression adds CPU usage and can slightly increase the size of incompressible input.
+
 Transfer scratch files are removed when an operation unwinds. Android may retain app-private cache files after abrupt process termination until cache eviction. Staging removes orphan snapshots on a subsequent stage operation while preserving the manifest's active snapshot.
 
 ## Headless Android setup

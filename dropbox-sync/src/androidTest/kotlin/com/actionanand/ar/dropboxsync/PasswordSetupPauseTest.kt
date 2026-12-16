@@ -1,6 +1,8 @@
 package com.actionanand.ar.dropboxsync
 
 import androidx.test.platform.app.InstrumentationRegistry
+import com.actionanand.ar.dropboxsync.crypto.PasswordEnvelope
+import com.actionanand.ar.dropboxsync.crypto.StreamingEnvelope
 import java.time.ZonedDateTime
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
@@ -8,6 +10,36 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PasswordSetupPauseTest {
+    @Test fun restoredAutomaticWorkerWritesCompressedEncryptedBackup() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val namespace = "scheduled-compression-${UUID.randomUUID()}"
+        val account = sha256("synthetic-account")
+        val generation = UUID.randomUUID().toString()
+        val identityScope = sha256(listOf("auth-v2", "${context.packageName}/$namespace/demo", "").joinToString("\u0000"))
+        val datasetScope = sha256(listOf("dataset-v2", identityScope, "/password-test").joinToString("\u0000"))
+        val now = ZonedDateTime.now()
+        val schedule = BackupSchedule(BackupFrequency.DAILY, now.minusMinutes(5).toLocalTime())
+        DeviceStore(context, identityScope).saveBinding(Binding(null, account, "Synthetic account", generation))
+        val dataset = DeviceStore(context, datasetScope)
+        dataset.writeSettings(SavedSettings(true, schedule, selectedAt = now.minusHours(1).toInstant().toEpochMilli()))
+        val password = "Scheduled-🔒".toCharArray()
+        dataset.savePassword(account, password)
+        val remote = FakeRemote()
+        val sync = DropboxSync.initialize(context, DropboxSyncConfig("Scheduled compression", storageNamespace = namespace,
+            managedDirectory = "/password-test", passwordProtectionEnabled = true, compressionEnabled = true),
+            TextAdapter, demonstrationRemote = remote)
+        try {
+            assertTrue(sync.performWork(generation, automatic = true) is SyncResult.Success)
+            assertTrue(StreamingEnvelope.recognizesCompressed(remote.stored))
+            assertArrayEquals(TextAdapter.encode(TextAdapter.snapshot()),
+                PasswordEnvelope.decrypt(remote.stored, password, Long.MAX_VALUE))
+            assertEquals(schedule, dataset.readSettings()?.schedule)
+        } finally {
+            password.fill('\u0000')
+            sync.disconnect()
+        }
+    }
+
     @Test fun restoredSchedulePausesManualAndWorkerUploadsUntilPasswordIsSaved() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val namespace = "password-gate-${UUID.randomUUID()}"

@@ -63,16 +63,63 @@ object PasswordEnvelope {
         return header + crypt(Cipher.ENCRYPT_MODE, password, salt, nonce, header, plaintext, 0)
     }
 
-    fun decrypt(envelope: ByteArray, password: CharArray, limit: Long): ByteArray {
+    /** Compress before encryption when requested. Caller buffers remain unchanged. */
+    fun encrypt(plaintext: ByteArray, password: CharArray, limit: Long, compressionEnabled: Boolean,
+        decodedLimit: Long = limit, checkpoint: () -> Unit = {}): ByteArray {
+        if (plaintext.size.toLong() > decodedLimit) throw Failure(Reason.SIZE)
+        if (!compressionEnabled) {
+            checkpoint()
+            return encrypt(plaintext, password, limit)
+        }
+        if (!validPassword(password)) throw Failure(Reason.PASSWORD)
+        val arrayLimit = minOf(limit, Int.MAX_VALUE - 8L)
+        val frame = BackupCompression.compress(plaintext, arrayLimit, checkpoint)
+        try {
+            return SensitiveBuffer().use {
+                StreamingEnvelope.encryptCompressedPayload(frame.inputStream(), frame.size.toLong(), it,
+                    password, arrayLimit, checkpoint)
+                it.toByteArray()
+            }
+        } finally {
+            frame.fill(0)
+        }
+    }
+
+    fun decrypt(envelope: ByteArray, password: CharArray, limit: Long): ByteArray =
+        decrypt(envelope, password, limit, limit)
+
+    /** Read supported ARDS versions independently of the current write option. */
+    fun decrypt(envelope: ByteArray, password: CharArray, limit: Long, decodedLimit: Long,
+        checkpoint: () -> Unit = {}): ByteArray {
         if (envelope.size.toLong() > limit) throw Failure(Reason.SIZE)
         if (!recognizes(envelope) || envelope.size < HEADER_BYTES + TAG_BYTES) throw Failure(Reason.MALFORMED)
         if (!validPassword(password)) throw Failure(Reason.PASSWORD)
+        if (StreamingEnvelope.recognizesCompressed(envelope)) {
+            return SensitiveBuffer().use { frame ->
+                StreamingEnvelope.decryptCompressedPayload(envelope.inputStream(), envelope.size.toLong(), frame,
+                    password, limit, checkpoint)
+                SensitiveBuffer().use { decoded ->
+                    BackupCompression.decompress(frame.inputStream(), decoded, frame.size().toLong(),
+                        minOf(decodedLimit, Int.MAX_VALUE - 8L), checkpoint)
+                    decoded.toByteArray()
+                }
+            }
+        }
+        if (StreamingEnvelope.recognizes(envelope)) {
+            return SensitiveBuffer().use {
+                StreamingEnvelope.decryptLegacy(envelope.inputStream(), envelope.size.toLong(), it, password,
+                    limit, decodedLimit, checkpoint)
+                it.toByteArray()
+            }
+        }
         val header = envelope.copyOf(HEADER_BYTES)
         val fields = ByteBuffer.wrap(header, magic.size, HEADER_BYTES - magic.size)
         if (fields.get() != VERSION) throw Failure(Reason.UNSUPPORTED)
         if (fields.int != ITERATIONS) throw Failure(Reason.UNSUPPORTED)
         val salt = ByteArray(SALT_BYTES).also { fields.get(it) }
         val nonce = ByteArray(NONCE_BYTES).also { fields.get(it) }
+        if (envelope.size - V1_OVERHEAD_BYTES > decodedLimit) throw Failure(Reason.SIZE)
+        checkpoint()
         return crypt(Cipher.DECRYPT_MODE, password, salt, nonce, header, envelope, HEADER_BYTES)
     }
 
