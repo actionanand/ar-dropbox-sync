@@ -163,4 +163,5 @@
     <string name="ar_manual_wrong_current">The current manual backup password is incorrect.</string>
     <string name="ar_manual_unsupported">This backup format is unsupported.</string>
     <string name="ar_manual_crypto">The backup could not be encrypted or decrypted safely.</string>
+    <string name="ar_manual_saved_password_unavailable">The saved manual backup password could not be accessed. Enter this file’s original password to continue.</string>
 </resources>

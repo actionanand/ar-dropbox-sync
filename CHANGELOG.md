@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.1 candidate
+
+- Offer an original-password retry when a manual backup has valid public framing and the saved credential cannot be read. The retry works offline and leaves the stored credential and backup file intact.
+- Add `ManualBackupPasswordManager.decodeForRestore` and `ManualBackupRestoreResult` for custom restore screens. Keep the 1.4.0 `decode` API and result meanings.
+- Reject impossible compressed encrypted frame lengths before accessing the credential vault. Keep raw, ARGZ and ARDS v1–v3 compatibility and verify encrypted content before passing bytes to the host.
+
 ## 1.4.0 candidate
 
 - Try the current saved Dropbox password when previewing encrypted history. Accept one-time passwords for historical backups while preserving current credentials and scheduling.

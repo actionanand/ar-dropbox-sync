@@ -1,5 +1,89 @@
 # Validation history
 
+## 1.4.1 manual backup credential recovery candidate
+
+**NOT READY FOR RELEASE.** Live Dropbox validation and a representative signed LocalTell upgrade require an authorized test account and compatible signed APKs.
+
+### Source
+
+| Checkout | Base commit | Validation snapshot |
+| --- | --- | --- |
+| AR Dropbox Sync, `fix/manual-backup-credential-recovery` | `8af6bf0f28287b2e65684c0048c3ec3d3cae03ce` | `cffcfcba6b0c295b19e4fa98108441603706c030` |
+| LocalTell, detached from `feature/backup-password-reuse` | `06c9615bc3c511575c1901dc7bca46b791ce822e` | `a801fab6c0e824044703a8e20156c2cfe20f3899` |
+
+The snapshots are in `.gradle/recovery141-library-source` and `.gradle/recovery141-localtell-final-source`. The library snapshot captures artifact source, tests and documentation before this report. The LocalTell full suites used snapshot `5f6f9512a0dafa4c34ebcd86213d340d1169dd04`. The final LocalTell snapshot changes only the screen test's wait for enabled dialog buttons. LocalTell uses the external `.gradle/recovery141-consumer.init.gradle` script to resolve 1.4.1 in the detached checkout. Its production dependency declarations still target published 1.4.0. Source changes require a fresh snapshot and repeat validation of affected artifacts and their consumers.
+
+| Production file | Change |
+| --- | --- |
+| `dropbox-sync/.../ManualBackupPasswordManager.kt` | Adds a typed restore result after public backup validation. An explicit original password bypasses the vault. Legacy `decode` retains its signature and error codes. Clears decoded bytes if cancellation prevents transfer to the caller. |
+| `dropbox-sync-compose/.../ManualBackupControls.kt` | Uses the shared typed decision, preserves file/provider errors, guards the active request, and releases buffers on dismissal or disposal. |
+| `dropbox-sync-compose/src/main/res/{values,values-ta,values-sa}/strings.xml` | Explains inaccessible saved credentials in English, Tamil and Sanskrit. |
+| `sync-crypto/.../BackupCompression.kt`, `PasswordEnvelope.kt` | Rejects a v3 header whose declared payload cannot hold the shortest ARGZ frame. Valid raw, ARGZ and ARDS v1–v3 wire formats remain compatible. |
+| `gradle.properties` | Sets all four modules and the sample to 1.4.1. |
+
+Library test changes are in `ManualBackupPasswordManagerTest.kt` (Keystore and record failures, retries, invalid inputs, four write modes), `PasswordEnvelopeTest.kt` (v3 framing boundary) and `DropboxDialogsComposeTest.kt` (recovery, cancellation, provider failure, matching restore and localized dialogs). Documentation changes are in `README.md`, `CHANGELOG.md` and `documentation/{API,INSTALLATION,INTEGRATION-GUIDE,MANUAL-BACKUPS,PUBLISHING,RELEASE-RUNBOOK,TEST-REPORT}.md`.
+
+In the detached LocalTell checkout, `AppBackupViewModel.kt` maps the new result to the existing `BackupRestoreScreen`. Its production constructor still creates the configured manager and repository. The test revision adds screen instrumentation in `DropboxBackupStorageTest.kt`, its test dependency in `app/build.gradle.kts` and an updated assertion in `scripts/test_saved_places_backup_contract.py`. LocalTell uses the library's existing encryption and validation APIs throughout.
+
+`DeviceStore` retains Android Keystore storage and atomic replacement. Automatic access failures leave the saved credential intact. Explicit restore passwords never enter storage. Authentication and applicable limits precede handing bytes to the host, which still validates the payload, shows a preview, and applies confirmed writes transactionally. An incorrect password and a failed authentication tag share an outcome. Authenticated inner framing can only be validated after a successful decrypt. Manual recovery has no access to Dropbox credentials, rotation/reset state, schedules or retention.
+
+### Library validation
+
+| Check | Passed | Failed | Skipped | Details |
+| --- | ---: | ---: | ---: | --- |
+| Library JVM tests | 102 | 0 | 0 | 75 core, 21 crypto, 6 Android adapter |
+| Android native instrumentation | 36 | 0 | 0 | 18 each on API 26 and API 35 |
+| Separate process restart phases | 4 | 0 | 0 | Save, force-stop, verify on API 26 and 35 |
+| Sample instrumentation, API 26 | 28 | 2 | 0 | Parallel full run |
+| Sample instrumentation, API 35 | 29 | 1 | 0 | Parallel full run |
+| Sample isolated reruns | 3 | 0 | 0 | Two on API 26, one on API 35 |
+| Translation parity | 2 | 0 | 0 | Tamil and Sanskrit each include all 165 English string keys |
+| Independent Node protocol vectors | 2 | 0 | 0 | ARDS v2 and compressed ARDS v3 |
+
+Gradle lint, debug, minified release and instrumentation APK assembly passed. Both isolated Maven consumers compiled debug and minified sample releases. The repository artifact script and metadata audit passed for both coordinate groups, including internal transitive versions and primary, sources and documentation archives. Offline Dokka produced documentation with external package-list lookup warnings.
+
+Three Compose tests reached their 20-second wait during the parallel full runs. API 26 timed out in the setup/historical restore scenario and the change/reset review scenario. API 35 timed out in the forgotten-password reset scenario. Each passed when run individually from the same APK. English light, Tamil light and Sanskrit dark recovery tests passed on both API levels in the original runs. The localized policy tests, visibility toggle, requirement indicators and confirmation mismatch also passed. On the 320 × 640 API 26 screen, the keyboard was visible and the confirmation input received focus after scrolling the password dialog.
+
+`javap -public -s` retained 283 descriptors across 20 classes compared with published 1.4.0, covering the manual manager and results, Dropbox façade, Compose entry points, core and crypto. The comparison excludes synthetic private-access bridges. A Kotlin client compiled with the published 1.4.0 core and crypto JARs ran with the corresponding 1.4.1 JARs.
+
+### Staged artifacts
+
+LocalTell's debug runtime classpath resolved all four `io.github.actionanand.ar` modules at 1.4.1. Each binary matched the SHA-256 of the isolated stage. The 40-entry manifest for both coordinate groups, including POM, Gradle module metadata, source and documentation artifacts, is in `.gradle/recovery141-SHA256SUMS` with paths relative to the library root.
+
+| Binary | Maven Central staging SHA-256 | JitPack-group staging SHA-256 |
+| --- | --- | --- |
+| `sync-core-1.4.1.jar` | `f5ef45a7410d0a65a6c8fbbd4099b2d27e4e8dabb3eac9574f3f8c38c619811b` | `f625630e5885235732a0437870265c2b92b6650434002051907d27f782e0288c` |
+| `sync-crypto-1.4.1.jar` | `3911dc784fb2b48b9fbc58464b11777eb2cb653b1d3cb7341afc357322065860` | `f9d1215dcb6f8a14082eabe0f0187c8803eddee95e90cf73b6a00224608777c0` |
+| `dropbox-sync-1.4.1.aar` | `29de953f011ce651429e05a2295b38e25487d1a15ee8a78a23b5b599cc2d1bda` | `29de953f011ce651429e05a2295b38e25487d1a15ee8a78a23b5b599cc2d1bda` |
+| `dropbox-sync-compose-1.4.1.aar` | `03f5778ec30f44ed4d5b965a525668e98f5209b7453a299fde2f1e756300397e` | `03f5778ec30f44ed4d5b965a525668e98f5209b7453a299fde2f1e756300397e` |
+
+### LocalTell validation
+
+| Check | Passed | Failed | Skipped | Details |
+| --- | ---: | ---: | ---: | --- |
+| Python host tests | 54 | 0 | 0 | Existing host suite with candidate API assertion |
+| JVM tests | 312 | 0 | 1 | Windows symlink test skipped because the process lacks symlink creation privilege |
+| API 26 instrumentation | 19 | 0 | 0 | Includes the same screen flow on a 320 × 640 emulator |
+| API 35 instrumentation | 19 | 0 | 0 | Includes the existing app screen and ViewModel with real FileProvider reads |
+| Separate process restart phases | 4 | 0 | 0 | Save and verify across force-stop on API 26 and API 35 |
+| API 35 offline screen, initial revision | 1 | 0 | 0 | Wi-Fi and mobile data off, with no active default network |
+| API 26 targeted screen runs, initial revision | 1 | 2 | 0 | One passing retry with an active network, two setup cancellation timeouts |
+| Final offline screen reruns | 2 | 0 | 0 | One each on API 26 and API 35, no active default network on either device |
+
+LocalTell debug lint, debug APK and instrumentation APK assembly, minified release APK and release AAB all passed. The geographic verifier found the expected 6,032,996-byte packaged asset in all three app artifacts, with SHA-256 `e34ce12b0ad1d5a289704a30848fcb021f6a09ed70babf421e90136df1ebb4e0`. The native-symbol verifier exited successfully and warned that all four ABI copies of `libandroidx.graphics.path.so` lack embedded debug symbol metadata. The AndroidX dependency could not be stripped further while packaging. The library and both LocalTell checkouts passed Git whitespace validation.
+
+The synthetic full-capacity JVM fixture used the configured 500 journeys, 100 saved places with custom names, 5 MiB logical file limit and `.bklt` filename. The original payload was **5,039,945 bytes**. ARGZ was **20,182 bytes** (249.72:1), and encrypted ARGZ inside ARDS v3 was **20,259 bytes** (248.78:1). The decoded backups matched the original application fingerprint in both cases. Highly repetitive fixture content accounts for the ratio. Stored size varies with actual backup data.
+
+The on-device full-capacity restore used a named 100-place and 500-journey fixture, previewed both record counts, applied the restore to isolated SQLite databases and matched the source fingerprint. The production screen test drove setup cancellation, setup continuation, repeat export, matching-password preview, historical retry, changed-password settings, corrupted-vault recovery, cancel and reselection, invalid UTF-8 and schema rejection, and reset consent. It gives the existing ViewModel a FileProvider URI at the picker callback boundary. The system document UI itself was outside this check. The existing Dropbox history test exercised a compressed backup, temporary original-password restore and credential isolation against the demonstration remote.
+
+The API 26 screen test reached its 30-second wait after the setup Cancel action in two early runs. One intermediate retry passed with a default network still present. The final harness waits for the dialog button to be enabled before tapping it. The rebuilt instrumentation passed on both APIs with the default network absent, using the same candidate app APK and staged library binaries. No Compose runtime linkage error occurred in the exercised flows.
+
+### Release gates
+
+The API 35 debug in-place replacement passed. The previous LocalTell debug binary using published AR Dropbox Sync 1.4.0 and the candidate using 1.4.1 were signed with the same validation debug key and installed with data preserved. The first install timestamp stayed the same. A scoped manual credential created by the previous binary remained usable after replacement, and the candidate created and decrypted a compressed backup. The save and verify instrumentation phases each passed. This smoke test held the app's version code fixed and did not exercise production signing or persisted Dropbox credentials and schedules.
+
+Live Dropbox OAuth, transfers, account isolation, scheduling, retention, password rotation and reset still require an authorized test account and isolated folder. Demonstration remotes cover integration behavior without contacting the provider. A production-representative signed upgrade needs a compatible previous and candidate APK pair to verify application data, manual and Dropbox credentials and schedules in place. The isolated builds use synthetic data and a synthetic Dropbox app key. Registry availability and signing require separate maintainer verification after approval.
+
 ## 1.4.0 backup password reuse candidate
 
 The candidate is based on `9bb0f03` on `feature/backup-password-reuse`. Dropbox history previously forwarded a null password directly to the engine. The Compose panel also handled only `PASSWORD_REQUIRED` as a prompt condition. The facade now asks for the matching account and dataset's saved password after validating the selected encrypted file's revision, content hash and public framing. The panel handles both missing passwords and authentication failures. A temporary historical password never changes the currently saved password or rotation state. Explicit password-free probes used during password setup still call the original engine method.

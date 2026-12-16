@@ -4,6 +4,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.actionanand.ar.dropboxsync.crypto.BackupCompression
 import com.actionanand.ar.dropboxsync.crypto.PasswordEnvelope
 import com.actionanand.ar.dropboxsync.crypto.StreamingEnvelope
+import com.actionanand.ar.dropboxsync.ManualBackupRestoreResult.PasswordPrompt
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
@@ -60,12 +61,14 @@ class ManualBackupPasswordManagerTest {
         val second = success(reopened.encode(payload))
         assertTrue(StreamingEnvelope.recognizesCompressed(first))
         assertFalse(first.contentEquals(second))
-        assertArrayEquals(payload, success(reopened.decode(second)))
+        assertArrayEquals(payload, restored(reopened.decodeForRestore(second)))
         val historical = first.copyOf()
         failure(ManualBackupError.CURRENT_PASSWORD_INCORRECT, manager.changePassword(next, reset, reset))
         success(manager.changePassword(old, next, next))
         failure(ManualBackupError.INCORRECT_PASSWORD_OR_TAMPERED, reopened.decode(first))
-        assertArrayEquals(payload, success(reopened.decode(first, old)))
+        assertEquals(PasswordPrompt.INCORRECT_PASSWORD_OR_TAMPERED, reopened.decodeForRestore(first))
+        assertEquals(PasswordPrompt.INCORRECT_PASSWORD_OR_TAMPERED, reopened.decodeForRestore(first, reset))
+        assertArrayEquals(payload, restored(reopened.decodeForRestore(first, old)))
         assertArrayEquals(first, historical)
         val current = success(reopened.encode(payload))
         assertArrayEquals(payload, PasswordEnvelope.decrypt(current, next, config.maxStoredBytes))
@@ -93,7 +96,8 @@ class ManualBackupPasswordManagerTest {
         val v3 = PasswordEnvelope.encrypt(payload, legacy, config.maxStoredBytes, compressionEnabled = true)
         for (stored in listOf(v1, v2, v3)) {
             failure(ManualBackupError.PASSWORD_REQUIRED, writer.decode(stored))
-            assertArrayEquals(payload, success(writer.decode(stored, legacy)))
+            assertEquals(PasswordPrompt.MISSING_PASSWORD, writer.decodeForRestore(stored))
+            assertArrayEquals(payload, restored(writer.decodeForRestore(stored, legacy)))
             assertEquals(ManualBackupPasswordState.NOT_CONFIGURED, success(open().passwordState()))
         }
         failure(ManualBackupError.INVALID_BACKUP, writer.decode(v2.copyOf(v2.size - 16)))
@@ -114,24 +118,88 @@ class ManualBackupPasswordManagerTest {
         success(manager.setPassword(next, next))
         success(separate.setPassword(old, old))
         val stored = success(manager.encode(payload))
+        val originalBackup = stored.copyOf()
+        val record = File(context.noBackupFilesDir, "ar-dropbox-sync/$scope/manual-password")
+        val originalRecord = record.readBytes()
         val vault = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        vault.deleteEntry("ar.dropboxsync.$scope.manual.0")
+        val alias = "ar.dropboxsync.$scope.manual.0"
+        vault.deleteEntry(alias)
         failure(ManualBackupError.STORAGE, manager.passwordState())
         failure(ManualBackupError.STORAGE, manager.encode(payload))
         failure(ManualBackupError.STORAGE, manager.setPassword(reset, reset))
-        assertArrayEquals(payload, success(manager.decode(stored, next)))
-        assertArrayEquals(payload, success(manager.decode(payload)))
+        failure(ManualBackupError.STORAGE, manager.decode(stored))
+        assertEquals(PasswordPrompt.SAVED_PASSWORD_UNAVAILABLE, manager.decodeForRestore(stored))
+        assertEquals(PasswordPrompt.INCORRECT_PASSWORD_OR_TAMPERED, manager.decodeForRestore(stored, old))
+        assertArrayEquals(payload, restored(manager.decodeForRestore(stored, next)))
+        assertArrayEquals(payload, restored(manager.decodeForRestore(payload)))
+        val argz = BackupCompression.compress(payload, config.maxStoredBytes)
+        assertArrayEquals(payload, restored(manager.decodeForRestore(argz)))
+        assertArrayEquals(originalRecord, record.readBytes())
+        assertFalse(vault.containsAlias(alias))
+        assertArrayEquals(originalBackup, stored)
         success(manager.resetPassword(reset, reset, confirmed = true))
         assertArrayEquals(payload, success(manager.decode(success(manager.encode(payload)))))
         failure(ManualBackupError.INCORRECT_PASSWORD_OR_TAMPERED, separate.decode(stored))
         assertArrayEquals(payload, success(separate.decode(success(separate.encode(payload)))))
-        File(context.noBackupFilesDir, "ar-dropbox-sync/$scope/manual-password").writeBytes(byteArrayOf(1, 2, 3))
+        val corrupted = byteArrayOf(1, 2, 3)
+        record.writeBytes(corrupted)
         failure(ManualBackupError.STORAGE, manager.passwordState())
+        assertEquals(PasswordPrompt.SAVED_PASSWORD_UNAVAILABLE, manager.decodeForRestore(stored))
+        assertArrayEquals(payload, restored(manager.decodeForRestore(stored, next)))
+        assertArrayEquals(corrupted, record.readBytes())
+        assertArrayEquals(originalBackup, stored)
         success(manager.resetPassword(next, next, confirmed = true))
         assertArrayEquals(payload, success(manager.decode(success(manager.encode(payload)))))
         assertArrayEquals(old, cloud.password("account"))
         assertArrayEquals(next, cloud.password("account", pending = true))
         assertArrayEquals(reset, cloud.resetPassword("account"))
+    }
+
+    @Test fun invalidPublicFramingTakesPrecedenceOverAnUnreadableCredential() = runBlocking {
+        val manager = open()
+        success(manager.setPassword(old, old))
+        val record = File(context.noBackupFilesDir, "ar-dropbox-sync/$scope/manual-password")
+        // A short record fails independently of the random ciphertext and tag values.
+        val corrupted = record.readBytes().copyOf(4)
+        record.writeBytes(corrupted)
+        val v1 = PasswordEnvelope.encrypt(payload, old, config.maxStoredBytes)
+        val compressed = PasswordEnvelope.encrypt(payload, old, config.maxStoredBytes, compressionEnabled = true)
+        val impossibleV3 = ByteArrayOutputStream().also {
+            StreamingEnvelope.encryptCompressedPayload(byteArrayOf().inputStream(), 0, it, old, config.maxStoredBytes)
+        }.toByteArray()
+        assertEquals(ManualBackupRestoreResult.Failure(ManualBackupError.INVALID_BACKUP),
+            manager.decodeForRestore(impossibleV3))
+        assertEquals(ManualBackupRestoreResult.Failure(ManualBackupError.UNSUPPORTED_FORMAT),
+            manager.decodeForRestore(v1.copyOf().also { it[8] = 99 }))
+        assertEquals(ManualBackupRestoreResult.Failure(ManualBackupError.INVALID_BACKUP),
+            manager.decodeForRestore(compressed.copyOf(compressed.size - 1)))
+        assertEquals(ManualBackupRestoreResult.Failure(ManualBackupError.TOO_LARGE),
+            manager.decodeForRestore(ByteArray(config.maxStoredBytes.toInt() + 1)))
+        val limited = open(config.copy(maxDecodedBytes = 32))
+        assertEquals(ManualBackupRestoreResult.Failure(ManualBackupError.TOO_LARGE), limited.decodeForRestore(v1))
+        // The public ARDS v3 header cannot reveal the decoded size before authentication.
+        assertEquals(PasswordPrompt.SAVED_PASSWORD_UNAVAILABLE, limited.decodeForRestore(compressed))
+        assertEquals(ManualBackupRestoreResult.Failure(ManualBackupError.TOO_LARGE),
+            limited.decodeForRestore(compressed, old))
+        val damaged = BackupCompression.compress(payload, config.maxStoredBytes).dropLast(1).toByteArray()
+        assertEquals(ManualBackupRestoreResult.Failure(ManualBackupError.INVALID_BACKUP), manager.decodeForRestore(damaged))
+        val tampered = compressed.copyOf().also { it[it.lastIndex] = (it.last().toInt() xor 1).toByte() }
+        assertEquals(PasswordPrompt.INCORRECT_PASSWORD_OR_TAMPERED, manager.decodeForRestore(tampered, old))
+        assertArrayEquals(corrupted, record.readBytes())
+    }
+
+    @Test fun allWriteModesRestoreIndependentlyOfTheirConfiguration() = runBlocking {
+        val reader = open(config.copy(passwordProtectionEnabled = false, compressionEnabled = false))
+        success(reader.setPassword(old, old))
+        for (protected in listOf(false, true)) for (compressed in listOf(false, true)) {
+            val writer = open(config.copy(passwordProtectionEnabled = protected, compressionEnabled = compressed))
+            val stored = success(writer.encode(payload))
+            assertEquals(protected, PasswordEnvelope.recognizes(stored))
+            assertEquals(protected && compressed, StreamingEnvelope.recognizesCompressed(stored))
+            assertEquals(!protected && compressed, BackupCompression.recognizes(stored))
+            if (!protected && !compressed) assertArrayEquals(payload, stored)
+            assertArrayEquals(payload, restored(reader.decodeForRestore(stored)))
+        }
     }
 
     @Test fun failedAtomicChangeAndResetKeepThePreviousCredentialAndRecord() = runBlocking {
@@ -178,6 +246,9 @@ class ManualBackupPasswordManagerTest {
     private fun failure(expected: ManualBackupError, result: ManualBackupResult<*>) {
         assertEquals(ManualBackupResult.Failure(expected), result)
     }
+
+    private fun restored(result: ManualBackupRestoreResult): ByteArray =
+        (result as? ManualBackupRestoreResult.Success)?.value ?: throw AssertionError(result)
 
     private fun <T> success(result: ManualBackupResult<T>): T = when (result) {
         is ManualBackupResult.Success -> result.value

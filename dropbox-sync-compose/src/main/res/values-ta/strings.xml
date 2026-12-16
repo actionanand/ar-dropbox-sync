@@ -164,4 +164,5 @@
     <string name="ar_manual_wrong_current">தற்போதைய கைமுறை காப்புப்பிரதிக் கடவுச்சொல் தவறானது.</string>
     <string name="ar_manual_unsupported">இந்தக் காப்புப்பிரதி வடிவம் ஆதரிக்கப்படவில்லை.</string>
     <string name="ar_manual_crypto">காப்புப்பிரதியைப் பாதுகாப்பாகக் குறியாக்கவோ குறிவிலக்கவோ முடியவில்லை.</string>
+    <string name="ar_manual_saved_password_unavailable">சேமித்த கைமுறை காப்புப்பிரதிக் கடவுச்சொல்லை அணுக முடியவில்லை. தொடர இந்தக் கோப்பின் அசல் கடவுச்சொல்லை உள்ளிடவும்.</string>
 </resources>

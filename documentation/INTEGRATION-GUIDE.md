@@ -118,4 +118,4 @@ Use canReplace=false when replacement of a nonempty dataset is prohibited by you
 
 ## Manual file backups
 
-Hosts can opt into offline password reuse with a separate `ManualBackupPasswordManager` and a stable manual dataset namespace. `ManualBackupControls` handles setup, change, reset and historical password prompts. The host keeps its format, document picker, backup-ready actions, schema validation and transactional restore confirmation. [Manual backup examples](MANUAL-BACKUPS.md)
+Hosts can opt into offline password reuse with a separate `ManualBackupPasswordManager` and a stable manual dataset namespace. `ManualBackupControls` handles setup, change, reset and original-password prompts, including recovery when the saved credential is inaccessible. Custom screens can use `decodeForRestore` to make the same decisions. The host keeps its format, document picker, backup-ready actions, schema validation and transactional restore confirmation. [Manual backup examples](MANUAL-BACKUPS.md)

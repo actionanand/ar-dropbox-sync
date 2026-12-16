@@ -21,6 +21,8 @@ object BackupCompression {
     private const val bufferSize = 64 * 1024
     private const val arrayLimit = Int.MAX_VALUE - 8L
     const val HEADER_BYTES = 18
+    // A GZIP header, the shortest DEFLATE stream, and a GZIP trailer.
+    internal const val MINIMUM_FRAME_BYTES = HEADER_BYTES + 10 + 2 + 8
 
     fun recognizes(prefix: ByteArray): Boolean =
         prefix.size >= magic.size && magic.indices.all { prefix[it] == magic[it] }

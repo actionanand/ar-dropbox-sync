@@ -3,6 +3,7 @@ package com.actionanand.ar.dropboxsync
 import android.content.Context
 import com.actionanand.ar.dropboxsync.crypto.BackupCompression
 import com.actionanand.ar.dropboxsync.crypto.PasswordEnvelope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -37,6 +38,19 @@ enum class ManualBackupError {
 sealed interface ManualBackupResult<out T> {
     data class Success<T>(val value: T) : ManualBackupResult<T>
     data class Failure(val error: ManualBackupError) : ManualBackupResult<Nothing>
+}
+
+/** Result of a manual restore read. Only [Success] contains verified application bytes. */
+sealed interface ManualBackupRestoreResult {
+    data class Success(val value: ByteArray) : ManualBackupRestoreResult
+    data class Failure(val error: ManualBackupError) : ManualBackupRestoreResult
+
+    /** Retry the same selected file with its original password. The retry does not access the vault. */
+    enum class PasswordPrompt : ManualBackupRestoreResult {
+        MISSING_PASSWORD,
+        INCORRECT_PASSWORD_OR_TAMPERED,
+        SAVED_PASSWORD_UNAVAILABLE,
+    }
 }
 
 /**
@@ -112,20 +126,65 @@ class ManualBackupPasswordManager(context: Context, config: ManualBackupPassword
     }
 
     /** An explicit password is used only for this call. Plaintext and ARGZ never open the vault. */
-    suspend fun decode(stored: ByteArray, password: CharArray? = null): ManualBackupResult<ByteArray> = operation { check ->
-        if (stored.size.toLong() > config.maxStoredBytes) fail(ManualBackupError.TOO_LARGE)
-        when {
-            PasswordEnvelope.recognizes(stored) -> {
-                PasswordEnvelope.validateStructure(stored, stored.size.toLong(), config.maxStoredBytes, config.maxDecodedBytes)
-                fun decodeWith(secret: CharArray?) = PasswordEnvelope.decrypt(stored,
-                    secret ?: fail(ManualBackupError.PASSWORD_REQUIRED), config.maxStoredBytes, config.maxDecodedBytes, check)
-                if (password != null) decodeWith(password) else locked { withSavedPassword(::decodeWith) }
+    suspend fun decode(stored: ByteArray, password: CharArray? = null): ManualBackupResult<ByteArray> =
+        decodePayload(stored, password) {}
+
+    /**
+     * Read the selected file and classify password prompts after public framing and size checks.
+     * An explicit password bypasses saved credentials and is never persisted.
+     */
+    suspend fun decodeForRestore(stored: ByteArray, password: CharArray? = null): ManualBackupRestoreResult {
+        var accessingSavedPassword = false
+        return when (val result = decodePayload(stored, password) { accessingSavedPassword = it }) {
+            is ManualBackupResult.Success -> ManualBackupRestoreResult.Success(result.value)
+            is ManualBackupResult.Failure -> when {
+                result.error == ManualBackupError.PASSWORD_REQUIRED ->
+                    ManualBackupRestoreResult.PasswordPrompt.MISSING_PASSWORD
+                result.error == ManualBackupError.INCORRECT_PASSWORD_OR_TAMPERED ->
+                    ManualBackupRestoreResult.PasswordPrompt.INCORRECT_PASSWORD_OR_TAMPERED
+                result.error == ManualBackupError.STORAGE && accessingSavedPassword ->
+                    ManualBackupRestoreResult.PasswordPrompt.SAVED_PASSWORD_UNAVAILABLE
+                else -> ManualBackupRestoreResult.Failure(result.error)
             }
-            BackupCompression.recognizes(stored) -> BackupCompression.decompress(stored, config.maxDecodedBytes, check)
-            else -> {
-                if (stored.size.toLong() > config.maxDecodedBytes) fail(ManualBackupError.TOO_LARGE)
-                stored.copyOf()
+        }
+    }
+
+    private suspend fun decodePayload(stored: ByteArray, password: CharArray?,
+        accessingSavedPassword: (Boolean) -> Unit,
+    ): ManualBackupResult<ByteArray> {
+        var decoded: ByteArray? = null
+        try {
+            return operation { check ->
+                if (stored.size.toLong() > config.maxStoredBytes) fail(ManualBackupError.TOO_LARGE)
+                when {
+                    PasswordEnvelope.recognizes(stored) -> {
+                        PasswordEnvelope.validateStructure(stored, stored.size.toLong(),
+                            config.maxStoredBytes, config.maxDecodedBytes)
+                        fun decodeWith(secret: CharArray?) = PasswordEnvelope.decrypt(stored,
+                            secret ?: fail(ManualBackupError.PASSWORD_REQUIRED),
+                            config.maxStoredBytes, config.maxDecodedBytes, check)
+                        if (password != null) decodeWith(password) else {
+                            accessingSavedPassword(true)
+                            locked {
+                                withSavedPassword {
+                                    // Scope recoverable STORAGE to entering the vault and reading its secret.
+                                    accessingSavedPassword(false)
+                                    decodeWith(it)
+                                }
+                            }
+                        }
+                    }
+                    BackupCompression.recognizes(stored) -> BackupCompression.decompress(stored, config.maxDecodedBytes, check)
+                    else -> {
+                        if (stored.size.toLong() > config.maxDecodedBytes) fail(ManualBackupError.TOO_LARGE)
+                        stored.copyOf()
+                    }
+                }.also { decoded = it }
             }
+        } catch (cancelled: CancellationException) {
+            // withContext can discard the result at the dispatch back to the caller.
+            decoded?.fill(0)
+            throw cancelled
         }
     }
 

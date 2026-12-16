@@ -164,4 +164,5 @@
     <string name="ar_manual_wrong_current">हस्तचालितसञ्चयरक्षायाः वर्तमानगुप्तपदम् अशुद्धम्।</string>
     <string name="ar_manual_unsupported">अयं सञ्चयरक्षाविन्यासः असमर्थितः।</string>
     <string name="ar_manual_crypto">सञ्चयरक्षायाः सुरक्षितं गूढीकरणं विगूढीकरणं वा न शक्यम्।</string>
+    <string name="ar_manual_saved_password_unavailable">सञ्चितं हस्तचालितसञ्चयरक्षायाः गुप्तपदं प्राप्तुं न शक्यम्। अग्रे गन्तुम् अस्याः सञ्चिकायाः मूलगुप्तपदं प्रविशतु।</string>
 </resources>

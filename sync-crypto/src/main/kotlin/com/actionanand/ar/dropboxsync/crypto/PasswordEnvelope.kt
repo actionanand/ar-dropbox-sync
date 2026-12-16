@@ -100,7 +100,10 @@ object PasswordEnvelope {
                 if (storedLength - V1_OVERHEAD_BYTES > decodedLimit) throw Failure(Reason.SIZE)
             }
             2.toByte() -> StreamingEnvelope.validateHeader(prefix, storedLength, 2, decodedLimit)
-            3.toByte() -> StreamingEnvelope.validateHeader(prefix, storedLength, 3, Long.MAX_VALUE)
+            3.toByte() -> {
+                val frameLength = StreamingEnvelope.validateHeader(prefix, storedLength, 3, Long.MAX_VALUE)
+                if (frameLength < BackupCompression.MINIMUM_FRAME_BYTES) throw Failure(Reason.MALFORMED)
+            }
             else -> throw Failure(Reason.UNSUPPORTED)
         }
     }

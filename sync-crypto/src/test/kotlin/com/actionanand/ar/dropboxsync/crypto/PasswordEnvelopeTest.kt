@@ -89,6 +89,18 @@ class PasswordEnvelopeTest {
         }
     }
 
+    @OptIn(ExperimentalStdlibApi::class)
+    @Test fun ards3CannotContainAnArgzFrameShorterThanAnEmptyGzipMember() {
+        val prefix = java.nio.ByteBuffer.allocate(45)
+            .put("415244530d0a1a0a".hexToByteArray()).put(3.toByte()).putInt(600_000)
+            .position(37).putLong(37).array()
+        verifyFailure(PasswordEnvelope.Reason.MALFORMED) {
+            PasswordEnvelope.validateStructure(prefix, StreamingEnvelope.storedSize(37), limit, limit)
+        }
+        java.nio.ByteBuffer.wrap(prefix).putLong(37, 38)
+        PasswordEnvelope.validateStructure(prefix, StreamingEnvelope.storedSize(38), limit, limit)
+    }
+
     private inline fun verifyFailure(reason: PasswordEnvelope.Reason, block: () -> Unit) {
         assertEquals(reason, assertFailsWith<PasswordEnvelope.Failure> { block() }.reason)
     }

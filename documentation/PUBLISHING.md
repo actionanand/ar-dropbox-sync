@@ -2,14 +2,14 @@
 
 For the step-by-step maintainer workflow, exact secret value formats, new-version commands and JitPack troubleshooting, see the [release runbook](RELEASE-RUNBOOK.md).
 
-The release version is centralized as `arVersion` in `gradle.properties`. These are the proposed 1.4.0 coordinates. Anonymous availability depends on a successful public release.
+The release version is centralized as `arVersion` in `gradle.properties`. These are the proposed 1.4.1 coordinates. Anonymous availability depends on a successful public release.
 
 | Artifact | Maven Central | JitPack |
 | --- | --- | --- |
-| Android | `io.github.actionanand.ar:dropbox-sync:1.4.0` | `com.github.actionanand.ar-dropbox-sync:dropbox-sync:1.4.0` |
-| Compose | `io.github.actionanand.ar:dropbox-sync-compose:1.4.0` | `com.github.actionanand.ar-dropbox-sync:dropbox-sync-compose:1.4.0` |
-| Kotlin core | `io.github.actionanand.ar:sync-core:1.4.0` | `com.github.actionanand.ar-dropbox-sync:sync-core:1.4.0` |
-| Encryption | `io.github.actionanand.ar:sync-crypto:1.4.0` | `com.github.actionanand.ar-dropbox-sync:sync-crypto:1.4.0` |
+| Android | `io.github.actionanand.ar:dropbox-sync:1.4.1` | `com.github.actionanand.ar-dropbox-sync:dropbox-sync:1.4.1` |
+| Compose | `io.github.actionanand.ar:dropbox-sync-compose:1.4.1` | `com.github.actionanand.ar-dropbox-sync:dropbox-sync-compose:1.4.1` |
+| Kotlin core | `io.github.actionanand.ar:sync-core:1.4.1` | `com.github.actionanand.ar-dropbox-sync:sync-core:1.4.1` |
+| Encryption | `io.github.actionanand.ar:sync-crypto:1.4.1` | `com.github.actionanand.ar-dropbox-sync:sync-crypto:1.4.1` |
 
 Declare `google()` and `mavenCentral()`. For JitPack, also declare `maven("https://jitpack.io")`, preferably with a content filter on the JitPack group. Depend on the Android or Compose module. Compose includes the Android artifact transitively. Choose one distribution source. The JitPack multi-module group includes the repository name. See [Installation and compatibility](INSTALLATION.md) for complete consumer setup; consumers do not need signing or publishing plugins.
 
@@ -43,6 +43,8 @@ bash gradlew :sample-app:assembleDebug :sample-app:assembleRelease -PconsumeLoca
 
 JitPack runs a Maven-local install with its multi-module group. After an approved public tag exists, dispatch the JitPack verification workflow to build the sample with anonymous dependencies. Verify real Central Portal and JitPack availability at release time.
 
+For 1.4.1, stage all four modules locally under both groups. Resolve the Central-coordinate artifacts in a detached LocalTell checkout using an external Gradle init script, and verify the resolved versions and SHA-256 hashes against the staging repository. Repeat the affected builds, tests and artifact checks after source changes. Complete the live Dropbox and signed application upgrade gates before maintainer approval. [Validation report](TEST-REPORT.md)
+
 [Central Portal setup](https://central.sonatype.org/register/central-portal/) · [Namespace registration](https://central.sonatype.org/register/namespace/) · [JitPack multi-module builds](https://docs.jitpack.io/building/) · [Portal Gradle plugin](https://vanniktech.github.io/gradle-maven-publish-plugin/central/)
 
 
@@ -52,18 +54,18 @@ Preferred: use the [single release workflow](https://github.com/actionanand/ar-d
 
 1. Ensure the exact candidate commit passes all CI jobs, including emulator, lint, translations, publication smoke tests and minified consumer builds.
 2. Review API defaults, docs, license, changelog and release version. Complete live Dropbox tests for OAuth, restore, retention and account changes using test data. Do not claim registry availability from Maven-local smoke tests.
-3. Merge the reviewed commit into the default branch. Verify its commit and clean CI before creating the immutable version tag. The version/tag must be exactly 1.4.0 (no v prefix).
+3. Merge the reviewed commit into the default branch. Verify its commit and clean CI before creating the immutable version tag. The version/tag must be exactly 1.4.1 (no v prefix).
 4. On a trusted machine with Git and authenticated GitHub CLI:
 
 ```sh
 git switch master
 git pull --ff-only origin master
 git status --short
-git tag -a 1.4.0 -m "AR Dropbox Sync 1.4.0"
-git push origin refs/tags/1.4.0
-gh release create 1.4.0 --verify-tag --title "AR Dropbox Sync 1.4.0" --notes-file CHANGELOG.md
-gh workflow run jitpack.yml --ref master -f version=1.4.0
-gh workflow run maven-central.yml --ref 1.4.0
+git tag -a 1.4.1 -m "AR Dropbox Sync 1.4.1"
+git push origin refs/tags/1.4.1
+gh release create 1.4.1 --verify-tag --title "AR Dropbox Sync 1.4.1" --notes-file CHANGELOG.md
+gh workflow run jitpack.yml --ref master -f version=1.4.1
+gh workflow run maven-central.yml --ref 1.4.1
 ```
 
 Only dispatch Central after the environment and signing secrets are configured. Inspect staging and validation; approve publication manually in Central Portal. Verify JitPack from a clean anonymous consumer; first resolution may trigger its build. Verify Central from a clean consumer after publication/indexing. Confirm all four modules resolve transitively. Never rewrite a published version; use a new patch version for fixes.

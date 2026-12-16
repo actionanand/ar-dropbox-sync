@@ -13,8 +13,12 @@ import androidx.compose.ui.unit.dp
 import com.actionanand.ar.dropboxsync.ManualBackupError
 import com.actionanand.ar.dropboxsync.ManualBackupPasswordManager
 import com.actionanand.ar.dropboxsync.ManualBackupPasswordState
+import com.actionanand.ar.dropboxsync.ManualBackupRestoreResult
+import com.actionanand.ar.dropboxsync.ManualBackupRestoreResult.PasswordPrompt
 import com.actionanand.ar.dropboxsync.ManualBackupResult
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 private enum class ManualPasswordAction { SET, CHANGE, CONFIRM_RESET, RESET, RESTORE }
@@ -43,6 +47,7 @@ fun ManualBackupControls(
     var status by remember { mutableStateOf<ManualBackupPasswordState?>(null) }
     var action by remember { mutableStateOf<ManualPasswordAction?>(null) }
     var error by remember { mutableStateOf<ManualBackupError?>(null) }
+    var passwordPrompt by remember { mutableStateOf<PasswordPrompt?>(null) }
     var busy by remember { mutableStateOf(false) }
     var resumeCreation by remember { mutableStateOf(false) }
     var pendingRestore by remember { mutableStateOf<ByteArray?>(null) }
@@ -51,6 +56,7 @@ fun ManualBackupControls(
     fun clearRestore() {
         pendingRestore?.takeUnless { it === restoreInUse }?.fill(0)
         pendingRestore = null
+        passwordPrompt = null
     }
     DisposableEffect(Unit) { onDispose { clearRestore() } }
 
@@ -94,25 +100,28 @@ fun ManualBackupControls(
     suspend fun restore(password: CharArray? = null) {
         val stored = pendingRestore ?: return
         restoreInUse = stored
-        val decoded = try { manager.decode(stored, password) } finally {
+        val decoded = try { manager.decodeForRestore(stored, password) } finally {
             restoreInUse = null
             if (pendingRestore !== stored) stored.fill(0)
         }
+        if (pendingRestore !== stored) {
+            if (decoded is ManualBackupRestoreResult.Success) decoded.value.fill(0)
+            return
+        }
         when (decoded) {
-            is ManualBackupResult.Success -> {
+            is ManualBackupRestoreResult.Success -> {
                 action = null
                 clearRestore()
                 restoreDecoded(decoded.value)
             }
-            is ManualBackupResult.Failure -> {
+            is ManualBackupRestoreResult.Failure -> {
                 error = decoded.error
-                if (decoded.error == ManualBackupError.PASSWORD_REQUIRED ||
-                    decoded.error == ManualBackupError.INCORRECT_PASSWORD_OR_TAMPERED) {
-                    action = ManualPasswordAction.RESTORE
-                } else {
-                    action = null
-                    clearRestore()
-                }
+                action = null
+                clearRestore()
+            }
+            is PasswordPrompt -> {
+                passwordPrompt = decoded
+                action = ManualPasswordAction.RESTORE
             }
         }
     }
@@ -140,7 +149,13 @@ fun ManualBackupControls(
         TextButton({ runAction { create() } }, enabled = available) { Text(label(R.string.ar_manual_create)) }
         TextButton({
             runAction {
-                pendingRestore = openBackup()
+                val stored = openBackup() ?: return@runAction
+                try {
+                    currentCoroutineContext().ensureActive()
+                    pendingRestore = stored
+                } finally {
+                    if (pendingRestore !== stored) stored.fill(0)
+                }
                 restore()
             }
         }, enabled = available) { Text(label(R.string.ar_manual_open)) }
@@ -194,6 +209,7 @@ fun ManualBackupControls(
                 } else {
                     busy = true
                     error = null
+                    passwordPrompt = null
                     scope.launch(start = CoroutineStart.UNDISPATCHED) {
                         try {
                             if (requested == ManualPasswordAction.RESTORE) restore(next)
@@ -226,7 +242,11 @@ fun ManualBackupControls(
             passwordPolicy = manager.config.passwordPolicy,
             weakPasswordTerms = manager.config.weakPasswordTerms,
             submitting = busy,
-            submissionError = error?.takeUnless { it == ManualBackupError.PASSWORD_REQUIRED }?.let { label(it.manualResource()) },
+            submissionError = (when (passwordPrompt) {
+                PasswordPrompt.SAVED_PASSWORD_UNAVAILABLE -> R.string.ar_manual_saved_password_unavailable
+                PasswordPrompt.INCORRECT_PASSWORD_OR_TAMPERED -> R.string.ar_dropbox_error_wrong_password
+                else -> error?.manualResource()
+            })?.let { label(it) },
             label = label,
             reset = requested == ManualPasswordAction.RESET,
             manualPassword = true,

@@ -1,5 +1,9 @@
 # Android facade API
 
+## Manual restore recovery in 1.4.1
+
+`ManualBackupPasswordManager.decodeForRestore(bytes, password = null)` returns authenticated and decoded bytes on success, a `PasswordPrompt` when the original password can be tried, or a typed `Failure` for other backup errors. The prompt distinguishes a missing password, an authentication failure that can also indicate tampering, and an inaccessible saved credential after public validation. Supply the original password to retry independently of the vault. The library leaves the credential intact. Existing `decode` callers still receive `STORAGE` for saved-credential access failures. [Integration example](MANUAL-BACKUPS.md#native-api)
+
 ## Restore authentication and manual password reuse in 1.4.0
 
 `previewRestore(file)` and `previewRestore(file, null)` try the current account and dataset's saved password for a verified encrypted file. Plaintext and ARGZ previews bypass the password vault. A historical password supplied to `previewRestore(file, password)` is used only for that operation. An incorrect password and damaged authenticated data share `INCORRECT_PASSWORD_OR_TAMPERED`. The existing restore ticket still requires a separate explicit confirmation.
