@@ -293,6 +293,10 @@ class DropboxSync<T : Any> private constructor(
     fun hasOfferedConnectionReview(file: BackupFile): Boolean =
         connectionSession.value?.let { offeredRestore.get() == (it to file) } == true
 
+    /** Whether the unlock marker was already claimed for this connection and revision. */
+    fun hasOfferedConnectionUnlock(file: BackupFile): Boolean =
+        connectionSession.value?.let { offeredUnlock.get() == (it to file) } == true
+
     fun claimConnectionUnlock(file: BackupFile): Boolean {
         val generation = connectionSession.value ?: return false
         val current = state.value
@@ -317,10 +321,15 @@ class DropboxSync<T : Any> private constructor(
     suspend fun previewCurrentRestore(file: BackupFile): SyncResult<RestoreTicket> =
         preparePreview(file, null, requireCurrent = true)
 
+    /** Authenticate the current comparison review with a temporary, caller-owned password. */
+    suspend fun previewCurrentRestore(file: BackupFile, password: CharArray): SyncResult<RestoreTicket> =
+        preparePreview(file, password, requireCurrent = true)
+
     private suspend fun preparePreview(file: BackupFile, password: CharArray?, requireCurrent: Boolean): SyncResult<RestoreTicket> =
         withEngine(reflectPasswordFailure = false) { binding, engine ->
             clearPreview()
             val preview = when {
+                requireCurrent && password != null -> engine.previewCurrent(file, password)
                 requireCurrent -> engine.previewCurrent(file) { store.password(binding.account) }
                 password != null -> engine.preview(file, password)
                 else -> engine.previewWithSavedPassword(file) { store.password(binding.account) }

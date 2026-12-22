@@ -98,6 +98,12 @@ class SavedRestorePasswordTest {
         try {
             success(sync.refreshConnection())
             assertEquals(PasswordStatus.ROTATION_PENDING, sync.state.value.password)
+            val temporaryHead = remote.seed("/history", v1)
+            assertEquals(temporaryHead, success(sync.previewCurrentRestore(temporaryHead, historical)).file)
+            remote.afterDownload = { remote.seed("/history", v3) }
+            failure(SyncError.REMOTE_CHANGED, sync.previewCurrentRestore(temporaryHead, historical))
+            assertNull(sync.state.value.restore)
+            success(sync.previewRestore(temporaryHead, historical))
             for (bytes in listOf(v2, raw, BackupCompression.compress(raw, 4096))) {
                 success(sync.previewRestore(remote.seed("/history", bytes)))
             }
@@ -155,6 +161,7 @@ class SavedRestorePasswordTest {
     private class ArchiveRemote : BackupRemote {
         private val files = linkedMapOf<BackupFile, ByteArray>()
         var failList = false
+        var afterDownload: (() -> Unit)? = null
         fun seed(directory: String, bytes: ByteArray, wrongHash: Boolean = false): BackupFile {
             val id = files.size + 1
             return BackupFile("id:$id", "1", "$directory/Backup-$id.backup", bytes.size.toLong(),
@@ -164,7 +171,13 @@ class SavedRestorePasswordTest {
             if (failList) throw SyncException(SyncError.NETWORK)
             return files.keys.toList()
         }
-        override suspend fun download(file: BackupFile, limit: Long) = files.getValue(file).copyOf()
+        override suspend fun download(file: BackupFile, limit: Long): ByteArray {
+            val bytes = files.getValue(file).copyOf()
+            val callback = afterDownload
+            afterDownload = null
+            callback?.invoke()
+            return bytes
+        }
         override suspend fun uploadNew(path: String, bytes: ByteArray): BackupFile = error("Unexpected upload")
         override suspend fun deleteIfCurrent(file: BackupFile) = error("Unexpected deletion")
     }

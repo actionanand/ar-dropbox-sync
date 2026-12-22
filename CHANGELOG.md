@@ -3,6 +3,7 @@
 ## 1.4.1 candidate
 
 - Discover and authenticate an existing Dropbox backup during first connection. Continue to a guarded restore review after unlock, including in OFF mode, while keeping restore confirmation explicit.
+- Keep comparison reviews bound to the current Dropbox head during temporary password retries. Recover unresolved unlocks after screen recreation and keep synchronization retries separate from failed discovery.
 
 - Treat unavailable document pickers and denied or revoked file access as recoverable storage errors in manual backup controls. The sample keeps the backup available for another save attempt.
 - Offer an original-password retry when a manual backup has valid public framing and the saved credential cannot be read. The retry works offline and leaves the stored credential and backup file intact.

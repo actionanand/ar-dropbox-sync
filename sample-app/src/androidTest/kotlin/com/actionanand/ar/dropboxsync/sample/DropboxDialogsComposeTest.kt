@@ -35,6 +35,7 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
@@ -106,6 +107,145 @@ class DropboxDialogsComposeTest {
             assertEquals(SyncDecision.CURRENT, sync.state.value.change?.decision)
             assertEquals(BackupFrequency.OFF, sync.state.value.schedule.frequency)
             assertEquals(files, remote.list())
+        }
+    }
+
+    @Test fun currentReviewRejectsAnOlderHeadAfterTheTemporaryPasswordPrompt() = runBlocking {
+        val context = instrumentation.targetContext.applicationContext
+        val labels = context.localized("en")
+        val namespace = "review-password-${UUID.randomUUID()}"
+        val notes = NotesAdapter(context, namespace)
+        val files = SampleRemote(context, namespace)
+        val downloads = AtomicInteger(-1)
+        val remote = object : BackupRemote by files {
+            override suspend fun download(file: BackupFile, limit: Long): ByteArray {
+                // The comparison authenticates normally. Its following preview requires a password.
+                if (downloads.get() >= 0 && downloads.incrementAndGet() == 2) {
+                    throw SyncException(SyncError.PASSWORD_REQUIRED)
+                }
+                return files.download(file, limit)
+            }
+        }
+        val password = "123456".toCharArray()
+        try {
+            files.simulateRemoteChange(PasswordEnvelope.encrypt(notes.encode(listOf("Compared backup")), password, Long.MAX_VALUE))
+            val compared = files.list().single()
+            val sync = DropboxSync.initializeWithPasswordPolicy(context,
+                DropboxSyncConfig("Review password", storageNamespace = namespace, managedDirectory = "/sample-notes",
+                    passwordProtectionEnabled = true, initialSchedule = BackupSchedule(frequency = BackupFrequency.OFF)),
+                notes, policy, demonstrationRemote = remote)
+            ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
+                lateinit var activity: NotesActivity
+                scenario.onActivity { activity = it }
+                assertTrue(sync.connect(activity) is SyncResult.Success)
+                assertTrue(sync.unlockBackupPassword(password) is SyncResult.Success)
+                downloads.set(0)
+                try {
+                    scenario.onActivity { it.setContent { MaterialTheme { DropboxSyncPanel(sync, it,
+                        Modifier.verticalScroll(rememberScrollState()), label = { id -> labels.getString(id) }) } } }
+                    val prompt = hasText(labels.getString(SyncR.string.ar_dropbox_restore_password)) and hasAnyAncestor(isDialog())
+                    awaitNode(prompt)
+                    files.simulateRemoteChange(notes.encode(listOf("New head")))
+                    val newer = files.list().single { it != compared }
+                    edit(passwordTag, "123456")
+                    save(labels).assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick) { it() }
+                    compose.waitUntil(20_000) { sync.state.value.restore != null || sync.state.value.diagnostic?.error == SyncError.REMOTE_CHANGED }
+                    assertNull("A comparison must not prepare a ticket for the old head", sync.state.value.restore)
+                    assertEquals(SyncError.REMOTE_CHANGED, sync.state.value.diagnostic?.error)
+                    assertTrue(notes.snapshot().isEmpty())
+                    val retry = hasText(labels.getString(SyncR.string.ar_dropbox_retry)) and isEnabled()
+                    awaitNode(retry)
+                    compose.onNode(retry).performScrollTo().performClick()
+                    compose.waitUntil(20_000) { sync.state.value.restore?.file == newer }
+                    assertTrue(notes.snapshot().isEmpty())
+                    assertEquals(2, files.list().size)
+                } finally { sync.disconnect() }
+            }
+        } finally { password.fill('\u0000') }
+    }
+
+    @Test fun recreatedUnlockPromptRecoversUntilTheUserCancelsIt() = runBlocking {
+        val context = instrumentation.targetContext.applicationContext
+        val labels = context.localized("en")
+        val namespace = "unlock-recreation-${UUID.randomUUID()}"
+        val notes = NotesAdapter(context, namespace)
+        val files = SampleRemote(context, namespace)
+        val listings = AtomicInteger()
+        val remote = object : BackupRemote by files {
+            override suspend fun list(): List<BackupFile> {
+                listings.incrementAndGet()
+                return files.list()
+            }
+        }
+        val password = "123456".toCharArray()
+        try {
+            files.simulateRemoteChange(PasswordEnvelope.encrypt(notes.encode(listOf("Remote note")), password, Long.MAX_VALUE))
+        } finally { password.fill('\u0000') }
+        val sync = DropboxSync.initializeWithPasswordPolicy(context,
+            DropboxSyncConfig("Recreated unlock", storageNamespace = namespace, managedDirectory = "/sample-notes",
+                passwordProtectionEnabled = true, initialSchedule = BackupSchedule(frequency = BackupFrequency.OFF)),
+            notes, policy, demonstrationRemote = remote)
+        ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
+            fun showPanel() = scenario.onActivity { it.setContent { MaterialTheme { DropboxSyncPanel(sync, it,
+                Modifier.verticalScroll(rememberScrollState()), label = { id -> labels.getString(id) }) } } }
+            showPanel()
+            try {
+                compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_connect)).performClick()
+                val unlock = hasText(labels.getString(SyncR.string.ar_dropbox_unlock_password))
+                val dialog = unlock and hasAnyAncestor(isDialog())
+                awaitNode(dialog)
+                scenario.recreate()
+                showPanel()
+                awaitNode(dialog)
+                compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_cancel)).performClick()
+                val previousListings = listings.get()
+                scenario.recreate()
+                showPanel()
+                compose.waitUntil(20_000) { listings.get() > previousListings && !sync.state.value.busy }
+                val manualUnlock = unlock and isEnabled() and !hasAnyAncestor(isDialog())
+                awaitNode(manualUnlock)
+                compose.onNode(dialog).assertDoesNotExist()
+                compose.onNode(manualUnlock).performScrollTo().performClick()
+                awaitNode(dialog)
+                assertTrue(notes.snapshot().isEmpty())
+            } finally { sync.disconnect() }
+        }
+    }
+
+    @Test fun successfulDiscoveryDoesNotTakeOverTheNextSyncRetry() = runBlocking {
+        val context = instrumentation.targetContext.applicationContext
+        val labels = context.localized("en")
+        val namespace = "discovery-retry-${UUID.randomUUID()}"
+        val notes = NotesAdapter(context, namespace)
+        val files = SampleRemote(context, namespace)
+        val failNextList = AtomicBoolean()
+        val remote = object : BackupRemote by files {
+            override suspend fun list(): List<BackupFile> {
+                if (failNextList.getAndSet(false)) throw SyncException(SyncError.NETWORK)
+                return files.list()
+            }
+        }
+        notes.add("Waiting for sync")
+        val sync = DropboxSync.initialize(context,
+            DropboxSyncConfig("Sync retry", storageNamespace = namespace, managedDirectory = "/sample-notes",
+                initialSchedule = BackupSchedule(frequency = BackupFrequency.DAILY)),
+            notes, demonstrationRemote = remote)
+        ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
+            scenario.onActivity { it.setContent { MaterialTheme { DropboxSyncPanel(sync, it,
+                Modifier.verticalScroll(rememberScrollState()), label = { id -> labels.getString(id) }) } } }
+            try {
+                compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_connect)).performClick()
+                compose.waitUntil(20_000) { sync.state.value.change?.decision == SyncDecision.UPLOAD && !sync.state.value.busy }
+                assertTrue(files.list().isEmpty())
+                failNextList.set(true)
+                // Scheduled dispatch reaches the same synchronization operation and diagnostic path.
+                assertEquals(SyncResult.Failure(SyncError.NETWORK), sync.syncNow())
+                val retry = hasText(labels.getString(SyncR.string.ar_dropbox_retry)) and isEnabled()
+                awaitNode(retry)
+                compose.onNode(retry).performScrollTo().performClick()
+                compose.waitUntil(20_000) { sync.state.value.lastSuccessAt != null }
+                assertEquals(1, files.list().size)
+            } finally { sync.disconnect() }
         }
     }
 

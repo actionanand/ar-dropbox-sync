@@ -407,7 +407,13 @@ class BackupEngine<T : Any>(
     suspend fun previewCurrent(file: BackupFile, readPassword: () -> CharArray?): PreparedRestore<T> =
         prepareRestore(file, requireCurrent = true) { decode(file, null, readPassword) }
 
-    private suspend fun prepareRestore(file: BackupFile, requireCurrent: Boolean = false, read: suspend () -> T): PreparedRestore<T> {
+    /** A temporary password can authenticate the compared head without changing saved credentials. */
+    suspend fun previewCurrent(file: BackupFile, password: CharArray): PreparedRestore<T> =
+        prepareRestore(file, requireCurrent = true, verifyRemoteAfterRead = true) { decode(file, password) }
+
+    private suspend fun prepareRestore(
+        file: BackupFile, requireCurrent: Boolean = false, verifyRemoteAfterRead: Boolean = false, read: suspend () -> T,
+    ): PreparedRestore<T> {
         val files = list()
         if (file !in files) fail(SyncError.REMOTE_CHANGED)
         if (requireCurrent && reviewableHead(files, journal.read()) != file) fail(SyncError.REMOTE_CHANGED)
@@ -415,6 +421,9 @@ class BackupEngine<T : Any>(
         val local = validated(adapter.snapshot())
         val details = adapter.previewRestore(local, incoming)
         val localFingerprint = fingerprint(local)
+        if (verifyRemoteAfterRead && (list() != files || reviewableHead(files, journal.read()) != file)) {
+            fail(SyncError.REMOTE_CHANGED)
+        }
         currentCoroutineContext().ensureActive()
         active()
         return PreparedRestore(RestoreTicket(UUID.randomUUID().toString(), file, details, adapter.isEmpty(local)),
