@@ -1,5 +1,51 @@
 # Validation history
 
+## 1.4.1 revision-bound password retry
+
+The review began at `2294b2a544e21e1f5735bd7a759c7f87c7d8fe58`, with the previous artifacts built from `3949cca47d237f71d1f2140a308e1fb12f38173a`. The new library artifacts use `e5f7c9ab13f268a6b6e190f434d4b70d95fa216f`. LocalTell pins and consumes that source in `dd45d86a48bc9c54fcb890133741b6cf1f739b52` at versionName 1.0.37.
+
+The baseline prepared an older restore ticket after a new cloud head arrived during a comparison review's temporary password prompt. The guarded retry now checks for the current reviewable head before authentication and rechecks the remote list before issuing a ticket. If the selection is stale, Retry runs fresh discovery and leaves restore subject to explicit confirmation. Explicit selections from backup history retain their temporary password path. Preview leaves stored credentials untouched.
+
+The baseline also lost an unresolved unlock on Activity recreation and incorrectly routed an external synchronization failure to read-only discovery after a successful comparison. The panel now records deliberate unlock dismissal for the connection and revision, leaving an interrupted prompt recoverable. Retry for a discovery error applies only to the diagnostic from that discovery. Existing account, revision, local fingerprint and restore-ticket guards continue to apply.
+
+The baseline reproduction logs are `.gradle/review141-baseline-device.log` and `.gradle/review141-baseline-extra.log`. The sample tests exercise the stale selection, explicit historical restore, recreation before and after dismissal, and a synchronization error published outside the panel. The native tests also cover a head change during temporary authentication and confirm saved and pending passwords are unchanged.
+
+All 40 entries in `.gradle/head141-SHA256SUMS` verified. The manifest covers both isolated coordinate groups, including binaries, POMs, module metadata, and source and documentation archives. The four binaries used by LocalTell matched the stage on both runtime classpaths.
+
+| Binary | Central-coordinate SHA-256 | JitPack-coordinate SHA-256 |
+| --- | --- | --- |
+| `sync-core` | `2f9a3d45a55ce9ffb5ba9ae44c5deca59bbdd75e893e381f7d7c96e22f7f5673` | `11cca5761aa167ddf1a4af833b82f38862df666255509195482e3c586c298c80` |
+| `sync-crypto` | `3911dc784fb2b48b9fbc58464b11777eb2cb653b1d3cb7341afc357322065860` | `f9d1215dcb6f8a14082eabe0f0187c8803eddee95e90cf73b6a00224608777c0` |
+| `dropbox-sync` | `6b48f4f8a6e7e24d843d4866660154e3d5d70d570c0be3d0d14d652282260ef4` | `6b48f4f8a6e7e24d843d4866660154e3d5d70d570c0be3d0d14d652282260ef4` |
+| `dropbox-sync-compose` | `04cda8449d5d545a911f415c52733fef2a231be08c64ef80e8694bfd432235d3` | `04cda8449d5d545a911f415c52733fef2a231be08c64ef80e8694bfd432235d3` |
+
+The LocalTell signed debug APK is `.gradle/head141-validation/LocalTell-1.0.37-AR-Dropbox-Sync-1.4.1-encrypted-debug.apk`. Its SHA-256 is `0c82bde96fc6a703f834f02e310500c9ff054b68bae7975145d306141a4a9d8f`. It uses the encrypted debug test folder and the offline test fixture key.
+
+Both coordinate groups passed independent debug and minified release sample builds. Each source archive set matched all 32 archived Kotlin sources to the pinned commit byte for byte. The published API audit retained 283 descriptors across 20 1.4.0 classes, and a Kotlin client compiled against 1.4.0 ran against the new core and crypto JARs. The ARDS v2 and v3 compatibility vectors matched the previous validation output. Tamil and Sanskrit each retained all 169 strings. Dokka generated the documentation archives with warnings about unavailable external package lists.
+
+The library build passed JVM tests, Android lint, and debug and release assembly. LocalTell passed lint, debug APK and instrumentation APK assembly, unsigned minified release APK and AAB assembly, and the packaged geographic asset check. The native asset inventory still reports stripped AndroidX graphics libraries for four ABIs.
+
+| Suite | Passed | Failed | Skipped |
+| --- | ---: | ---: | ---: |
+| Library JVM | 102 | 0 | 0 |
+| Large backup JVM at 96 MiB | 11 | 0 | 0 |
+| LocalTell JVM | 312 | 0 | 1 |
+| LocalTell Python | 54 | 0 | 0 |
+| Native API 26 full instrumentation | 19 | 0 | 0 |
+| Sample API 26 full instrumentation | 38 | 0 | 0 |
+| LocalTell API 26 full instrumentation | 21 | 0 | 0 |
+| LocalTell API 26 offline production screen | 1 | 0 | 0 |
+| Native API 35 full instrumentation | 19 | 0 | 0 |
+| Sample API 35 full instrumentation | 38 | 0 | 0 |
+| LocalTell API 35 full instrumentation | 21 | 0 | 0 |
+| API 35 debug upgrade credential save and verification | 2 | 0 | 0 |
+
+The JVM skip is the existing Windows symbolic-link fixture. The final sample instrumentation uses fixture-only commit `c800f1d36fc97b8bb6ae21e4d3eff1e429dd627f`. The recreation test starts from a verified test account to isolate the lifecycle behavior. An initial focused run timed out at the Connect-to-prompt step in that fixture. The revised focused test passed twice on API 35 before the full serial run.
+
+All six full instrumentation suites ran serially with one emulator at a time. The separate API 26 production-screen test passed with Android reporting no default network before and after it ran. The compatible debug APK installed over the previous debug baseline without clearing data. The package retained its first-install timestamp and the saved manual credential remained usable. Raw logs are in `.gradle/head141-<suite>-api<level>.log`. Git whitespace validation passed in both repositories.
+
+Live Dropbox and a representative production-signed LocalTell in-place upgrade are still required before release. The hosted feature workflow will fetch the pinned source after the library branch is pushed.
+
 ## 1.4.1 first-connection and lifecycle candidate
 
 **NOT READY FOR RELEASE.** Live Dropbox and a representative production-signed LocalTell upgrade remain separate release gates.
