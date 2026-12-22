@@ -224,7 +224,11 @@ class ConflictTicket internal constructor(
     internal val remoteToken: String,
 )
 data class BackupOutcome(val check: ChangeCheck, val uploaded: BackupFile? = null, val cleanupWarning: SyncError? = null)
-class RestoreTicket internal constructor(val id: String, val file: BackupFile, val preview: RestorePreview)
+class RestoreTicket internal constructor(
+    val id: String, val file: BackupFile, val preview: RestorePreview, val localWasEmpty: Boolean,
+) {
+    internal constructor(id: String, file: BackupFile, preview: RestorePreview) : this(id, file, preview, false)
+}
 
 /** Provider boundary for deterministic tests and host-provided demonstration transports. */
 interface BackupRemote {

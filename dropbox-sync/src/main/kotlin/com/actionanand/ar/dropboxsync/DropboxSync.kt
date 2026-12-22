@@ -311,10 +311,20 @@ class DropboxSync<T : Any> private constructor(
 
     /** Null uses the current account's saved password for encrypted files. An explicit password is temporary. */
     suspend fun previewRestore(file: BackupFile, password: CharArray? = null): SyncResult<RestoreTicket> =
+        preparePreview(file, password, requireCurrent = false)
+
+    /** A comparison review cannot silently become a restore of an older backup. */
+    suspend fun previewCurrentRestore(file: BackupFile): SyncResult<RestoreTicket> =
+        preparePreview(file, null, requireCurrent = true)
+
+    private suspend fun preparePreview(file: BackupFile, password: CharArray?, requireCurrent: Boolean): SyncResult<RestoreTicket> =
         withEngine(reflectPasswordFailure = false) { binding, engine ->
             clearPreview()
-            val preview = if (password != null) engine.preview(file, password)
-                else engine.previewWithSavedPassword(file) { store.password(binding.account) }
+            val preview = when {
+                requireCurrent -> engine.previewCurrent(file) { store.password(binding.account) }
+                password != null -> engine.preview(file, password)
+                else -> engine.previewWithSavedPassword(file) { store.password(binding.account) }
+            }
             prepared = preview
             preparedGeneration = binding.generation
             preview.ticket.also { ticket -> mutable.update { it.copy(restore = ticket) } }

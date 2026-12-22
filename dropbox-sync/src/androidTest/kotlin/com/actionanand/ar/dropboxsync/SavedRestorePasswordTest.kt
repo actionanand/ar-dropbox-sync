@@ -44,6 +44,8 @@ class SavedRestorePasswordTest {
             assertTrue(sync.claimConnectionUnlock(changed))
             success(sync.unlockBackupPassword(old, changed))
             assertEquals(SyncDecision.CONFLICT, success(sync.checkForChanges()).decision)
+            failure(SyncError.REMOTE_CHANGED, sync.previewCurrentRestore(first))
+            assertFalse(success(sync.previewCurrentRestore(changed)).localWasEmpty)
             assertEquals(PasswordStatus.READY, sync.state.value.password)
             assertNull(sync.backupRequiringPassword.value)
             assertEquals(schedule, sync.state.value.schedule)

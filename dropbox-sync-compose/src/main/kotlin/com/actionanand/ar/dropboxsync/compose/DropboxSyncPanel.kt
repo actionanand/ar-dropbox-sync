@@ -134,7 +134,8 @@ private fun DropboxSyncPanelContent(
     }
 
     suspend fun prepareReview(
-        file: BackupFile, verifiedPassword: CharArray? = null, automatic: Boolean = false, empty: Boolean = false,
+        file: BackupFile, automatic: Boolean = false,
+        empty: Boolean = false, requireCurrent: Boolean = false,
     ) {
         val expected = sync.connectionGeneration.value
         if (preparingReview || !currentConnection(expected) ||
@@ -144,13 +145,13 @@ private fun DropboxSyncPanelContent(
         visibleTicketId = null
         emptyReviewId = null
         try {
-            val result = sync.previewRestore(file, verifiedPassword)
+            val result = if (requireCurrent) sync.previewCurrentRestore(file) else sync.previewRestore(file)
             if (selected != file || !currentConnection(expected)) return
             when (result) {
                 is SyncResult.Success -> {
                     if (!automatic || sync.claimConnectionReview(file)) {
                         visibleTicketId = result.value.id
-                        emptyReviewId = result.value.id.takeIf { empty }
+                        emptyReviewId = result.value.id.takeIf { empty && result.value.localWasEmpty }
                     }
                 }
                 is SyncResult.Failure -> if (result.error in restorePasswordErrors) {
@@ -167,19 +168,19 @@ private fun DropboxSyncPanelContent(
         scope.launch { prepareReview(file) }
     }
 
-    suspend fun presentSyncReview(check: ChangeCheck?, password: CharArray?) {
+    suspend fun presentSyncReview(check: ChangeCheck?) {
         if (check?.decision == SyncDecision.RESTORE_AVAILABLE || check?.decision == SyncDecision.CONFLICT) {
             check.remote?.let { file ->
-                prepareReview(file, password, empty = check.decision == SyncDecision.RESTORE_AVAILABLE)
+                prepareReview(file, empty = check.decision == SyncDecision.RESTORE_AVAILABLE, requireCurrent = true)
                 if (visibleTicketId != null) sync.claimConnectionReview(file)
             }
         }
     }
 
-    suspend fun performExplicitSync(force: Boolean, allowPrompt: Boolean, previewPassword: CharArray? = null) {
+    suspend fun performExplicitSync(force: Boolean, allowPrompt: Boolean) {
         val result = if (force) sync.manualBackup() else sync.syncNow()
         if (result is SyncResult.Success) {
-            presentSyncReview(result.value.check, previewPassword)
+            presentSyncReview(result.value.check)
         } else if (allowPrompt && result is SyncResult.Failure && sync.config.passwordProtectionEnabled &&
             result.error in setOf(SyncError.SETUP_REQUIRED, SyncError.PASSWORD_REQUIRED, SyncError.INCORRECT_PASSWORD_OR_TAMPERED)) {
             openPasswordPrompt(force)
@@ -227,7 +228,10 @@ private fun DropboxSyncPanelContent(
                 is SyncResult.Success -> {
                     val check = result.value
                     if (check.decision in setOf(SyncDecision.RESTORE_AVAILABLE, SyncDecision.CONFLICT)) {
-                        check.remote?.let { prepareReview(it, automatic = automatic, empty = check.decision == SyncDecision.RESTORE_AVAILABLE) }
+                        check.remote?.let {
+                            prepareReview(it, automatic = automatic, empty = check.decision == SyncDecision.RESTORE_AVAILABLE,
+                                requireCurrent = true)
+                        }
                     }
                 }
                 is SyncResult.Failure -> {
@@ -624,7 +628,7 @@ private fun DropboxSyncPanelContent(
                                         if (comparison is SyncResult.Success && currentConnection(expected)) {
                                             val check = comparison.value
                                             if (check.decision in setOf(SyncDecision.RESTORE_AVAILABLE, SyncDecision.CONFLICT)) {
-                                                presentSyncReview(check, null)
+                                                presentSyncReview(check)
                                             } else if (resume == true && uploadsEnabled) {
                                                 readOnlyRetry = false
                                                 performExplicitSync(true, allowPrompt = false)
@@ -633,7 +637,7 @@ private fun DropboxSyncPanelContent(
                                     }
                                 }
                                 PasswordAction.SET -> {
-                                    if (resume != null) presentSyncReview(sync.state.value.change, value)
+                                    if (resume != null) presentSyncReview(sync.state.value.change)
                                 }
                                 else -> Unit
                             }

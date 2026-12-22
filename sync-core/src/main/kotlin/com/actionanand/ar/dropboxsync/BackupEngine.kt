@@ -403,16 +403,22 @@ class BackupEngine<T : Any>(
     suspend fun previewWithSavedPassword(file: BackupFile, readPassword: () -> CharArray?): PreparedRestore<T> =
         prepareRestore(file) { decode(file, null, readPassword) }
 
-    private suspend fun prepareRestore(file: BackupFile, read: suspend () -> T): PreparedRestore<T> {
+    /** Prepare a comparison review only while the compared file remains the reviewable head. */
+    suspend fun previewCurrent(file: BackupFile, readPassword: () -> CharArray?): PreparedRestore<T> =
+        prepareRestore(file, requireCurrent = true) { decode(file, null, readPassword) }
+
+    private suspend fun prepareRestore(file: BackupFile, requireCurrent: Boolean = false, read: suspend () -> T): PreparedRestore<T> {
         val files = list()
         if (file !in files) fail(SyncError.REMOTE_CHANGED)
+        if (requireCurrent && reviewableHead(files, journal.read()) != file) fail(SyncError.REMOTE_CHANGED)
         val incoming = read()
         val local = validated(adapter.snapshot())
         val details = adapter.previewRestore(local, incoming)
         val localFingerprint = fingerprint(local)
         currentCoroutineContext().ensureActive()
         active()
-        return PreparedRestore(RestoreTicket(UUID.randomUUID().toString(), file, details), localFingerprint, files, incoming)
+        return PreparedRestore(RestoreTicket(UUID.randomUUID().toString(), file, details, adapter.isEmpty(local)),
+            localFingerprint, files, incoming)
     }
 
     suspend fun restore(prepared: PreparedRestore<T>, mode: RestoreMode): RestoreReport {
@@ -452,12 +458,16 @@ class BackupEngine<T : Any>(
         }
     }
 
+    private fun reviewableHead(files: List<BackupFile>, state: JournalState): BackupFile? =
+        files.firstOrNull { !state.isContested(it) }
+            ?: files.firstOrNull().takeIf { state.reviewedConflictToken == remoteToken(files) }
+
     private suspend fun inspect(password: CharArray?, onPasswordRequired: (BackupFile) -> Unit = {}): Inspection<T> {
         val state = journal.read()
         val files = list()
         val token = remoteToken(files)
         val reviewed = state.reviewedConflictToken == token
-        val latest = files.firstOrNull { !state.isContested(it) } ?: files.firstOrNull().takeIf { reviewed }
+        val latest = reviewableHead(files, state)
         val unresolved = !reviewed && (state.contestedUploads.any { !it.startsWith("path:") } ||
             files.any { state.isContested(it) })
         if (latest == null && unresolved) fail(SyncError.REMOTE_CHANGED)
