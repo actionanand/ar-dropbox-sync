@@ -164,4 +164,8 @@
     <string name="ar_manual_unsupported">This backup format is unsupported.</string>
     <string name="ar_manual_crypto">The backup could not be encrypted or decrypted safely.</string>
     <string name="ar_manual_saved_password_unavailable">The saved manual backup password could not be accessed. Enter this file’s original password to continue.</string>
+    <string name="ar_dropbox_backup_found">Dropbox backup found</string>
+    <string name="ar_dropbox_backup_found_help">Would you like to restore your data from this Dropbox backup?</string>
+    <string name="ar_dropbox_sync_restore">Sync &amp; Restore</string>
+    <string name="ar_dropbox_restore_later">Later</string>
 </resources>

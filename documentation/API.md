@@ -1,5 +1,9 @@
 # Android facade API
 
+## First-connection review
+
+The Compose panel checks the active Dropbox account without uploading. If the comparison needs an original password, its unlock prompt is scoped to the connection and cloud revision. A successful standalone unlock continues with a fresh comparison and prepares a guarded restore ticket. OFF mode allows this review and explicit restore while keeping backup transfers disabled. Hosts with custom UI can use the additive `connectionGeneration`, `backupRequiringPassword`, and revision-bound `unlockBackupPassword(password, expected)` APIs. Temporary passwords for history continue to use `previewRestore(file, password)`.
+
 ## Manual restore recovery in 1.4.1
 
 `ManualBackupPasswordManager.decodeForRestore(bytes, password = null)` returns decoded bytes on success and authenticates encrypted backups before returning their contents. It returns a `PasswordPrompt` when the original password can be tried, or a typed `Failure` for other backup errors. The prompt distinguishes a missing password, an authentication failure that can also indicate tampering, and an inaccessible saved credential after public validation. Supply the original password to retry independently of the vault. The library leaves the credential intact. Existing `decode` callers still receive `STORAGE` for saved-credential access failures. [Integration example](MANUAL-BACKUPS.md#native-api)

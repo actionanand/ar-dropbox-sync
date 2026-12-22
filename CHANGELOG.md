@@ -2,6 +2,8 @@
 
 ## 1.4.1 candidate
 
+- Discover and authenticate an existing Dropbox backup during first connection. Continue to a guarded restore review after unlock, including in OFF mode, while keeping restore confirmation explicit.
+
 - Treat unavailable document pickers and denied or revoked file access as recoverable storage errors in manual backup controls. The sample keeps the backup available for another save attempt.
 - Offer an original-password retry when a manual backup has valid public framing and the saved credential cannot be read. The retry works offline and leaves the stored credential and backup file intact.
 - Add `ManualBackupPasswordManager.decodeForRestore` and `ManualBackupRestoreResult` for custom restore screens. Keep the 1.4.0 `decode` API and result meanings.

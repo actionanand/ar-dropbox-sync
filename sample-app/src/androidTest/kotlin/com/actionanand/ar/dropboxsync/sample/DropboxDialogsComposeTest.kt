@@ -57,6 +57,58 @@ class DropboxDialogsComposeTest {
     private val passwordTag = "ar-dropbox-password"
     private val confirmationTag = "ar-dropbox-confirm-password"
 
+    @Test fun firstConnectionUnlocksAndOffersRestoreWithoutAnotherSync() = runBlocking {
+        val context = instrumentation.targetContext.applicationContext
+        val labels = context.localized("en")
+        val namespace = "first-restore-${UUID.randomUUID()}"
+        val notes = NotesAdapter(context, namespace)
+        val remote = SampleRemote(context, namespace)
+        val original = "123456".toCharArray()
+        try {
+            remote.simulateRemoteChange(PasswordEnvelope.encrypt(notes.encode(listOf("Existing note")), original, Long.MAX_VALUE))
+        } finally { original.fill('\u0000') }
+        val files = remote.list()
+        val sync = DropboxSync.initializeWithPasswordPolicy(context,
+            DropboxSyncConfig("First restore", storageNamespace = namespace, managedDirectory = "/sample-notes",
+                passwordProtectionEnabled = true, initialSchedule = BackupSchedule(frequency = BackupFrequency.OFF)),
+            notes, policy, demonstrationRemote = remote)
+        ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                DropboxSyncPanel(sync, activity, Modifier.verticalScroll(rememberScrollState()),
+                    label = { labels.getString(it) })
+            } } }
+            compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_connect)).performClick()
+            val unlock = hasText(labels.getString(SyncR.string.ar_dropbox_unlock_password))
+            val unlockDialog = unlock and hasAnyAncestor(isDialog())
+            awaitNode(unlockDialog)
+            compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_cancel)).performClick()
+            compose.onNode(unlockDialog).assertDoesNotExist()
+            compose.onNode(unlock and isEnabled()).performScrollTo().performClick()
+            awaitNode(unlockDialog)
+            edit(passwordTag, "wrong")
+            save(labels).performClick()
+            awaitNode(hasText(labels.getString(SyncR.string.ar_dropbox_error_wrong_password)) and hasAnyAncestor(isDialog()))
+            edit(passwordTag, "123456")
+            save(labels).performClick()
+            compose.waitUntil(30_000) { sync.state.value.restore != null }
+            val found = hasText(labels.getString(SyncR.string.ar_dropbox_backup_found)) and hasAnyAncestor(isDialog())
+            awaitNode(found)
+            assertTrue(notes.snapshot().isEmpty())
+            assertEquals(files, remote.list())
+            compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_restore_later)).performClick()
+            compose.waitUntil(20_000) { sync.state.value.restore == null }
+            compose.onNode(found).assertDoesNotExist()
+            compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_restore)).performScrollTo().performClick()
+            awaitNode(found)
+            compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_sync_restore)).performClick()
+            compose.waitUntil(30_000) { sync.state.value.lastRestoredAt != null }
+            assertEquals(listOf("Existing note"), notes.snapshot())
+            assertEquals(SyncDecision.CURRENT, sync.state.value.change?.decision)
+            assertEquals(BackupFrequency.OFF, sync.state.value.schedule.frequency)
+            assertEquals(files, remote.list())
+        }
+    }
+
     @Test fun manualProviderErrorsAndCancelledReadAllowAnotherSelection() {
         val context = instrumentation.targetContext
         val manager = ManualBackupPasswordManager(context, ManualBackupPasswordConfig(
@@ -321,6 +373,8 @@ class DropboxDialogsComposeTest {
                             label = { labels.getString(it) })
                     }
                 } }
+                awaitNode(hasText(labels.getString(SyncR.string.ar_dropbox_backup_found)) and hasAnyAncestor(isDialog()))
+                compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_restore_later)).performClick()
                 awaitNode(hasText(labels.getString(SyncR.string.ar_dropbox_list)) and isEnabled())
                 compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_list)).performScrollTo().performClick()
                 fun select(file: BackupFile) {
@@ -419,6 +473,10 @@ class DropboxDialogsComposeTest {
                     val manualSync = compose.onNodeWithText(syncLabel)
                     val title = labels.getString(if (encryptedCloud) SyncR.string.ar_dropbox_unlock_password
                         else SyncR.string.ar_dropbox_set_password)
+                    if (encryptedCloud) {
+                        awaitNode(hasText(title) and hasAnyAncestor(isDialog()))
+                        compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_cancel)).performClick()
+                    }
                     repeat(2) { attempt ->
                         awaitNode(hasText(syncLabel) and isEnabled())
                         manualSync.performScrollTo().performClick()
@@ -511,8 +569,10 @@ class DropboxDialogsComposeTest {
                 val syncLabel = labels.getString(SyncR.string.ar_dropbox_sync)
                 val forgot = labels.getString(SyncR.string.ar_dropbox_forgot_password)
                 repeat(2) { attempt ->
-                    awaitNode(hasText(syncLabel) and isEnabled())
-                    compose.onNodeWithText(syncLabel).performScrollTo().performClick()
+                    if (attempt != 0) {
+                        awaitNode(hasText(syncLabel) and isEnabled())
+                        compose.onNodeWithText(syncLabel).performScrollTo().performClick()
+                    }
                     val action = hasText(forgot) and hasAnyAncestor(isDialog())
                     awaitNode(action)
                     compose.onNode(action).performScrollTo().performClick()
@@ -566,6 +626,8 @@ class DropboxDialogsComposeTest {
                 scenario.onActivity { activity.setContent { MaterialTheme {
                     DropboxSyncPanel(sync, activity, Modifier.verticalScroll(rememberScrollState()), label = { label(it) })
                 } } }
+                awaitNode(hasText(label(SyncR.string.ar_dropbox_restore)) and hasAnyAncestor(isDialog()))
+                compose.onNodeWithText(label(SyncR.string.ar_dropbox_cancel)).performClick()
                 val change = label(SyncR.string.ar_dropbox_change_password)
                 awaitNode(hasText(change) and isEnabled())
                 compose.onNodeWithText(label(SyncR.string.ar_dropbox_advanced)).performScrollTo().performClick()
@@ -623,6 +685,8 @@ class DropboxDialogsComposeTest {
                     DropboxSyncPanel(sync, activity, Modifier.verticalScroll(rememberScrollState()),
                         label = { labels.getString(it) })
                 } } }
+                awaitNode(hasText(labels.getString(SyncR.string.ar_dropbox_restore)) and hasAnyAncestor(isDialog()))
+                compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_cancel)).performClick()
                 val setup = labels.getString(SyncR.string.ar_dropbox_set_password)
                 compose.waitUntil(timeoutMillis = 20_000) {
                     compose.onAllNodes(hasText(setup) and isEnabled()).fetchSemanticsNodes().isNotEmpty()
@@ -647,6 +711,8 @@ class DropboxDialogsComposeTest {
                 compose.waitUntil(timeoutMillis = 20_000) {
                     sync.state.value.password == PasswordStatus.READY && !sync.state.value.busy
                 }
+                awaitNode(hasText(labels.getString(SyncR.string.ar_dropbox_restore)) and hasAnyAncestor(isDialog()))
+                compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_cancel)).performClick()
                 compose.onNodeWithText(scheduleSettings).performScrollTo().assertIsEnabled()
                 assertEquals(listOf("Local copy"), notes.snapshot())
                 assertEquals(2, remote.list().size)

@@ -86,6 +86,10 @@ class BackupEngine<T : Any>(
 
     suspend fun check(password: CharArray?): ChangeCheck = inspect(password).check
 
+    /** Reports the revision that requires a password after its public framing has been checked. */
+    suspend fun check(password: CharArray?, onPasswordRequired: (BackupFile) -> Unit): ChangeCheck =
+        inspect(password, onPasswordRequired).check
+
     suspend fun sync(
         password: CharArray?,
         chooseLocal: ConflictTicket? = null,
@@ -448,7 +452,7 @@ class BackupEngine<T : Any>(
         }
     }
 
-    private suspend fun inspect(password: CharArray?): Inspection<T> {
+    private suspend fun inspect(password: CharArray?, onPasswordRequired: (BackupFile) -> Unit = {}): Inspection<T> {
         val state = journal.read()
         val files = list()
         val token = remoteToken(files)
@@ -458,7 +462,16 @@ class BackupEngine<T : Any>(
             files.any { state.isContested(it) })
         if (latest == null && unresolved) fail(SyncError.REMOTE_CHANGED)
         val local = validated(adapter.snapshot())
-        val incoming = latest?.let { decode(it, password) }
+        val incoming = latest?.let { file ->
+            try {
+                decode(file, password)
+            } catch (failure: SyncException) {
+                if (!unresolved && failure.error in setOf(SyncError.PASSWORD_REQUIRED, SyncError.INCORRECT_PASSWORD_OR_TAMPERED)) {
+                    onPasswordRequired(file)
+                }
+                throw failure
+            }
+        }
         val remoteChanged = state.remoteToken != token ||
             state.owned.associateBy { it.id }.let { owned -> files.any { file -> owned[file.id]?.let { it != file } == true } }
         val localFingerprint = fingerprint(local)

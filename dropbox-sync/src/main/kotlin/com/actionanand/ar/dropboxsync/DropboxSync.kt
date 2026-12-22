@@ -56,7 +56,14 @@ class DropboxSync<T : Any> private constructor(
     private var resetReview: PasswordResetReview? = null
 
     // UI prompt history belongs to the application-scoped instance, not an Activity/composition.
-    private val offeredRestore = AtomicReference<BackupFile?>(null)
+    private val offeredRestore = AtomicReference<Pair<String, BackupFile>?>(null)
+    private val offeredUnlock = AtomicReference<Pair<String, BackupFile>?>(null)
+    private val connectionSession = MutableStateFlow<String?>(null)
+    /** Opaque identity for dialog state tied to the verified connection. */
+    val connectionGeneration = connectionSession.asStateFlow()
+    private val lockedHead = MutableStateFlow<BackupFile?>(null)
+    /** Revision that required a password during the most recent read-only comparison. */
+    val backupRequiringPassword = lockedHead.asStateFlow()
     private var prepared: BackupEngine.PreparedRestore<T>? = null
     private var preparedGeneration: String? = null
 
@@ -238,7 +245,9 @@ class DropboxSync<T : Any> private constructor(
     }
 
     suspend fun checkForChanges(): SyncResult<ChangeCheck> = withEngine { binding, engine ->
-        withPassword(binding) { password -> engine.check(password).also { value ->
+        lockedHead.value = null
+        mutable.update { it.copy(change = null) }
+        withPassword(binding) { password -> engine.check(password) { lockedHead.value = it }.also { value ->
             if (state.value.password == PasswordStatus.REQUIRED) publishPassword(binding)
             mutable.update { it.copy(change = value, localDirty = value.decision != SyncDecision.CURRENT) }
         } }
@@ -266,9 +275,31 @@ class DropboxSync<T : Any> private constructor(
      */
     fun claimAutomaticRestoreOffer(file: BackupFile): Boolean {
         val current = state.value
+        if (current.change?.decision != SyncDecision.RESTORE_AVAILABLE) return false
+        return claimConnectionReview(file)
+    }
+
+    /** Claims a read-only review once its ticket is ready to present. */
+    fun claimConnectionReview(file: BackupFile): Boolean {
+        val generation = connectionSession.value ?: return false
+        val current = state.value
         if (!current.enabled || current.connection.status != ConnectionStatus.VERIFIED ||
-            current.change?.decision != SyncDecision.RESTORE_AVAILABLE || current.change?.remote != file) return false
-        return offeredRestore.getAndSet(file) != file
+            current.change?.decision !in setOf(SyncDecision.RESTORE_AVAILABLE, SyncDecision.CONFLICT) ||
+            current.change?.remote != file || resetting.value) return false
+        val offer = generation to file
+        return offeredRestore.getAndSet(offer) != offer && connectionSession.value == generation
+    }
+
+    fun hasOfferedConnectionReview(file: BackupFile): Boolean =
+        connectionSession.value?.let { offeredRestore.get() == (it to file) } == true
+
+    fun claimConnectionUnlock(file: BackupFile): Boolean {
+        val generation = connectionSession.value ?: return false
+        val current = state.value
+        if (!current.enabled || current.connection.status != ConnectionStatus.VERIFIED ||
+            current.password != PasswordStatus.REQUIRED || lockedHead.value != file || resetting.value) return false
+        val offer = generation to file
+        return offeredUnlock.getAndSet(offer) != offer && connectionSession.value == generation
     }
 
     /** Dismiss only the exact prepared ticket, without changing sync history or data. */
@@ -316,6 +347,10 @@ class DropboxSync<T : Any> private constructor(
 
     /** Verify and save the password of the latest encrypted backup without applying creation rules. */
     suspend fun unlockBackupPassword(password: CharArray): SyncResult<Unit> = configurePassword(password, null)
+
+    /** Reject a password submission for a cloud revision that changed while the prompt was open. */
+    suspend fun unlockBackupPassword(password: CharArray, expected: BackupFile): SyncResult<Unit> =
+        configurePassword(password, null, expected = expected)
 
     /** Review the exact Dropbox revisions eligible for irreversible deletion. No files are changed. */
     suspend fun reviewPasswordReset(): SyncResult<PasswordResetReview> = operation(reflectPasswordFailure = false) { active ->
@@ -398,7 +433,9 @@ class DropboxSync<T : Any> private constructor(
         } finally { password.fill('\u0000') }
     }
 
-    private suspend fun configurePassword(password: CharArray, confirmation: CharArray?, creationOnly: Boolean = false): SyncResult<Unit> =
+    private suspend fun configurePassword(
+        password: CharArray, confirmation: CharArray?, creationOnly: Boolean = false, expected: BackupFile? = null,
+    ): SyncResult<Unit> =
         withEngine { binding, engine ->
             if (!config.passwordProtectionEnabled) fail(SyncError.DISABLED)
             if (confirmation != null && !passwordsEqual(password, confirmation)) fail(SyncError.PASSWORD_POLICY)
@@ -406,6 +443,7 @@ class DropboxSync<T : Any> private constructor(
             if (store.journal(binding.account).read().pending?.rotation == true) fail(SyncError.PENDING_UPLOAD)
             withPassword(binding) { old ->
                 val latest = engine.list().firstOrNull()
+                if (expected != null && latest != expected) fail(SyncError.REMOTE_CHANGED)
                 val encrypted = latest != null && try {
                     engine.preview(latest, null)
                     false
@@ -421,7 +459,7 @@ class DropboxSync<T : Any> private constructor(
                     if (old != null) fail(SyncError.PASSWORD_POLICY)
                     validatePassword(password, confirmation)
                 }
-                if (creationOnly && engine.list().firstOrNull() != latest) fail(SyncError.REMOTE_CHANGED)
+                if ((creationOnly || expected != null) && engine.list().firstOrNull() != latest) fail(SyncError.REMOTE_CHANGED)
                 store.setEncryptionPending(binding.account, !encrypted)
                 store.savePassword(binding.account, password)
             }
@@ -542,6 +580,7 @@ class DropboxSync<T : Any> private constructor(
         val binding = identity.binding() ?: fail(SyncError.DISCONNECTED)
         requireNoPasswordReset(binding)
         val network = settings().schedule.network
+        checkNetwork(network)
         block(binding, engine(binding, active, network))
     }
 
@@ -685,6 +724,11 @@ class DropboxSync<T : Any> private constructor(
     }
 
     private fun publishConnection(binding: Binding?) {
+        if (connectionSession.value != binding?.generation) {
+            offeredRestore.set(null)
+            offeredUnlock.set(null)
+        }
+        lockedHead.value = null
         clearPreview()
         resetReview = null
         resetting.value = binding?.let { store.passwordReset(it.account) != null } == true
@@ -697,6 +741,7 @@ class DropboxSync<T : Any> private constructor(
                 password = if (status) PasswordStatus.READY else PasswordStatus.NOT_CONFIGURED)
         }
         if (binding != null) publishPassword(binding)
+        connectionSession.value = binding?.generation
     }
 
     private fun publishOutcome(binding: Binding, outcome: BackupOutcome): BackupOutcome {

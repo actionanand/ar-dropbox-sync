@@ -11,6 +11,52 @@ import java.io.ByteArrayOutputStream
 import java.util.UUID
 
 class SavedRestorePasswordTest {
+    @Test fun discoveryReportsOnlyTheVerifiedLockedRevisionAndRejectsAStaleUnlock() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val namespace = "discover-${UUID.randomUUID()}"
+        val remote = ArchiveRemote()
+        val account = sha256("synthetic-discovery")
+        val identityScope = sha256(listOf("auth-v2", "${context.packageName}/$namespace/demo", "").joinToString("\u0000"))
+        val identity = DeviceStore(context, identityScope)
+        identity.saveBinding(Binding(null, account, "Discovery account", UUID.randomUUID().toString()))
+        val schedule = BackupSchedule(BackupFrequency.OFF, network = BackupNetwork.WIFI)
+        val sync = DropboxSync.initialize(context, DropboxSyncConfig("Discovery", storageNamespace = namespace,
+            managedDirectory = "/discover", initialSchedule = schedule, passwordProtectionEnabled = true,
+            maxBackupBytes = 4096), Adapter, demonstrationRemote = remote)
+        val old = "123456".toCharArray()
+        try {
+            success(sync.refreshConnection())
+            assertNull(success(sync.checkForChanges()).remote)
+            assertEquals(PasswordStatus.NOT_CONFIGURED, sync.state.value.password)
+            val encrypted = PasswordEnvelope.encrypt("Cloud sample".encodeToByteArray(), old, 4096)
+            val first = remote.seed("/discover", encrypted)
+            remote.failList = true
+            failure(SyncError.NETWORK, sync.checkForChanges())
+            assertNull(sync.backupRequiringPassword.value)
+            remote.failList = false
+            failure(SyncError.PASSWORD_REQUIRED, sync.checkForChanges())
+            assertEquals(first, sync.backupRequiringPassword.value)
+            assertTrue(sync.claimConnectionUnlock(first))
+            assertFalse(sync.claimConnectionUnlock(first))
+            val changed = remote.seed("/discover", encrypted)
+            failure(SyncError.REMOTE_CHANGED, sync.unlockBackupPassword(old, first))
+            failure(SyncError.PASSWORD_REQUIRED, sync.checkForChanges())
+            assertTrue(sync.claimConnectionUnlock(changed))
+            success(sync.unlockBackupPassword(old, changed))
+            assertEquals(SyncDecision.CONFLICT, success(sync.checkForChanges()).decision)
+            assertEquals(PasswordStatus.READY, sync.state.value.password)
+            assertNull(sync.backupRequiringPassword.value)
+            assertEquals(schedule, sync.state.value.schedule)
+            remote.seed("/discover", encrypted.copyOf(16))
+            failure(SyncError.INVALID_BACKUP, sync.checkForChanges())
+            assertNull(sync.backupRequiringPassword.value)
+        } finally {
+            old.fill('\u0000')
+            sync.disconnect()
+        }
+        assertNull(sync.connectionGeneration.value)
+    }
+
     @Test fun verifiedAccountControlsPasswordLookupAndFailuresLeavePasswordAndScheduleUntouched() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val namespace = "preview-${UUID.randomUUID()}"
@@ -106,12 +152,16 @@ class SavedRestorePasswordTest {
 
     private class ArchiveRemote : BackupRemote {
         private val files = linkedMapOf<BackupFile, ByteArray>()
+        var failList = false
         fun seed(directory: String, bytes: ByteArray, wrongHash: Boolean = false): BackupFile {
             val id = files.size + 1
             return BackupFile("id:$id", "1", "$directory/Backup-$id.backup", bytes.size.toLong(),
                 if (wrongHash) "bad hash" else DropboxContentHash.of(bytes), id.toLong()).also { files[it] = bytes }
         }
-        override suspend fun list() = files.keys.toList()
+        override suspend fun list(): List<BackupFile> {
+            if (failList) throw SyncException(SyncError.NETWORK)
+            return files.keys.toList()
+        }
         override suspend fun download(file: BackupFile, limit: Long) = files.getValue(file).copyOf()
         override suspend fun uploadNew(path: String, bytes: ByteArray): BackupFile = error("Unexpected upload")
         override suspend fun deleteIfCurrent(file: BackupFile) = error("Unexpected deletion")

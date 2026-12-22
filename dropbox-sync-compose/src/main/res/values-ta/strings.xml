@@ -165,4 +165,8 @@
     <string name="ar_manual_unsupported">இந்தக் காப்புப்பிரதி வடிவம் ஆதரிக்கப்படவில்லை.</string>
     <string name="ar_manual_crypto">காப்புப்பிரதியைப் பாதுகாப்பாகக் குறியாக்கவோ குறிவிலக்கவோ முடியவில்லை.</string>
     <string name="ar_manual_saved_password_unavailable">சேமித்த கைமுறை காப்புப்பிரதிக் கடவுச்சொல்லை அணுக முடியவில்லை. தொடர இந்தக் கோப்பின் அசல் கடவுச்சொல்லை உள்ளிடவும்.</string>
+    <string name="ar_dropbox_backup_found">Dropbox காப்புப்பிரதி கிடைத்தது</string>
+    <string name="ar_dropbox_backup_found_help">இந்த Dropbox காப்புப்பிரதியிலிருந்து உங்கள் தரவை மீட்டமைக்க விரும்புகிறீர்களா?</string>
+    <string name="ar_dropbox_sync_restore">ஒத்திசைத்து மீட்டமை</string>
+    <string name="ar_dropbox_restore_later">பிறகு</string>
 </resources>

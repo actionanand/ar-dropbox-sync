@@ -165,4 +165,8 @@
     <string name="ar_manual_unsupported">अयं सञ्चयरक्षाविन्यासः असमर्थितः।</string>
     <string name="ar_manual_crypto">सञ्चयरक्षायाः सुरक्षितं गूढीकरणं विगूढीकरणं वा न शक्यम्।</string>
     <string name="ar_manual_saved_password_unavailable">सञ्चितं हस्तचालितसञ्चयरक्षायाः गुप्तपदं प्राप्तुं न शक्यम्। अग्रे गन्तुम् अस्याः सञ्चिकायाः मूलगुप्तपदं प्रविशतु।</string>
+    <string name="ar_dropbox_backup_found">Dropbox सुरक्षाप्रतिलिपिः प्राप्ता</string>
+    <string name="ar_dropbox_backup_found_help">किं भवान् अस्मात् Dropbox सुरक्षाप्रतिलेखात् स्वदत्तांशं पुनः स्थापयितुम् इच्छति?</string>
+    <string name="ar_dropbox_sync_restore">समन्वयय पुनः स्थापय च</string>
+    <string name="ar_dropbox_restore_later">पश्चात्</string>
 </resources>
