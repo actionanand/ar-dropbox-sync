@@ -188,9 +188,11 @@ class DropboxDialogsComposeTest {
         ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
             fun showPanel() = scenario.onActivity { it.setContent { MaterialTheme { DropboxSyncPanel(sync, it,
                 Modifier.verticalScroll(rememberScrollState()), label = { id -> labels.getString(id) }) } } }
-            showPanel()
+            lateinit var activity: NotesActivity
+            scenario.onActivity { activity = it }
+            assertTrue(sync.connect(activity) is SyncResult.Success)
             try {
-                compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_connect)).performClick()
+                showPanel()
                 val unlock = hasText(labels.getString(SyncR.string.ar_dropbox_unlock_password))
                 val dialog = unlock and hasAnyAncestor(isDialog())
                 awaitNode(dialog)
