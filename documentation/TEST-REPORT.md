@@ -1,5 +1,65 @@
 # Validation history
 
+## 1.4.1 first-connection and lifecycle candidate
+
+**NOT READY FOR RELEASE.** Live Dropbox and a representative production-signed LocalTell upgrade remain separate release gates.
+
+Candidate source `3949cca47d237f71d1f2140a308e1fb12f38173a` is on `fix/manual-backup-credential-recovery`. It follows the document-provider candidate `f2eb7d7fa21dfbc5b6291f096972a7b0e3ca72b6`.
+
+The initial comparison set the password-required status but did not open an unlock dialog. The panel resumed Sync only when a Sync request was pending, so standalone unlock ended before the next comparison. The new API 35 regression timed out waiting for the first unlock popup on the old implementation. After the fix, it observed the automatic popup, cancelled it, reopened the standalone unlock, retried a wrong password, reviewed the backup and explicitly restored in OFF mode with the remote file list unchanged.
+
+The panel now discovers backups without uploading. An application-scoped marker suppresses a repeated automatic prompt for the same connection and revision. Restore offers are recorded after preview succeeds. The comparison preview rechecks the managed cloud head, and the simple empty-device action relies on the preview's own snapshot. Apply continues to check the remote revision list and local fingerprint before the adapter commits. Explicit Sync remains distinct from discovery. Discovery, unlock, preview and apply respect the saved network policy.
+
+Library production changes are in `BackupEngine.kt`, `BackupModels.kt`, `DropboxSync.kt`, `DropboxSyncPanel.kt` and the English, Tamil and Sanskrit `dropbox-sync-compose/src/main/res/values*/strings.xml` files. Documentation changes are in `CHANGELOG.md`, `documentation/API.md` and this report. Regression tests are in `SavedRestorePasswordTest.kt` and `DropboxDialogsComposeTest.kt`. LocalTell owns its one-time snackbar acknowledgement and continues to use the library panel.
+
+### Candidate build and artifact verification
+
+LocalTell APK source is `0ee592b699b49387f0da718599ded12726df4fcb` on `feature/backup-password-reuse`. The final instrumentation APK adds screen assertions from test-only commit `f79456fea96354e22c12fa8671664313423c4591`. Its feature-only workflow pins the library candidate. Both debug and release runtime classpaths resolved all four Central-coordinate binaries below and matched the staged SHA-256 values. The ordinary repository selection and dependency versions remain as configured by the feature branch.
+
+The isolated Central and JitPack repositories each contain four modules at 1.4.1. Both groups passed archive, POM, Gradle module metadata and internal dependency validation. Each source stage contained 32 Kotlin files that matched the pinned Git source byte for byte. Sample debug and minified release builds resolved each coordinate group independently. The published 1.4.0 ABI check retained 283 public descriptors across 20 classes. A client precompiled against the published 1.4.0 core and crypto JARs ran using these 1.4.1 JARs.
+
+The full 40-entry SHA-256 manifest is `.gradle/flow141-SHA256SUMS` relative to the library root. All 40 entries passed verification on this Windows build.
+
+| Binary | Central-coordinate SHA-256 | JitPack-coordinate SHA-256 |
+| --- | --- | --- |
+| `sync-core` | `68ebbbaa509c514d75027740b5f659524d671122fc18d2a7046b0bff2a221353` | `57bddb0febed3621ee534ccd8edcc374887bf29d5e79958dad28ab04ce1ab702` |
+| `sync-crypto` | `3911dc784fb2b48b9fbc58464b11777eb2cb653b1d3cb7341afc357322065860` | `f9d1215dcb6f8a14082eabe0f0187c8803eddee95e90cf73b6a00224608777c0` |
+| `dropbox-sync` | `3389e7fce9a029b7a3214514d228d2c854514cd58817065fe1dda4bbb680cc19` | `3389e7fce9a029b7a3214514d228d2c854514cd58817065fe1dda4bbb680cc19` |
+| `dropbox-sync-compose` | `36597ea633e5a2308d8019fd94e94ca735554d4899be7d59ac5cbee2932dad27` | `36597ea633e5a2308d8019fd94e94ca735554d4899be7d59ac5cbee2932dad27` |
+
+The signed debug APK is `.gradle/flow141-validation/LocalTell-1.0.37-AR-Dropbox-Sync-1.4.1-encrypted-debug.apk`. Its SHA-256 is `2e9ad0c3fad63d449a3eab2466904e23a71d7130a8a6a7b4fad9f48999cfc638`. APK inspection confirmed the debug application ID, versionCode 47, isolated directory, compression, 5 MiB limit, 500 journey points, 100 places, `.bklt` extension and the actual `decodeForRestore` call and implementation. The debug APK certificate matched the prior debug build. No authorized Dropbox key was available locally. The APK uses the existing offline test placeholder.
+
+### Validation results
+
+| Suite | Passed | Failed | Skipped |
+| --- | ---: | ---: | ---: |
+| Library JVM | 102 | 0 | 0 |
+| Large backup JVM with a 96 MiB heap | 11 | 0 | 0 |
+| LocalTell JVM | 312 | 0 | 1 |
+| LocalTell Python | 54 | 0 | 0 |
+| Native API 26 full instrumentation | 19 | 0 | 0 |
+| Sample API 26 full instrumentation | 35 | 0 | 0 |
+| LocalTell API 26 full instrumentation | 21 | 0 | 0 |
+| LocalTell API 26 offline production screen | 1 | 0 | 0 |
+| LocalTell API 35 debug upgrade credential save and verification | 2 | 0 | 0 |
+| Native API 35 full instrumentation | 19 | 0 | 0 |
+| Sample API 35 full instrumentation | 35 | 0 | 0 |
+| LocalTell API 35 full instrumentation | 21 | 0 | 0 |
+
+The JVM skip was the existing Windows symlink fixture. Library Android lint, debug and minified sample releases, all instrumentation APK builds, English/Tamil/Sanskrit translation parity and both ARDS compatibility vectors passed. LocalTell lint, debug APK, unsigned minified release APK and AAB, geographic artifact parity and the native-library inventory completed. All four copies of AndroidX's native graphics library lack embedded symbol metadata. The native artifact check permits those stripped third-party binaries.
+
+The API 35 serial run passed all 35 sample tests. On the intermediate candidate, two sample tests reached their 20-second timeout while build work was active, including the password reset confirmation and explicit Sync continuation. Both passed in the full serial final run without changing their assertions or timeouts. The screen tests passed across simulated English, Tamil and Sanskrit resource changes, light and dark themes, navigation, and Activity recreation. They exercised successful Save, Share and Restore feedback and an invalid-file failure.
+
+The API 35 debug-signed in-place upgrade used `adb install -r` from the published-library debug baseline. Its package ID and certificate matched. The package's first-install timestamp was preserved, and the one-test credential save and verify phases both passed. Production signature and representative installed data still require a separate upgrade gate.
+
+The API 26 offline screen run exercised manual Save, Share, protected Restore, historical credential recovery and inaccessible file handling. Android reported no active default network before and after the run. An earlier API 35 run completed after the radio toggles but still showed a default network when checked, so it is excluded from offline results. All six final full instrumentation runs used one emulator at a time. Raw evidence is in `.gradle/flow141-<suite>-api<level>.log`.
+
+### Physical-device and release gates
+
+**READY FOR PHYSICAL DEVICE VALIDATION.** The local debug APK is ready for offline testing. To test live Dropbox, use the corresponding encrypted feature-CI artifact after the two branches are pushed with the library branch first, or rebuild the pinned candidate using an authorized test `DROPBOX_APP_KEY`. Build and artifact retrieval instructions are in the LocalTell integration report. Check first-time connection to an existing encrypted backup using only the authorized account and `/localtell-library-test-backups`. Verify the original-password prompt, cancellation and retry, restore after explicit confirmation, unchanged remote files and the saved schedule. Also exercise a limited network policy and a conflict with existing local data.
+
+**NOT READY FOR RELEASE.** The live Dropbox checks and a representative production-signed in-place LocalTell upgrade remain pending. Confirm the production signature, install the candidate in place without removing app data, and compare the preserved credentials, schedules, backup files, saved places, custom names and journey records. The isolated debug-signed upgrade passed separately.
+
 ## 1.4.1 final document-provider hardening
 
 **NOT READY FOR RELEASE.** The isolated live Dropbox checks and production-signed in-place LocalTell upgrade remain release gates.
