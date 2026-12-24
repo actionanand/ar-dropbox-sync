@@ -99,6 +99,12 @@ class BackgroundOperationHardeningTest {
         assertEquals(result, operations.consumeRestoreNotice(restore.id, "generation"))
         assertNull(operations.consumeRestoreNotice(restore.id, "generation"))
         operations.finish(other, SyncResult.Success(Unit))
+
+        val oldAccount = requireNotNull(operations.claim(BackupOperationType.RESTORE, "old", detached = true))
+        operations.finish(oldAccount, SyncResult.Success(result))
+        operations.clearRestoreNotices()
+        assertTrue(operations.unconsumedRestoreIds.value.isEmpty())
+        assertNull(operations.consumeRestoreNotice(oldAccount.id, "old"))
     }
 
     private object Adapter : BackupDataAdapter<String> {

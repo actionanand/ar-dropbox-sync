@@ -13,6 +13,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -972,6 +973,7 @@ class DropboxSync<T : Any> private constructor(
         if (connectionSession.value != binding?.generation) {
             offeredRestore.set(null)
             offeredUnlock.set(null)
+            operations.clearRestoreNotices()
         }
         lockedHead.value = null
         clearPreview()
@@ -1220,7 +1222,13 @@ class DropboxSync<T : Any> private constructor(
             return DropboxSync(app, config, adapter, legacy, demonstrationRemote, worker, identityId,
                 datasetId, priorScope, previousNames, preferencePolicy, passwordPolicy, terms).also {
                 instances[worker] = it
-                if (startConnectionRefresh) it.scope.launch { it.refreshConnection() }
+                if (startConnectionRefresh) it.scope.launch {
+                    // A valid cold-start worker may have reserved the engine first.
+                    // Publish the connection when it releases that reservation.
+                    while ((it.refreshConnection() as? SyncResult.Failure)?.error == SyncError.BUSY) {
+                        it.operationState.first { operation -> operation?.active != true && operation?.canCancel != true }
+                    }
+                }
             }
         }
 

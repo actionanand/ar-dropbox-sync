@@ -177,10 +177,15 @@ internal class BackupOperations(private val context: Context, private val scope:
 
     @Synchronized
     fun invalidate(): Boolean {
-        pendingRestoreNotices.clear()
-        restoreNoticeIds.value = emptyList()
+        clearRestoreNotices()
         waiting?.let { cancelWaiting(it, interrupted = true); return true }
         return running?.let { cancel(it, interrupted = true) } ?: false
+    }
+
+    @Synchronized
+    fun clearRestoreNotices() {
+        pendingRestoreNotices.clear()
+        restoreNoticeIds.value = emptyList()
     }
 
     private fun cancelWaiting(item: RunningBackup, interrupted: Boolean) {
