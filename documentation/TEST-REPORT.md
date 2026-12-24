@@ -1,5 +1,55 @@
 # Validation history
 
+## 1.5.0 Provider backoff across cloud operations
+
+Reviewed base `00b0be5c0148b0d3607aaa7ef73392199042d5d1`. Artifact source `2682ee88813f54ea38d56c0137650a059413fd21` on `feature/background-backup-restore`.
+
+| Changed files | Behavior covered |
+| --- | --- |
+| `dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/DropboxSync.kt` | Apply the existing account-scoped deadline to all bound-account cloud engine operations and connection verification. Clear the local session and skip token revocation during active provider backoff. |
+| `dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/DropboxRemote.kt` | Record retry-after once when the Dropbox SDK reports it, including when optional metadata refresh or retention handles the failure internally. |
+| `dropbox-sync/src/androidTest/kotlin/com/actionanand/ar/dropboxsync/ProviderRecoveryLifecycleTest.kt`, `RecoveryProviderFixture.kt` | Use the existing scripted SDK responses and controlled clock for cross-operation deadlines, nested download failure, password recovery, and offline manual backup and restore. |
+| `documentation/SCHEDULING.md`, `documentation/TEST-REPORT.md` | Document the boundary and validation. |
+
+All 13 focused provider lifecycle tests passed on API 35 in 83.983 seconds. The six new tests cover a sync deadline blocking listing, discovery, verification, forced backup, and pending abandonment. They also cover listing and discovery starting a deadline that blocks subsequent sync and restore, one deadline write through nested download handling, and a post-commit refresh failure that preserves backup success. Password setup, rotation, and confirmed reset preserve their recovery states and resume after expiry. The local manual backup and restore round trip and local disconnect succeeded with the network offline during an active provider deadline. The existing scheduled regression verified cancellation and schedule changes preserve the deadline.
+
+All 107 library JVM tests and all 11 large-backup tests under a 96 MiB heap passed. Android lint, debug assembly, minified release assembly, and both instrumentation APK builds succeeded.
+
+### Isolated Maven artifacts
+
+The 40 entries in `.gradle/backoff150-SHA256SUMS` passed verification. Manifest SHA-256 is `de05d3da06d0cae322297f367578c6c8a52a80c5738fc2cd5c34ed6150af61e3`. Each coordinate group's source archives matched all 37 Kotlin files in the pinned commit byte for byte.
+
+| Module | Central-coordinate SHA-256 | JitPack-coordinate SHA-256 |
+| --- | --- | --- |
+| `sync-core` | `88d2884670f718c32980ff3548ab1a590a9eeb073ab549aabbb649f93612b67d` | `93f273a12d8c351c6e60c7ecd85cf30d474916ea16e6afe12b7775ee057d36c5` |
+| `sync-crypto` | `3911dc784fb2b48b9fbc58464b11777eb2cb653b1d3cb7341afc357322065860` | `f9d1215dcb6f8a14082eabe0f0187c8803eddee95e90cf73b6a00224608777c0` |
+| `dropbox-sync` | `c9cfc9a6371d0cb88482c2605aa9f917588ccaf017c77897f7999631e82fa6eb` | `c9cfc9a6371d0cb88482c2605aa9f917588ccaf017c77897f7999631e82fa6eb` |
+| `dropbox-sync-compose` | `ba356da329813031fce2514cad49b08e80e62d623c30a340d0f884044112d1f5` | `ba356da329813031fce2514cad49b08e80e62d623c30a340d0f884044112d1f5` |
+
+The published 1.4.1 ABI audit retained 298 JVM descriptors across 20 classes. All 127 checked descriptors on six Android classes from the reviewed 1.5.0 candidate were also retained. Precompiled 1.4.1 Java and Kotlin consumers passed against both staged coordinate groups.
+
+The sample built debug and minified release APKs against both isolated coordinate groups.
+
+### Android and isolated consumer validation
+
+The native suite passed all 51 tests on API 26 in 209.296 seconds and on API 35 in 627.572 seconds, including the existing WorkManager, upload recovery, password, and connection regressions. On API 35, all 43 sample tests passed in 448.120 seconds, all 21 LocalTell tests passed in 143.040 seconds, and both headless Capacitor tests passed in 13.751 seconds.
+
+The API 26 sample passed 42 tests in 362.820 seconds. It skipped the runtime notification permission test, which requires API 33 or later. All 21 LocalTell tests passed on API 26 in 116.227 seconds.
+
+On API 35, Android stopped a held `dataSync` foreground service at the temporarily shortened platform timeout. The application process survived and the timeout setting was restored.
+
+The isolated LocalTell checkout used snapshot `d71424760ab61d9b704085525f183979977ab8a9`. All 227 archived files matched after accounting for two dependency version substitutions. Its debug and release classpaths matched all four staged Central binary hashes. LocalTell passed 312 JVM tests and 54 Python tests, with one Windows symlink fixture skipped. Lint, debug and instrumentation APK assembly, the minified APK, and the release bundle passed. The ordinary LocalTell checkout remained clean.
+
+The encrypted offline LocalTell validation APK is `.gradle/backoff150-validation/LocalTell-1.5.0-encrypted-debug.apk`, SHA-256 `d4ba0c37b2ff12f36385f244fc28e6d4004e2ae31b9f1a8b85f13ea0f83119e2`. It uses the isolated debug application ID and a placeholder Dropbox App Key.
+
+The headless Capacitor 8.7.1 fixture built debug and instrumentation APKs against the verified `dropbox-sync`, `sync-core`, and `sync-crypto` hashes. Its debug runtime graph contains no Compose modules.
+
+Git whitespace validation passed. The serial device logs are under `.gradle/backoff150-*-api26.log` and `.gradle/backoff150-*-api35.log`.
+
+### Release gates
+
+Live Dropbox validation and a representative production-signed upgrade remain required. The available local Android images cover API 26 and API 35. Platform behavior on APIs 33, 34, and 36 remains unverified.
+
 ## 1.5.0 Production upload and connection recovery
 
 Reviewed base `c1812d2d6179e8f7a997ac55a765a170c57991a0`. Artifact source `18df9790f49db2fe6383cb6a4e4d94728ed81fe2` on `feature/background-backup-restore`.
