@@ -66,6 +66,7 @@
     <string name="ar_dropbox_progress">Dropbox-क्रिया प्रचलति</string>
     <string name="ar_dropbox_password_validating">कूटशब्दस्य परीक्षणं सुरक्षाप्रतिलिपेः सज्जीकरणं च प्रचलति। कृपया प्रतीक्षताम्।</string>
     <string name="ar_dropbox_authorizing">Dropbox-अनुमतेः प्रतीक्षा क्रियते</string>
+    <string name="ar_dropbox_unverified">संरक्षितस्य Dropbox-सम्बन्धस्य सत्यापनम् अद्यापि न जातम्।</string>
     <string name="ar_dropbox_last_success">अन्तिमः सफलः समन्वयः</string>
     <string name="ar_dropbox_local_changes">स्थानीयपरिवर्तनानि समन्वयार्थम् अपेक्षितानि</string>
     <string name="ar_dropbox_unknown_account">Dropbox-खातम्</string>

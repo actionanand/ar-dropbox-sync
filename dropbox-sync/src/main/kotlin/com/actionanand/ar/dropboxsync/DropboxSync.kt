@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
@@ -25,6 +26,12 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+
+internal class DropboxSyncEnvironment(
+    val now: () -> Long = System::currentTimeMillis,
+    val connectivity: StateFlow<BackupConnectivity>? = null,
+    val client: ((Credential) -> DbxClientV2)? = null,
+)
 
 /** Initialize one instance per namespace in Application.onCreate in the default Android process. */
 class DropboxSync<T : Any> private constructor(
@@ -41,22 +48,29 @@ class DropboxSync<T : Any> private constructor(
     val preferencePolicy: BackupPreferencePolicy,
     val passwordPolicy: PasswordPolicy,
     val weakPasswordTerms: Set<String>,
+    private val environment: DropboxSyncEnvironment,
 ) {
     private val appId = context.packageName
     private val datasetScope = datasetId
+    private val temporaryDirectory = java.io.File(context.cacheDir, "ar-sync-work-$datasetScope")
     private val store = DeviceStore(context, datasetId)
     private val identity = DeviceStore(context, identityId)
     private val oauthStore = DeviceStore(context, sha256(appId + "/oauth"))
     private val scheduler = SyncWork(context, workId)
     private val workerCancellations by lazy { context.getSharedPreferences("ar-worker-cancel-$workId", Context.MODE_PRIVATE) }
-    private val connectivityMonitor = BackupConnectivityMonitor.get(context)
+    private val connectivityMonitor by lazy { BackupConnectivityMonitor.get(context) }
     /** Active default network capabilities. Demonstration providers do not need internet. */
-    val connectivity = connectivityMonitor.state
+    val connectivity = environment.connectivity ?: connectivityMonitor.state
 
     fun isNetworkEligible(policy: BackupNetwork): Boolean =
-        demonstration != null || connectivityMonitor.current().allows(policy)
+        demonstration != null || (environment.connectivity?.value ?: connectivityMonitor.current()).allows(policy)
     private val lock = Mutex()
     private val epoch = AtomicLong()
+    private val connectionPublication = Any()
+    private val refreshLock = Mutex()
+    private val refreshSequence = AtomicLong()
+    private var lastRefresh: Pair<Long, SyncResult<ConnectionState>>? = null
+    private var connectionRecovery: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val operations = BackupOperations(context, scope)
     val operationState = operations.state
@@ -93,34 +107,109 @@ class DropboxSync<T : Any> private constructor(
         scope.launch { adapter.changes.collect { mutable.update { it.copy(localDirty = true) } } }
     }
 
-    suspend fun refreshConnection(): SyncResult<ConnectionState> = operation { active ->
+    suspend fun refreshConnection(): SyncResult<ConnectionState> = refreshConnection(recovering = false)
+
+    private suspend fun refreshConnection(recovering: Boolean): SyncResult<ConnectionState> {
+        val sequence = refreshSequence.get()
+        return refreshLock.withLock {
+            val owner = epoch.get()
+            if (sequence != refreshSequence.get()) {
+                lastRefresh?.takeIf { it.first == owner }?.let { return@withLock it.second }
+            }
+            refreshConnectionOnce(recovering).also {
+                lastRefresh = owner to it
+                refreshSequence.incrementAndGet()
+            }
+        }
+    }
+
+    private suspend fun refreshConnectionOnce(recovering: Boolean): SyncResult<ConnectionState> = operation { active ->
+        DropboxRemote.clearTemporaryBackups(temporaryDirectory)
         var settings = settings()
         if (!settings.enabled) {
             scheduler.cancelAll()
             return@operation state.value.connection
         }
+        if (state.value.connection.status == ConnectionStatus.AUTHORIZING) return@operation state.value.connection
+        if (!operations.options.isAuthorized()) fail(SyncError.SESSION_CHANGED)
         var binding = identity.binding()
+        var imported = false
         if (binding == null && legacy != null && config.appKey.isNotEmpty() && !identity.wasBound()) {
             identity.legacyCredential(legacy.credentials)?.let { credential ->
-                val imported = verify(credential)
+                checkNetwork(settings.schedule.network)
+                val account = verify(credential)
                 active()
-                settings = migrateLegacyState(context, store, config, imported, legacy, settings)
+                settings = migrateLegacyState(context, store, config, account, legacy, settings)
                 active()
                 writeSettings(settings)
-                identity.saveBinding(imported)
-                binding = imported
+                identity.saveBinding(account)
+                binding = account
+                imported = true
             }
         }
         val current = binding
         if (current == null) {
             scheduler.cancelAll()
         } else {
-            verifiedClient(current)
-            active()
-            scheduler.configure(settings.schedule, current.generation, nextAttemptAt = catchUpAt(settings))
+            synchronized(connectionPublication) {
+                active()
+                if (connectionSession.value != current.generation && state.value.connection.status != ConnectionStatus.UNVERIFIED) {
+                    publishConnection(null, ConnectionStatus.UNVERIFIED)
+                }
+            }
+            checkNetwork(settings.schedule.network)
+            try {
+                respectingProviderBackoff(current) { if (!imported) verifiedClient(current) }
+            } catch (error: SyncException) {
+                active()
+                if (!operations.options.isAuthorized() || identity.binding()?.generation != current.generation)
+                    fail(SyncError.SESSION_CHANGED)
+                throw error
+            }
+            // The durable WorkManager schedule already exists on a reconnect. A
+            // connectivity transition only verifies the session, without enqueuing a catch-up.
+            if (!recovering || imported) {
+                active()
+                scheduler.configure(settings.schedule, current.generation,
+                    nextAttemptAt = if (recovering) null else catchUpAt(settings, current))
+            }
         }
-        publishConnection(current)
+        synchronized(connectionPublication) {
+            active()
+            if (!operations.options.isAuthorized() || identity.binding()?.generation != current?.generation)
+                fail(SyncError.SESSION_CHANGED)
+            if (current == null || !recovering || connectionSession.value != current.generation) publishConnection(current)
+        }
         state.value.connection
+    }
+
+    private fun recoverColdConnection() = synchronized(connectionPublication) {
+        if (connectionRecovery?.isActive == true) return@synchronized
+        connectionRecovery = scope.launch {
+            var recovering = false
+            var retryDelay = 2_000L
+            while (true) {
+                val error = refreshConnection(recovering) as? SyncResult.Failure ?: return@launch
+                when (error.error) {
+                    SyncError.BUSY -> {
+                        operationState.first { it?.active != true && it?.canCancel != true }
+                        delay(100)
+                    }
+                    SyncError.NETWORK, SyncError.RATE_LIMITED -> {
+                        val wasEligible = isNetworkEligible(state.value.schedule.network)
+                        recovering = true
+                        if (error.error == SyncError.RATE_LIMITED || wasEligible) {
+                            delay(maxOf(retryDelay, error.retryAfterMillis ?: 0))
+                            retryDelay = (retryDelay * 2).coerceAtMost(60_000L)
+                        }
+                        combine(connectivity, state) { network, current ->
+                            demonstration != null || network.allows(current.schedule.network)
+                        }.first { it }
+                    }
+                    else -> return@launch
+                }
+            }
+        }
     }
 
     private fun migratePreviousScope(active: () -> Unit) {
@@ -170,13 +259,14 @@ class DropboxSync<T : Any> private constructor(
             try {
                 oauthStore.write("pending", JSONObject().put("owner", workId).put("started", System.currentTimeMillis()))
                 active()
+                connectionRecovery?.cancel()
                 mutable.update { it.copy(connection = ConnectionState(ConnectionStatus.AUTHORIZING)) }
                 withContext(Dispatchers.Main.immediate) {
                     Auth.startOAuth2PKCE(activity, config.appKey, DbxRequestConfig(appId), OAuthPolicy.requiredScopes.toList())
                 }
             } catch (error: Exception) {
                 oauthStore.write("pending", JSONObject())
-                publishConnection(identity.binding())
+                restoreConnectionAfterAuthorization()
                 if (error is CancellationException || error is SyncException) throw error
                 fail(SyncError.CALLBACK_CONFIGURATION)
             }
@@ -202,7 +292,7 @@ class DropboxSync<T : Any> private constructor(
             active()
             activate(binding)
         } catch (error: SyncException) {
-            publishConnection(identity.binding())
+            restoreConnectionAfterAuthorization()
             throw error
         }
     }
@@ -213,13 +303,17 @@ class DropboxSync<T : Any> private constructor(
         interruptBackgroundOperation()
         return operation(invalidate = true) {
             val binding = identity.binding()
+            val current = settings()
+            if (binding != null && current.retryAt > 0 && current.retryAccount == null) {
+                writeSettings(current.copy(retryAccount = binding.account))
+            }
             identity.saveBinding(null)
             offeredRestore.set(null)
             clearAuthorization()
             scheduler.cancelAll()
             publishConnection(null)
             binding?.credential?.let {
-                provider { sdkClient(appId, config.appKey, it).auth().tokenRevoke() }
+                provider { client(it).auth().tokenRevoke() }
             }
         }
     }
@@ -237,14 +331,17 @@ class DropboxSync<T : Any> private constructor(
                 scheduler.cancelAll()
                 mutable.update { it.copy(backups = emptyList(), change = null, backupListStale = false) }
             } else {
-                identity.binding()?.let { scheduler.configure(next.schedule, it.generation) }
+                identity.binding()?.let {
+                    scheduler.configure(next.schedule, it.generation)
+                    if (connectionSession.value == null) recoverColdConnection()
+                }
             }
         }
     }
 
     suspend fun setSchedule(schedule: BackupSchedule): SyncResult<Unit> = operation(worker = true) {
         requireEnabled()
-        writeSettings(settings().copy(schedule = schedule, selectedAt = System.currentTimeMillis(), window = 0, retryAt = 0))
+        writeSettings(settings().copy(schedule = schedule, selectedAt = System.currentTimeMillis(), window = 0))
         operations.retireWaiting()
         val binding = identity.binding()
         if (binding == null) scheduler.cancelAll() else scheduler.configure(schedule, binding.generation)
@@ -296,10 +393,15 @@ class DropboxSync<T : Any> private constructor(
 
     /** Invalidate background access when the host locks, logs out or replaces its dataset. */
     fun interruptBackgroundOperation(): Boolean {
-        epoch.incrementAndGet()
-        offeredRestore.set(null)
-        offeredUnlock.set(null)
-        mutable.update { it.copy(restore = null) }
+        synchronized(connectionPublication) {
+            epoch.incrementAndGet()
+            connectionRecovery?.cancel()
+            offeredRestore.set(null)
+            offeredUnlock.set(null)
+            if (!operations.options.isAuthorized() && state.value.connection.status != ConnectionStatus.DISCONNECTED)
+                publishConnection(null, ConnectionStatus.UNVERIFIED)
+            else mutable.update { it.copy(restore = null) }
+        }
         return operations.invalidate()
     }
 
@@ -690,7 +792,6 @@ class DropboxSync<T : Any> private constructor(
             throw failure
         }
         val clock = ZonedDateTime.now()
-        val now = clock.toInstant().toEpochMilli()
         val window = if (automatic) latestScheduleWindow(settings.schedule, clock) else null
         if (automatic && (window == null || window <= settings.window || window < settings.selectedAt)) {
             retireAttempt()
@@ -703,7 +804,7 @@ class DropboxSync<T : Any> private constructor(
         suspend fun skipCancelledRetry() {
             retireAttempt()
             if (window != null) {
-                writeSettings(settings.copy(window = window, retryAt = 0))
+                writeSettings(settings.copy(window = window))
                 scheduler.configure(settings.schedule, generation)
             }
         }
@@ -750,19 +851,20 @@ class DropboxSync<T : Any> private constructor(
         }
         try {
             workerActive()
-            if (settings.retryAt > now) throw SyncException(SyncError.RATE_LIMITED, settings.retryAt - now)
             checkNetwork(settings.schedule.network)
-            val engine = engine(binding, workerActive, settings.schedule.network)
-            engine.mayResumePendingUpload = { pending ->
-                workerCancellations.getString("upload-${binding.account}", null) != cancelledUploadKey(pending)
+            val result = respectingProviderBackoff(binding) {
+                val engine = engine(binding, workerActive, settings.schedule.network)
+                engine.mayResumePendingUpload = { pending ->
+                    workerCancellations.getString("upload-${binding.account}", null) != cancelledUploadKey(pending)
+                }
+                runSync(binding, engine)
             }
-            val result = runSync(binding, engine)
             if (window != null) {
                 if (result.check.decision == SyncDecision.UPLOAD) {
                     scheduler.configure(settings.schedule, binding.generation,
                         nextAttemptAt = System.currentTimeMillis() + 15 * 60 * 1000)
                 } else {
-                    writeSettings(settings.copy(window = window, retryAt = 0))
+                    writeSettings(settings().copy(window = window))
                     scheduler.configure(settings.schedule, binding.generation)
                 }
             }
@@ -771,15 +873,11 @@ class DropboxSync<T : Any> private constructor(
             val error = if (tracked.cancellationRequested && !tracked.interrupted)
                 SyncException(SyncError.AUTHORIZATION_CANCELLED) else failure
             outcome = SyncResult.Failure(error.error, error.retryAfterMillis)
-            val delay = error.retryAfterMillis
-            if (error.error == SyncError.RATE_LIMITED && delay != null && settings.retryAt <= now) {
-                writeSettings(settings.copy(retryAt = now + delay.coerceIn(1000L, 86_400_000L)))
-            }
             val retryable = error.error in retryableErrors
             val exhausted = retryable && workManagerId != null && !allowRetry
             if (window != null && (!retryable || exhausted) && error.error != SyncError.SESSION_CHANGED) {
                 val current = settings()
-                writeSettings(current.copy(window = window, retryAt = if (exhausted) current.retryAt else 0))
+                writeSettings(current.copy(window = window))
                 scheduler.configure(current.schedule, binding.generation)
             } else if (automatic && retryable) {
                 scheduler.configure(settings.schedule, binding.generation, retrying = true)
@@ -817,9 +915,9 @@ class DropboxSync<T : Any> private constructor(
             val binding = identity.binding()
             if (current.enabled && binding != null) {
                 val now = System.currentTimeMillis()
-                val adjusted = if (current.window > now) current.copy(window = 0, selectedAt = now, retryAt = 0) else current
+                val adjusted = if (current.window > now) current.copy(window = 0, selectedAt = now) else current
                 if (adjusted != current) writeSettings(adjusted)
-                scheduler.configure(adjusted.schedule, binding.generation, nextAttemptAt = catchUpAt(adjusted))
+                scheduler.configure(adjusted.schedule, binding.generation, nextAttemptAt = catchUpAt(adjusted, binding))
             }
         }
     }
@@ -836,18 +934,27 @@ class DropboxSync<T : Any> private constructor(
             if (backupPasswordMissing(binding)) fail(SyncError.SETUP_REQUIRED)
             checkNetwork(settings.schedule.network)
             if (chooseLocal != null && state.value.change?.conflict !== chooseLocal) fail(SyncError.INVALID_SELECTION)
-            val now = System.currentTimeMillis()
-            if (settings.retryAt > now) throw SyncException(SyncError.RATE_LIMITED, settings.retryAt - now)
-            try {
+            respectingProviderBackoff(binding) {
                 runSync(binding, engine(binding, active, settings.schedule.network), chooseLocal, force)
-            } catch (error: SyncException) {
-                val delay = error.retryAfterMillis
-                if (error.error == SyncError.RATE_LIMITED && delay != null) {
-                    writeSettings(settings.copy(retryAt = now + delay.coerceIn(1000L, 86_400_000L)))
-                }
-                throw error
             }
         }
+
+    private inline fun <R> respectingProviderBackoff(binding: Binding, action: () -> R): R {
+        val remaining = settings().providerRetryAt(binding.account) - environment.now()
+        if (remaining > 0) throw SyncException(SyncError.RATE_LIMITED, remaining)
+        try {
+            return action()
+        } catch (error: SyncException) {
+            if (error.error == SyncError.RATE_LIMITED && error.retryAfterMillis != null) {
+                val receivedAt = environment.now()
+                val current = settings()
+                val next = current.withProviderDelay(binding.account, receivedAt, requireNotNull(error.retryAfterMillis))
+                if (next != current) writeSettings(next)
+                throw SyncException(error.error, next.retryAt - receivedAt)
+            }
+            throw error
+        }
+    }
 
     private suspend fun <R> withEngine(
         reflectPasswordFailure: Boolean = true,
@@ -871,7 +978,8 @@ class DropboxSync<T : Any> private constructor(
         val protectionLimit = minOf(effective.effectiveMaxBackupBytes, DropboxSyncConfig.MAX_BYTES)
         val remoteActive = { active(); checkNetwork(network) }
         return BackupEngine(effective, adapter, demonstration ?: DropboxRemote(checkNotNull(client), effective, remoteActive,
-            beforeUpload = { checkNetwork(network) }, previousNames = previousNames, privateDirectory = context.cacheDir,
+            beforeUpload = { checkNetwork(network) }, previousNames = previousNames,
+            privateDirectory = temporaryDirectory,
             progress = {
                 transfers.value = it
                 operations.phase(operation, it.stage, it)
@@ -986,7 +1094,7 @@ class DropboxSync<T : Any> private constructor(
     private fun verifiedClient(binding: Binding): DbxClientV2? {
         if (demonstration != null) return null
         val credential = binding.credential ?: fail(SyncError.AUTHORIZATION_REQUIRED)
-        val client = sdkClient(appId, config.appKey, credential)
+        val client = client(credential)
         val account = provider { client.users().currentAccount }
         if (sha256(account.accountId) != binding.account) fail(SyncError.SESSION_CHANGED)
         return client
@@ -994,21 +1102,36 @@ class DropboxSync<T : Any> private constructor(
 
     private fun verify(credential: Credential): Binding {
         if (credential.access.isBlank() || credential.refresh.isBlank()) fail(SyncError.AUTHORIZATION_REQUIRED)
-        val account = provider { sdkClient(appId, config.appKey, credential).users().currentAccount }
+        val account = provider { client(credential).users().currentAccount }
         return Binding(credential, sha256(account.accountId), account.name.displayName, generation())
     }
 
     private suspend fun activate(binding: Binding) {
         offeredRestore.set(null)
         scheduler.cancelAll()
+        val old = identity.binding()
+        val current = settings()
         identity.saveBinding(binding)
         publishConnection(binding)
-        val current = settings()
-        writeSettings(current.copy(selectedAt = System.currentTimeMillis(), window = 0, retryAt = 0))
+        val retryAccount = current.retryAccount ?: old?.account
+        writeSettings(current.copy(selectedAt = System.currentTimeMillis(), window = 0,
+            retryAt = if (retryAccount == null) 0 else current.retryAt, retryAccount = retryAccount))
         scheduler.configure(current.schedule, binding.generation)
     }
 
-    private fun publishConnection(binding: Binding?) {
+    private fun client(credential: Credential) =
+        environment.client?.invoke(credential) ?: sdkClient(appId, config.appKey, credential)
+
+    private fun restoreConnectionAfterAuthorization() {
+        val binding = identity.binding()
+        if (binding == null || binding.generation == connectionSession.value) publishConnection(binding)
+        else {
+            publishConnection(null, ConnectionStatus.UNVERIFIED)
+            recoverColdConnection()
+        }
+    }
+
+    private fun publishConnection(binding: Binding?, unavailable: ConnectionStatus = ConnectionStatus.DISCONNECTED) {
         if (connectionSession.value != binding?.generation) {
             offeredRestore.set(null)
             offeredUnlock.set(null)
@@ -1021,7 +1144,7 @@ class DropboxSync<T : Any> private constructor(
         val status = binding?.let { withPassword(it) { password -> password != null } } ?: false
         val history = binding?.let { store.journal(it.account).read() }
         mutable.update {
-            it.copy(connection = if (binding == null) ConnectionState() else ConnectionState(ConnectionStatus.VERIFIED, binding.name),
+            it.copy(connection = if (binding == null) ConnectionState(unavailable) else ConnectionState(ConnectionStatus.VERIFIED, binding.name),
                 backups = emptyList(), backupListStale = false, change = null, lastRestore = null, lastSuccessAt = history?.lastSuccessAt,
                 lastAttemptAt = history?.lastAttemptAt, lastRestoredAt = history?.lastRestoredAt,
                 password = if (status) PasswordStatus.READY else PasswordStatus.NOT_CONFIGURED)
@@ -1049,10 +1172,10 @@ class DropboxSync<T : Any> private constructor(
         mutable.update { it.copy(restore = null) }
     }
 
-    private fun catchUpAt(settings: SavedSettings): Long? {
+    private fun catchUpAt(settings: SavedSettings, binding: Binding): Long? {
         val latest = latestScheduleWindow(settings.schedule) ?: return null
         if (latest < settings.selectedAt || latest <= settings.window) return null
-        return maxOf(System.currentTimeMillis(), settings.retryAt)
+        return maxOf(System.currentTimeMillis(), settings.providerRetryAt(binding.account))
     }
 
     private suspend fun clearAuthorization() {
@@ -1136,9 +1259,11 @@ class DropboxSync<T : Any> private constructor(
                     } catch (error: CancellationException) {
                         throw error
                     } catch (error: SyncException) {
-                        if (error.error == SyncError.AUTHORIZATION_REQUIRED) {
-                            scheduler.cancelAll()
-                            mutable.update { it.copy(connection = ConnectionState(ConnectionStatus.REAUTHORIZATION_REQUIRED)) }
+                        if (error.error == SyncError.AUTHORIZATION_REQUIRED) synchronized(connectionPublication) {
+                            if (token == epoch.get() && operations.options.isAuthorized()) {
+                                scheduler.cancelAll()
+                                publishConnection(null, ConnectionStatus.REAUTHORIZATION_REQUIRED)
+                            }
                         }
                         failure(error, reflectPasswordFailure).also { outcome = it }
                     } catch (error: Exception) {
@@ -1243,6 +1368,22 @@ class DropboxSync<T : Any> private constructor(
             demonstrationRemote: BackupRemote? = null,
             previousNames: PreviousBackupNaming? = null,
             startConnectionRefresh: Boolean = true,
+        ): DropboxSync<T> = initializeWithEnvironment(context, config, adapter, DropboxSyncEnvironment(),
+            passwordPolicy, weakPasswordTerms, preferencePolicy, legacy, demonstrationRemote, previousNames, startConnectionRefresh)
+
+        @Synchronized
+        internal fun <T : Any> initializeWithEnvironment(
+            context: Context,
+            config: DropboxSyncConfig,
+            adapter: BackupDataAdapter<T>,
+            environment: DropboxSyncEnvironment,
+            passwordPolicy: PasswordPolicy = PasswordPolicy(),
+            weakPasswordTerms: Set<String> = emptySet(),
+            preferencePolicy: BackupPreferencePolicy = BackupPreferencePolicy(),
+            legacy: LegacyStorageMapping? = null,
+            demonstrationRemote: BackupRemote? = null,
+            previousNames: PreviousBackupNaming? = null,
+            startConnectionRefresh: Boolean = true,
         ): DropboxSync<T> {
             passwordPolicy.checkCompatibility(config.minimumPasswordLength)
             val terms = java.util.Collections.unmodifiableSet(LinkedHashSet(weakPasswordTerms))
@@ -1259,15 +1400,9 @@ class DropboxSync<T : Any> private constructor(
                 config.dropboxDirectory, previousNames.prefix, previousNames.extension).joinToString("\u0000"))
             val worker = sha256("work-v2/" + workId)
             return DropboxSync(app, config, adapter, legacy, demonstrationRemote, worker, identityId,
-                datasetId, priorScope, previousNames, preferencePolicy, passwordPolicy, terms).also {
+                datasetId, priorScope, previousNames, preferencePolicy, passwordPolicy, terms, environment).also {
                 instances[worker] = it
-                if (startConnectionRefresh) it.scope.launch {
-                    // A valid cold-start worker may have reserved the engine first.
-                    // Publish the connection when it releases that reservation.
-                    while ((it.refreshConnection() as? SyncResult.Failure)?.error == SyncError.BUSY) {
-                        it.operationState.first { operation -> operation?.active != true && operation?.canCancel != true }
-                    }
-                }
+                if (startConnectionRefresh) it.recoverColdConnection()
             }
         }
 

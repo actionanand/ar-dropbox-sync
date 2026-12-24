@@ -780,10 +780,11 @@ fun DropboxConnectionControls(
     val connected = state.status == ConnectionStatus.VERIFIED
     if (connected) Text(state.accountName ?: label(R.string.ar_dropbox_unknown_account))
     if (state.status == ConnectionStatus.AUTHORIZING) Text(label(R.string.ar_dropbox_authorizing))
+    if (state.status == ConnectionStatus.UNVERIFIED) Text(label(R.string.ar_dropbox_unverified))
     Button(onConnect, enabled = !busy && state.status != ConnectionStatus.AUTHORIZING) {
         Text(label(if (connected) R.string.ar_dropbox_switch else R.string.ar_dropbox_connect))
     }
-    if (connected || state.status == ConnectionStatus.REAUTHORIZATION_REQUIRED) {
+    if (connected || state.status in setOf(ConnectionStatus.UNVERIFIED, ConnectionStatus.REAUTHORIZATION_REQUIRED)) {
         TextButton(onDisconnect) { Text(label(R.string.ar_dropbox_disconnect)) }
     }
 }

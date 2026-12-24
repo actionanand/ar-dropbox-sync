@@ -74,7 +74,7 @@ sync.configureOperations(BackupOperationOptions(
 
 Daily, weekly, and queued work use WorkManager, with network constraints and bounded backoff. A retry keeps the operation ID of its WorkRequest UUID and schedule window, and releases the worker while it waits. A different WorkRequest or a later window gets its own operation ID. The waiting status and its notification end when WorkManager stops or removes the request, the window expires, the retry budget runs out, or eligible work supersedes the wait.
 
-Cancelling a waiting notification stops that exact retry. A possible remote commit remains eligible for verification. Any retransmission of a deliberately cancelled prepared upload requires an explicit user decision. Later schedule windows remain active. User-initiated foreground transfers stop on interruption and use explicit safe retry through the existing journal when automatic recovery is unavailable. File-backed uploads retain prepared bytes, confirmed offsets, and recovery receipts where available. A process restart discards in-memory handles and temporary passwords. Restore previews and confirmations must be rebuilt after a process restart.
+Cancelling a waiting notification stops that exact retry. A possible remote commit remains eligible for verification. Any retransmission of a deliberately cancelled prepared upload requires an explicit user decision. Later schedule windows remain active. User-initiated foreground transfers stop on interruption and use explicit safe retry through the existing journal when automatic recovery is unavailable. The production Dropbox transport retains the exact stored payload for both byte-array and file-backed adapters before recording the upload receipt. Protected backups retain the prepared encrypted payload. Verified completion or explicit abandonment removes the retained source. A process restart discards in-memory handles and temporary passwords. Restore previews and confirmations must be rebuilt after a process restart.
 
 | Network policy | Behavior |
 | --- | --- |
@@ -95,7 +95,7 @@ Cancellation is scoped to the operation ID and current verified connection. A tr
 
 ## Capacity and progress
 
-Dropbox uses a single upload for stored files up to 128 MiB and session uploads above that threshold. Session chunks are 8 MiB. Session progress reflects cumulative verified offset, while download reports bytes written. Preparation, compression, encryption, validation and verification use indeterminate indicators when work units are unknown. Compression can move a large logical payload below the session threshold.
+Dropbox uses a single upload for stored files up to 128 MiB and session uploads above that threshold. Recovery checks for an existing remote commit before retransmission. Single uploads that need retransmission restart at byte zero using the retained payload. Session uploads use 8 MiB chunks and resume at the confirmed offset while the session remains valid. Session progress reflects that cumulative offset, while download reports bytes written. Preparation, compression, encryption, validation and verification use indeterminate indicators when work units are unknown. Compression can move a large logical payload below the session threshold.
 
 | Limit | Applies to |
 | --- | --- |

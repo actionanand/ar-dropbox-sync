@@ -1,6 +1,6 @@
 package com.actionanand.ar.dropboxsync
 
-enum class ConnectionStatus { DISCONNECTED, AUTHORIZING, VERIFIED, REAUTHORIZATION_REQUIRED }
+enum class ConnectionStatus { DISCONNECTED, AUTHORIZING, VERIFIED, REAUTHORIZATION_REQUIRED, UNVERIFIED }
 enum class PasswordStatus { NOT_CONFIGURED, READY, REQUIRED, ENCRYPTION_PENDING, ROTATION_PENDING }
 
 data class ConnectionState(val status: ConnectionStatus = ConnectionStatus.DISCONNECTED, val accountName: String? = null)
