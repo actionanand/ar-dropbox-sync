@@ -23,7 +23,7 @@ Background transfer presentation, notification preferences and authorization use
 | `passwordProtectionEnabled` | False. Set true for password setup and rotation. Previously configured password protection and explicit encrypted restore remain supported. |
 | `defaultLanguage` | `DropboxLanguage.ENGLISH`; used only when the primary host locale is unsupported. |
 | `minimumPasswordLength` | Legacy optional minimum for new passwords, measured in UTF-16 code units. When a `PasswordPolicy` is supplied, both configurations apply. |
-| `initialSchedule` | Manual, 03:00 local time, Sunday, any connected network. Saved user choices take precedence on subsequent starts. |
+| `initialSchedule` | Manual, 03:00 local time, Sunday, and any Android-validated default network. Alternatives include metered only, unmetered only, and Wi-Fi only. Saved user choices take precedence on subsequent starts. |
 | `storageNamespace` | `default`. Use a stable unique namespace per instance. |
 | `legacy` | Optional `LegacyStorageMapping` passed to initialization for in-place migration. |
 | `demonstrationRemote` | Optional injected transport, isolated from live credentials and scope. Intended for testing and demonstration. |

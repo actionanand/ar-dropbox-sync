@@ -1,5 +1,64 @@
 # Validation history
 
+## 1.5.0 background transfer hardening
+
+Reviewed base `64b4fd9dd1e7c9f231bdb56f0dc39eff58853eb7`. Candidate source `72de3aeee034e23011842be3a8c2808d2f4df01e`. The tracked change list is available with `git diff --name-status 64b4fd9..72de3ae`.
+
+| Area | Change |
+| --- | --- |
+| Cloud execution | Observe Android-validated default network capabilities. Support connected, metered, unmetered, and Wi-Fi policies. Keep the checkpointed file transfer and verification paths. |
+| Scheduled work | Bind notification cancellation to independently verified worker ownership, including before the UI publishes the connection. Keep operation identity across retries in the same work window and persist deliberate cancellation. Preserve later schedule windows. |
+| Restore and credentials | Track detached password setup, unlock, and explicit discovery. Keep unconsumed reports scoped to the verified connection. Invalidate idle restore and reset reviews when the host revokes authorization. |
+| Compose and notifications | Use Material dropdowns for network, frequency, and weekday. Add opt-in permission controls with localized explanation and host drawable support. The permission flow adds an Activity Compose dependency to the Compose module only. |
+| Compression | Retain default-on cloud and manual compression, explicit opt-out, and the existing wire formats. |
+
+The focused intermediate API 35 run opened Android's real permission dialog, but the test could not locate its denial button on the Google system image. The test selector was updated to recognize both permission-controller resource packages. The same focused run passed the first-password detached upload and the two schedule dropdown tests. The native fixture cancelled an actual notification before visible connection publication. Revoking its test permission in teardown killed the instrumented process, so the fixture now leaves the granted permission in its isolated package for the rest of that run.
+
+An intermediate lint invocation failed inside the AndroidX Kotlin detector. The next isolated build passed lint with all checks enabled. The intermediate artifact audit also identified that the scheduled-worker change replaced the old two-argument JVM descriptor. The candidate restores that entry point and delegates to the new worker path. An intermediate native run rejected the reset-review fixture because its backup was outside the permitted deletion scope. The fixture now opts into managed-directory retention for its dedicated synthetic folder. The production safeguard is unchanged.
+
+LocalTell remains dependent on the published version in its ordinary checkout. The isolated verification uses a dependency-only version change. Confirmed restores still use the foreground API by default. A protected consumer choosing detached confirmed restores must opt in with `allowBackgroundRestore`, provide its current session through `isAuthorized`, call `interruptBackgroundOperation()` on revocation, and check authorization inside the adapter's transaction.
+
+### Verified artifacts and host checks
+
+All 40 entries in `.gradle/release150-SHA256SUMS` verified. The LF manifest SHA-256 is `2e1c8a8829f64c9f9fef0f1f752a251e6ed23fb5d9c1859b2ae1068db2bef6a5`. The two isolated repositories contain matching internal coordinates and versions. Each set of source archives contains 37 Kotlin files that match the pinned Git source byte for byte.
+
+| Binary | Central-coordinate SHA-256 | JitPack-coordinate SHA-256 |
+| --- | --- | --- |
+| `sync-core` | `0c9b0076c5650a34bcf219f67023a8d387fc1285c2fc526de7e56b88077ba02c` | `fa72aa59a0af6edb1dfd6e59752c9f0d21eb15a1437fce3160259fb37094a125` |
+| `sync-crypto` | `3911dc784fb2b48b9fbc58464b11777eb2cb653b1d3cb7341afc357322065860` | `f9d1215dcb6f8a14082eabe0f0187c8803eddee95e90cf73b6a00224608777c0` |
+| `dropbox-sync` | `4fe083c51cd9040599aa0748489434d4ab448021fc2961d0c8eb27341036c2c0` | `4fe083c51cd9040599aa0748489434d4ab448021fc2961d0c8eb27341036c2c0` |
+| `dropbox-sync-compose` | `bf78c5890a4807b689a7bae64866ef20ff74469142e369b089ce76a03b412a46` | `bf78c5890a4807b689a7bae64866ef20ff74469142e369b089ce76a03b412a46` |
+
+All 105 JVM tests passed from the artifact pin, and all 11 large-backup JVM tests passed at a 96 MiB heap. Test-only commit `cde2e870750b0f4e792e2ec95e9332dd341193e2` added two passing JVM checks for the Dropbox retry delay and connection-loss mapping. The library build passed lint, debug assembly, and minified release assembly. The sample independently built debug and minified release APKs using both isolated coordinate groups. All four Kotlin README examples compiled in the sample module. The published 1.4.1 ABI comparison retained 298 public JVM descriptors across 20 classes. Precompiled Java and Kotlin 1.4.1 consumers ran against the staged binaries. The Kotlin configuration consumer observed default-on compression and retained explicit opt-out. Linux Node ARDS v2 and v3 vectors matched the earlier outputs. English, Tamil and Sanskrit each contain 175 Compose strings. Dokka generated its documentation archives with external package-list warnings.
+
+The controlled upload-session test uses a compressed stored file above 128 MiB. It drops an append response, resumes from the confirmed checkpoint, validates cumulative 8 MiB progress, and compares the final Dropbox content hash. The file-backed recovery tests also verify that preventing retransmission leaves prepared bytes available for explicit recovery. Validated connectivity, metered Wi-Fi, unmetered Wi-Fi, and a Wi-Fi-to-cellular switch are covered by the capability policy tests. These tests do not make live Dropbox HTTP requests.
+
+The isolated LocalTell source is `d71424760ab61d9b704085525f183979977ab8a9`. Its debug and release classpaths resolved the four Central-coordinate hashes above. LocalTell passed 312 JVM tests and 54 Python tests. The existing Windows symlink fixture was skipped. Lint, debug, minified APK and AAB builds passed. The debug APK, `.gradle/release150-validation/LocalTell-1.5.0-encrypted-debug.apk`, has SHA-256 `f216c832e49979d63a06e402b8880b41e298dc984df7ef2aae1ceda93464b26d`. It retains the `.debug` application ID, versionName 1.0.38-debug, versionCode 48 and isolated encrypted Dropbox test directory. The APK uses an offline placeholder App Key.
+
+The isolated Capacitor 8.7.1 build resolved the three headless Central-coordinate hashes above. Its debug runtime dependency report contains no Compose modules. Its debug and instrumentation APK builds passed. The fixture uses the independent native adapter and the previously isolated Linux-installed Capacitor dependency.
+
+| Device suite | API 26 passed | API 35 passed |
+| --- | ---: | ---: |
+| Native Android | 23 | 23 |
+| Sample Android | 42, 1 skipped | 43 |
+| LocalTell | 21 | 21 |
+| Sample manual backup and restore with Android offline and notification permission denied | — | 1 |
+| LocalTell offline production manual restore screen | 1 | — |
+| Android data-sync timeout at a shortened platform limit | — | 1 |
+| Headless Capacitor | — | 2 |
+
+The first full API 35 sample run passed 42 of 43. The document-provider fixture expected raw JSON for an export that now correctly uses ARGZ. Fixture-only commit `f7bf4afa436f056252e729604f617b9aac1b8647` verifies the stored format and decodes the payload through the same manual backup manager. It leaves the pinned production source and all staged artifacts unchanged. The corrected sample instrumentation APK has SHA-256 `0db1435653e7b3c85bb60115058297f5c8c7eece9dc70d7c52e63b57f5de4a67`. The full API 35 rerun passed in 558.194 seconds.
+
+The API 26 sample skipped the runtime notification permission test because Android exposes that permission starting at API 33. The compatible API 26 debug upgrade installed versionCode 48 over versionCode 47 without clearing app data. The package kept its first-install timestamp and the saved manual credential remained usable. Android reported no default network before and after the separate production manual restore screen test.
+
+The first Capacitor run passed WebView recreation and completion after the Activity closed. The large-file fixture retained 135,307,605 stored bytes and failed its older assertion that stored and logical sizes were equal. The corrected isolated fixture verifies the stored size and Dropbox content hash independently, then checks the decoded size and fingerprint through the native adapter. The full rerun passed both tests with Android notification permission denied. The Maven binaries are identical across the two fixture builds. Android separately logged a real `dataSync` timeout at the temporary five-second setting. The service stopped, the application process survived, and the platform setting was restored.
+
+The full device logs are `.gradle/release150-*-api26.log` and `.gradle/release150-*-api35.log`. The corrected API 35 sample and Capacitor runs use the `rerun` filenames. The existing Android CI workflow includes the native and sample instrumentation suites and the JVM regressions. Git whitespace validation passed.
+
+### Release gates
+
+Live Dropbox transfers and a representative production-signed consumer upgrade remain separate release checks. The local SDK has API 26 and API 35 emulator images. Runtime behavior on API 33, 34, and 36 remains outside this local matrix. Wi-Fi-to-cellular and captive-network eligibility were exercised through controlled capability values. A physical network handoff during live HTTPS upload or restore download, and sustained execution subject to the Android 16 quotas, remain unverified.
+
 ## 1.5.0 compression default follow-up
 
 New Dropbox and manual backups now use compression when the caller omits `compressionEnabled`. Explicit opt-out is covered by the fixed-filename Dropbox assertion and the manual writer's format matrix. The Dropbox default regression also checks that changing only the write flag leaves the existing snapshot current. The manual device regression checks the stored format and restore for both default protected and default plaintext writes.

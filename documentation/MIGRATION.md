@@ -6,7 +6,7 @@ New Dropbox and offline manual backups default to compression. Existing consumer
 
 Restore still recognizes raw files, ARGZ and ARDS v1–v3. Changing the write flag alone leaves unchanged snapshots and backup history in place. A prepared upload retains its original bytes when it resumes. [Format support](BACKUP-PROTOCOL.md)
 
-`BackupNetwork.METERED` is appended after the three existing values. Persisted schedule names continue to work. An exhaustive source `when` over `BackupNetwork` needs the new branch when recompiled. Code compiled against an earlier release should avoid receiving `METERED` until its network switch is updated. The default `CONNECTED` policy now requires Android-validated internet. Notification permission remains host-managed by default. Protected hosts should invalidate prepared reviews on lock, logout, PIN change, or dataset replacement. [Background integration](BACKGROUND-OPERATIONS.md)
+`BackupNetwork.METERED` is appended after the three existing values. Persisted schedule names continue to work. An exhaustive source `when` over `BackupNetwork` needs the new branch when recompiled. Code compiled against an earlier release should avoid receiving `METERED` until its network switch is updated. Custom operation observers should also handle `INTERRUPTED` and `DISCOVERY`. The default `CONNECTED` policy now requires Android-validated internet. Notification permission remains host-managed by default. Protected hosts should invalidate prepared reviews on lock, logout, PIN change, or dataset replacement. [Background integration](BACKGROUND-OPERATIONS.md)
 
 ## Upgrading to the 1.3.0 candidate
 
