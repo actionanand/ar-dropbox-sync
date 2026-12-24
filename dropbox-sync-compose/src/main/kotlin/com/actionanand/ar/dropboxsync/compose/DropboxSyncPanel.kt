@@ -95,7 +95,7 @@ private fun DropboxSyncPanelContent(
     var disconnect by remember { mutableStateOf(false) }
     var schedule by remember(generation, state.connection, state.enabled) { mutableStateOf<BackupSchedule?>(null) }
     val locale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
-    var explicitSync by remember { mutableStateOf(false) }
+    var explicitSync by remember(generation) { mutableStateOf(false) }
     var visibleTicketId by rememberSaveable(generation) { mutableStateOf<String?>(null) }
     var emptyReviewId by rememberSaveable(generation) { mutableStateOf<String?>(null) }
     var restoreNotice by remember(generation) { mutableStateOf<RestoreReport?>(null) }
@@ -104,10 +104,10 @@ private fun DropboxSyncPanelContent(
     var passwordAction by remember(generation, state.connection, state.enabled) { mutableStateOf<PasswordAction?>(null) }
     var syncAfterUnlock by remember(generation, state.connection, state.enabled) { mutableStateOf<Boolean?>(null) }
     var unlockRevision by remember(generation) { mutableStateOf<BackupFile?>(null) }
-    var discovering by remember { mutableStateOf(false) }
-    var preparingReview by remember { mutableStateOf(false) }
+    var discovering by remember(generation) { mutableStateOf(false) }
+    var preparingReview by remember(generation) { mutableStateOf(false) }
     var discoveryFailure by remember(generation) { mutableStateOf<SyncDiagnostic?>(null) }
-    var passwordSubmitting by remember { mutableStateOf(false) }
+    var passwordSubmitting by remember(generation) { mutableStateOf(false) }
     var passwordFailure by remember(passwordAction) { mutableStateOf<SyncError?>(null) }
     var restoreInitialFailure by remember { mutableStateOf<SyncError?>(null) }
     var resetReview by remember(generation, state.connection, state.enabled) { mutableStateOf<PasswordResetReview?>(null) }
@@ -289,9 +289,15 @@ private fun DropboxSyncPanelContent(
         }
     }
 
-    // A busy transition belongs to the discovery itself and must never cancel its preview.
-    LaunchedEffect(state.enabled, generation, state.connection.status, resetPending, lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { discover() }
+    // Connection state and its generation are collected separately. Start from
+    // the coherent pair so the second emission cannot cancel its own discovery.
+    val discoveryGeneration = generation.takeIf {
+        state.enabled && state.connection.status == ConnectionStatus.VERIFIED && !resetPending
+    }
+    LaunchedEffect(discoveryGeneration, lifecycle) {
+        if (discoveryGeneration != null) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            if (currentConnection(discoveryGeneration)) discover()
+        }
     }
     val review = state.change?.takeIf { !resetPending &&
         (it.decision == SyncDecision.RESTORE_AVAILABLE || it.decision == SyncDecision.CONFLICT) }
