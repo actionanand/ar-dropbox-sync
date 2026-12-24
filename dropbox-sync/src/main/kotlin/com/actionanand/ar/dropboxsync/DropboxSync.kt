@@ -170,7 +170,7 @@ class DropboxSync<T : Any> private constructor(
             }
             checkNetwork(settings.schedule.network)
             try {
-                respectingProviderBackoff(current) { if (!imported) verifiedClient(current) }
+                respectingProviderBackoff(current) { if (!imported) verifiedClient(current, it) }
             } catch (error: SyncException) {
                 active()
                 if (!operations.options.isAuthorized() || identity.binding()?.generation != current.generation)
@@ -323,8 +323,12 @@ class DropboxSync<T : Any> private constructor(
             clearAuthorization()
             scheduler.cancelAll()
             publishConnection(null)
-            binding?.credential?.let {
-                provider { client(it).auth().tokenRevoke() }
+            val credential = binding?.credential
+            if (binding != null && credential != null) {
+                val backoff = ProviderBackoff(binding.account)
+                if (backoff.remaining() == 0L) {
+                    provider(backoff::recordRetryAfter) { client(credential).auth().tokenRevoke() }
+                }
             }
         }
     }
@@ -637,15 +641,16 @@ class DropboxSync<T : Any> private constructor(
     suspend fun reviewPasswordReset(): SyncResult<PasswordResetReview> = operation(reflectPasswordFailure = false) { active ->
         val reviewedEpoch = epoch.get()
         if (!operations.options.isAuthorized()) fail(SyncError.SESSION_CHANGED)
-        val (binding, engine) = passwordResetEngine(active)
-        resetReview = null
-        if (store.rotationPending(binding.account)) fail(SyncError.PENDING_UPLOAD)
-        val review = engine.reviewPasswordReset(store.passwordReset(binding.account))
-        active()
-        if (epoch.get() != reviewedEpoch) fail(SyncError.SESSION_CHANGED)
-        PasswordResetReview(binding.name, binding.generation, review).also {
-            resetReview = it
-            resetReviewEpoch = reviewedEpoch
+        withPasswordResetEngine(active) { binding, engine ->
+            resetReview = null
+            if (store.rotationPending(binding.account)) fail(SyncError.PENDING_UPLOAD)
+            val review = engine.reviewPasswordReset(store.passwordReset(binding.account))
+            active()
+            if (epoch.get() != reviewedEpoch) fail(SyncError.SESSION_CHANGED)
+            PasswordResetReview(binding.name, binding.generation, review).also {
+                resetReview = it
+                resetReviewEpoch = reviewedEpoch
+            }
         }
     }
 
@@ -657,41 +662,42 @@ class DropboxSync<T : Any> private constructor(
     suspend fun confirmPasswordReset(
         review: PasswordResetReview, password: CharArray? = null, confirmation: CharArray? = null,
     ): SyncResult<PasswordResetOutcome> = operation(reflectPasswordFailure = false, type = BackupOperationType.PASSWORD_RESET) { active ->
-        val (binding, engine) = passwordResetEngine(active)
-        if (review !== resetReview || review.generation != binding.generation || resetReviewEpoch != epoch.get())
-            fail(SyncError.INVALID_SELECTION)
-        val account = binding.account
-        val previous = store.passwordReset(account)
-        if (store.rotationPending(account) || store.journal(account).read().pending != null) fail(SyncError.PENDING_UPLOAD)
-        if (engine.list() != review.state.reviewed) fail(SyncError.REMOTE_CHANGED)
-        if (previous == null) {
-            if (password == null || confirmation == null) fail(SyncError.PASSWORD_POLICY)
-            validatePassword(password, confirmation)
-            store.saveResetPassword(account, password)
-        } else if (password != null || confirmation != null) {
-            fail(SyncError.INVALID_SELECTION)
+        withPasswordResetEngine(active) { binding, engine ->
+            if (review !== resetReview || review.generation != binding.generation || resetReviewEpoch != epoch.get())
+                fail(SyncError.INVALID_SELECTION)
+            val account = binding.account
+            val previous = store.passwordReset(account)
+            if (store.rotationPending(account) || store.journal(account).read().pending != null) fail(SyncError.PENDING_UPLOAD)
+            if (engine.list() != review.state.reviewed) fail(SyncError.REMOTE_CHANGED)
+            if (previous == null) {
+                if (password == null || confirmation == null) fail(SyncError.PASSWORD_POLICY)
+                validatePassword(password, confirmation)
+                store.saveResetPassword(account, password)
+            } else if (password != null || confirmation != null) {
+                fail(SyncError.INVALID_SELECTION)
+            }
+            active()
+            resetReview = null
+            store.savePasswordReset(account, review.state)
+            resetting.value = true
+            runPasswordReset(binding, engine, review.state, active)
         }
-        active()
-        resetReview = null
-        store.savePasswordReset(account, review.state)
-        resetting.value = true
-        runPasswordReset(binding, engine, review.state, active)
     }
 
     /** Retry only the already-confirmed reset. A changed file list requires a new review. */
     suspend fun resumePasswordReset(): SyncResult<PasswordResetOutcome> = operation(reflectPasswordFailure = false, type = BackupOperationType.PASSWORD_RESET) { active ->
-        val (binding, engine) = passwordResetEngine(active)
-        val state = store.passwordReset(binding.account) ?: fail(SyncError.INVALID_SELECTION)
-        resetReview = null
-        runPasswordReset(binding, engine, state, active)
+        withPasswordResetEngine(active) { binding, engine ->
+            val state = store.passwordReset(binding.account) ?: fail(SyncError.INVALID_SELECTION)
+            resetReview = null
+            runPasswordReset(binding, engine, state, active)
+        }
     }
 
-    private fun passwordResetEngine(active: () -> Unit): Pair<Binding, BackupEngine<T>> {
+    private suspend fun <R> withPasswordResetEngine(active: () -> Unit, block: suspend (Binding, BackupEngine<T>) -> R): R {
         val preferences = requireEnabled()
         if (!config.passwordProtectionEnabled) fail(SyncError.DISABLED)
         val binding = identity.binding() ?: fail(SyncError.DISCONNECTED)
-        checkNetwork(preferences.schedule.network)
-        return binding to engine(binding, active, preferences.schedule.network)
+        return withProviderEngine(binding, active, preferences.schedule.network) { block(binding, it) }
     }
 
     private suspend fun runPasswordReset(
@@ -776,8 +782,7 @@ class DropboxSync<T : Any> private constructor(
             store.savePassword(binding.account, next, pending = true)
             publishPassword(binding)
             if (preferences.schedule.frequency == BackupFrequency.OFF) fail(SyncError.PENDING_UPLOAD)
-            checkNetwork(preferences.schedule.network)
-            runSync(binding, engine(binding, active, preferences.schedule.network), force = true)
+            withProviderEngine(binding, active, preferences.schedule.network) { runSync(binding, it, force = true) }
         }
 
     internal suspend fun performWork(generation: String, automatic: Boolean): SyncResult<Unit> =
@@ -862,9 +867,7 @@ class DropboxSync<T : Any> private constructor(
         }
         try {
             workerActive()
-            checkNetwork(settings.schedule.network)
-            val result = respectingProviderBackoff(binding) {
-                val engine = engine(binding, workerActive, settings.schedule.network)
+            val result = withProviderEngine(binding, workerActive, settings.schedule.network) { engine ->
                 engine.mayResumePendingUpload = { pending ->
                     workerCancellations.getString("upload-${binding.account}", null) != cancelledUploadKey(pending)
                 }
@@ -945,23 +948,39 @@ class DropboxSync<T : Any> private constructor(
             if (backupPasswordMissing(binding)) fail(SyncError.SETUP_REQUIRED)
             checkNetwork(settings.schedule.network)
             if (chooseLocal != null && state.value.change?.conflict !== chooseLocal) fail(SyncError.INVALID_SELECTION)
-            respectingProviderBackoff(binding) {
-                runSync(binding, engine(binding, active, settings.schedule.network), chooseLocal, force)
-            }
+            withProviderEngine(binding, active, settings.schedule.network) { runSync(binding, it, chooseLocal, force) }
         }
 
-    private inline fun <R> respectingProviderBackoff(binding: Binding, action: () -> R): R {
-        val remaining = settings().providerRetryAt(binding.account) - environment.now()
-        if (remaining > 0) throw SyncException(SyncError.RATE_LIMITED, remaining)
+    private inner class ProviderBackoff(private val account: String) {
+        private var deadline = settings().providerRetryAt(account)
+
+        fun remaining(): Long = (deadline - environment.now()).coerceAtLeast(0L)
+
+        fun check() {
+            val remaining = remaining()
+            if (remaining > 0) throw SyncException(SyncError.RATE_LIMITED, remaining)
+        }
+
+        fun recordRetryAfter(delay: Long): Long {
+            val receivedAt = environment.now()
+            val current = settings()
+            val next = current.withProviderDelay(account, receivedAt, delay)
+            if (next != current) writeSettings(next)
+            deadline = next.retryAt
+            return deadline - receivedAt
+        }
+    }
+
+    private inline fun <R> respectingProviderBackoff(binding: Binding, action: (ProviderBackoff) -> R): R {
+        val backoff = ProviderBackoff(binding.account)
+        backoff.check()
+        // The SDK boundary records retry-after before an engine catch can consume it.
+        if (demonstration == null) return action(backoff)
         try {
-            return action()
+            return action(backoff)
         } catch (error: SyncException) {
             if (error.error == SyncError.RATE_LIMITED && error.retryAfterMillis != null) {
-                val receivedAt = environment.now()
-                val current = settings()
-                val next = current.withProviderDelay(binding.account, receivedAt, requireNotNull(error.retryAfterMillis))
-                if (next != current) writeSettings(next)
-                throw SyncException(error.error, next.retryAt - receivedAt)
+                throw SyncException(error.error, backoff.recordRetryAfter(requireNotNull(error.retryAfterMillis)))
             }
             throw error
         }
@@ -975,14 +994,19 @@ class DropboxSync<T : Any> private constructor(
         requireEnabled()
         val binding = identity.binding() ?: fail(SyncError.DISCONNECTED)
         requireNoPasswordReset(binding)
-        val network = settings().schedule.network
-        checkNetwork(network)
-        block(binding, engine(binding, active, network))
+        withProviderEngine(binding, active, settings().schedule.network) { block(binding, it) }
     }
 
-    private fun engine(binding: Binding, active: () -> Unit, network: BackupNetwork): BackupEngine<T> {
+    private inline fun <R> withProviderEngine(
+        binding: Binding, noinline active: () -> Unit, network: BackupNetwork, block: (BackupEngine<T>) -> R,
+    ): R {
+        checkNetwork(network)
+        return respectingProviderBackoff(binding) { backoff -> block(engine(binding, active, network, backoff)) }
+    }
+
+    private fun engine(binding: Binding, active: () -> Unit, network: BackupNetwork, backoff: ProviderBackoff): BackupEngine<T> {
         val operation = engineOperation
-        val client = verifiedClient(binding)
+        val client = verifiedClient(binding, backoff)
         active()
         val preferences = readBackupPreferences()
         val effective = config.copy(maxBackupBytes = preferences.maxBackupBytes, retentionCount = preferences.retentionCount)
@@ -996,7 +1020,8 @@ class DropboxSync<T : Any> private constructor(
                 operations.phase(operation, it.stage, it)
             },
             recoveryDirectory = java.io.File(context.noBackupFilesDir, "ar-upload-" + sha256(datasetScope + binding.account)),
-            recoveryStore = store, account = binding.account),
+            recoveryStore = store, account = binding.account,
+            checkBackoff = backoff::check, recordRetryAfter = backoff::recordRetryAfter),
             store.journal(binding.account), AndroidProtection(protectionLimit), active) { stage ->
             mutable.update { it.copy(stage = stage) }
             operations.phase(operation, stage)
@@ -1102,11 +1127,11 @@ class DropboxSync<T : Any> private constructor(
         mutable.update { it.copy(password = status) }
     }
 
-    private fun verifiedClient(binding: Binding): DbxClientV2? {
+    private fun verifiedClient(binding: Binding, backoff: ProviderBackoff): DbxClientV2? {
         if (demonstration != null) return null
         val credential = binding.credential ?: fail(SyncError.AUTHORIZATION_REQUIRED)
         val client = client(credential)
-        val account = provider { client.users().currentAccount }
+        val account = provider(backoff::recordRetryAfter) { client.users().currentAccount }
         if (sha256(account.accountId) != binding.account) fail(SyncError.SESSION_CHANGED)
         return client
     }

@@ -20,9 +20,13 @@ internal class RecoveryProviderFixture : HttpRequestor() {
     var accountCalls = 0
     var listCalls = 0
     var sessionCalls = 0
+    var downloadCalls = 0
+    var revokeCalls = 0
     var account = "dbid:fixture-account".padEnd(40, '0')
     var onAccount: (() -> Response?)? = null
+    var onList: (() -> Response?)? = null
     var onUpload: (() -> Response?)? = null
+    var onDownload: (() -> Response?)? = null
 
     fun client() = DbxClientV2(DbxRequestConfig.newBuilder("ar-recovery-test").withHttpRequestor(this).build(), "fixture")
 
@@ -72,10 +76,13 @@ internal class RecoveryProviderFixture : HttpRequestor() {
                 .put("account_type", JSONObject().put(".tag", "basic"))
                 .put("root_info", JSONObject().put(".tag", "user").put("root_namespace_id", "1").put("home_namespace_id", "1")))
         }
-        "auth/token/revoke" -> Response(200, "null".byteInputStream(), emptyMap())
+        "auth/token/revoke" -> {
+            revokeCalls++
+            Response(200, "null".byteInputStream(), emptyMap())
+        }
         "files/list_folder" -> {
             listCalls++
-            json(JSONObject().put("entries", JSONArray(files.values.map { it.metadata }))
+            onList?.invoke() ?: json(JSONObject().put("entries", JSONArray(files.values.map { it.metadata }))
                 .put("cursor", "fixture-cursor").put("has_more", false))
         }
         "files/get_metadata" -> json(files.values.single { it.metadata.getString("id") == arguments.getString("path") }.metadata)
@@ -91,8 +98,11 @@ internal class RecoveryProviderFixture : HttpRequestor() {
             }
         }
         "files/download" -> {
-            val entry = files.values.single { "rev:" + it.metadata.getString("rev") == arguments.getString("path") }
-            Response(200, entry.bytes.inputStream(), mapOf("dropbox-api-result" to listOf(entry.metadata.toString())))
+            downloadCalls++
+            onDownload?.invoke() ?: run {
+                val entry = files.values.single { "rev:" + it.metadata.getString("rev") == arguments.getString("path") }
+                Response(200, entry.bytes.inputStream(), mapOf("dropbox-api-result" to listOf(entry.metadata.toString())))
+            }
         }
         else -> {
             if (route.startsWith("files/upload_session/")) sessionCalls++

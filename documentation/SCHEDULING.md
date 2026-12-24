@@ -8,6 +8,8 @@ WorkManager persists scheduled work through process death and reboot. Register t
 
 At cold start a saved connection can report `UNVERIFIED` while eligible internet is unavailable. The application-scoped library retries verification when validated connectivity meets the saved network policy, with backoff for transient provider failures. Verification restores the connection state and leaves backup execution to the existing schedule or an explicit action.
 
+The saved account's provider deadline also covers backup listing and discovery, cloud restore, cloud password operations, and recovery requests. A Dropbox retry-after response sets the deadline even if it arrives during an optional listing after a verified backup. Local manual backup and restore, local password management, and disconnect remain available. Disconnect clears the local session and skips remote token revocation during active provider backoff.
+
 Clock and timezone changes cause calendar scheduling to be reevaluated. A new Dropbox account sets a fresh worker generation. Disconnect and disablement invalidate active operations and cancel queued work. A namespaced periodic request targets each next calendar occurrence, with an hourly fallback. Edits during an automatic upload leave the window open for a follow-up. Actual execution times are inexact.
 
 The default preferred time is 03:00 local and the default weekday is Sunday; the default network is CONNECTED. Retention deletion also rechecks the configured network policy. Listing and explicit restore review are read operations, not scheduled upload work.

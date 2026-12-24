@@ -4,6 +4,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.time.ZonedDateTime
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -17,6 +18,191 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ProviderRecoveryLifecycleTest {
+    @Test fun syncDeadlineBlocksCloudOperationsAndLocalBackupCanRestoreOffline() = runBlocking {
+        fixture { f ->
+            val sync = f.open()
+            f.remote.onUpload = { f.throttle(5) }
+            assertEquals(rateLimit(5_000), sync.syncNow())
+            val calls = f.remoteCalls()
+            val pending = f.store.journal(f.binding.account).read().pending
+            assertNotNull(pending)
+            assertEquals(rateLimit(5_000), sync.listBackups())
+            assertEquals(rateLimit(5_000), sync.checkForChanges())
+            assertEquals(rateLimit(5_000), sync.refreshConnection())
+            assertEquals(rateLimit(5_000), sync.manualBackup())
+            assertEquals(rateLimit(5_000), sync.abandonPendingUpload())
+            assertEquals(calls, f.remoteCalls())
+            assertEquals(pending, f.store.journal(f.binding.account).read().pending)
+
+            f.network.value = BackupConnectivity(false, false, false)
+            val manual = ManualBackupPasswordManager(f.context, ManualBackupPasswordConfig(
+                "offline-provider-${UUID.randomUUID()}", 4096, 4096,
+            ))
+            val password = "Offline-Backup8!".toCharArray()
+            try {
+                assertTrue(manual.setPassword(password, password) is ManualBackupResult.Success)
+                val payload = "offline manual backup".encodeToByteArray()
+                val stored = manual.encode(payload) as ManualBackupResult.Success
+                val restored = manual.decodeForRestore(stored.value) as ManualBackupRestoreResult.Success
+                assertArrayEquals(payload, restored.value)
+                assertTrue(sync.disconnect() is SyncResult.Success)
+                assertEquals(ConnectionStatus.DISCONNECTED, sync.state.value.connection.status)
+                assertNull(f.identity.binding())
+                assertEquals(calls, f.remoteCalls())
+                assertEquals(f.time.get() + 5_000, f.store.readSettings()!!.retryAt)
+            } finally { password.fill('\u0000') }
+        }
+    }
+
+    @Test fun listingAndDiscoveryCanEstablishADeadlineAndRestoreKeepsItsTicket() = runBlocking {
+        for (discovery in listOf(false, true)) fixture { f ->
+            val sync = f.open()
+            f.remote.seed("/Backup-fixture.backup", "Historical fixture".encodeToByteArray())
+            val file = (sync.listBackups() as SyncResult.Success).value.single()
+            val ticket = (sync.previewRestore(file) as SyncResult.Success).value
+            f.remote.onList = {
+                f.time.addAndGet(25_000)
+                f.throttle(3)
+            }
+            assertEquals(rateLimit(3_000), if (discovery) sync.checkForChanges() else sync.listBackups())
+            val deadline = f.time.get() + 3_000
+            assertEquals(deadline, f.store.readSettings()!!.retryAt)
+            val calls = f.remoteCalls()
+            f.time.incrementAndGet()
+            assertEquals(rateLimit(2_999), sync.syncNow())
+            assertEquals(rateLimit(2_999), sync.previewRestore(file))
+            assertEquals(rateLimit(2_999), sync.restore(ticket, RestoreMode.REPLACE))
+            assertEquals(ticket, sync.state.value.restore)
+            assertEquals(calls, f.remoteCalls())
+            assertEquals(deadline, f.store.readSettings()!!.retryAt)
+
+            f.time.set(deadline)
+            f.remote.onList = null
+            assertTrue(sync.restore(ticket, RestoreMode.REPLACE) is SyncResult.Success)
+            assertTrue(sync.listBackups() is SyncResult.Success)
+        }
+    }
+
+    @Test fun downloadFailureIsRecordedOnceThroughNestedProviderCalls() = runBlocking {
+        fixture { f ->
+            val sync = f.open()
+            f.remote.seed("/Backup-fixture.backup", "Historical fixture".encodeToByteArray())
+            val file = (sync.listBackups() as SyncResult.Success).value.single()
+            f.remote.onDownload = {
+                f.time.addAndGet(40_000)
+                f.clockReads.set(0)
+                f.throttle(4)
+            }
+            assertEquals(rateLimit(4_000), sync.previewRestore(file))
+            assertEquals(1, f.clockReads.get())
+            val deadline = f.time.get() + 4_000
+            assertEquals(deadline, f.store.readSettings()!!.retryAt)
+            val calls = f.remoteCalls()
+            assertEquals(rateLimit(4_000), sync.listBackups())
+            assertEquals(calls, f.remoteCalls())
+            f.remote.onDownload = null
+            f.time.set(deadline)
+            assertTrue(sync.previewRestore(file) is SyncResult.Success)
+        }
+    }
+
+    @Test fun postCommitListingFailureRegistersTheDeadlineWithoutDowngradingSuccess() = runBlocking {
+        fixture { f ->
+            val sync = f.open()
+            val journal = f.store.journal(f.binding.account)
+            f.remote.onList = {
+                if (journal.read().lastSuccessAt != null) f.throttle(6) else null
+            }
+            val outcome = (sync.syncNow() as SyncResult.Success).value
+            assertNotNull(outcome.uploaded)
+            assertNull(journal.read().pending)
+            assertTrue(sync.state.value.backupListStale)
+            assertEquals(f.time.get() + 6_000, f.store.readSettings()!!.retryAt)
+            val calls = f.remoteCalls()
+            assertEquals(rateLimit(6_000), sync.listBackups())
+            assertEquals(calls, f.remoteCalls())
+        }
+    }
+
+    @Test fun passwordSetupAndRotationRetainTheirRecoveryStateDuringBackoff() = runBlocking {
+        fixture(protected = true) { f ->
+            val sync = f.open()
+            val previous = "Fixture-Previous8!".toCharArray()
+            val next = "Fixture-Replacement9!".toCharArray()
+            try {
+                f.remote.onUpload = { f.throttle(4) }
+                assertEquals(rateLimit(4_000), sync.createBackupPassword(previous, previous))
+                val journal = f.store.journal(f.binding.account)
+                assertNotNull(journal.read().pending)
+                assertArrayEquals(previous, f.store.password(f.binding.account))
+                assertTrue(f.store.encryptionPending(f.binding.account))
+                val setupCalls = f.remoteCalls()
+                assertEquals(rateLimit(4_000), sync.createBackupPassword(previous, previous))
+                assertEquals(setupCalls, f.remoteCalls())
+                f.time.addAndGet(4_000)
+                f.remote.onUpload = null
+                assertTrue(sync.syncNow() is SyncResult.Success)
+                assertNull(journal.read().pending)
+                assertFalse(f.store.encryptionPending(f.binding.account))
+
+                f.remote.onUpload = { f.throttle(7) }
+                assertEquals(rateLimit(7_000), sync.changeBackupPassword(previous, next, next))
+                val pending = journal.read().pending
+                assertTrue(pending!!.rotation)
+                assertArrayEquals(previous, f.store.password(f.binding.account))
+                assertArrayEquals(next, f.store.password(f.binding.account, pending = true))
+                val rotationCalls = f.remoteCalls()
+                assertEquals(rateLimit(7_000), sync.syncNow())
+                assertEquals(rateLimit(7_000), sync.listBackups())
+                assertEquals(rotationCalls, f.remoteCalls())
+                assertEquals(pending, journal.read().pending)
+                f.remote.onUpload = null
+                f.time.addAndGet(7_000)
+                assertTrue(sync.syncNow() is SyncResult.Success)
+                assertNull(journal.read().pending)
+                assertFalse(f.store.rotationPending(f.binding.account))
+                assertArrayEquals(next, f.store.password(f.binding.account))
+            } finally { previous.fill('\u0000'); next.fill('\u0000') }
+        }
+    }
+
+    @Test fun resetReviewAndConfirmedResetShareTheDeadlineAndResumeAfterExpiry() = runBlocking {
+        fixture(protected = true) { f ->
+            val sync = f.open()
+            val password = "Fixture-Recovery8!".toCharArray()
+            try {
+                f.remote.onList = { f.throttle(2) }
+                assertEquals(rateLimit(2_000), sync.reviewPasswordReset())
+                val reviewCalls = f.remoteCalls()
+                assertEquals(rateLimit(2_000), sync.reviewPasswordReset())
+                assertEquals(reviewCalls, f.remoteCalls())
+                assertNull(f.store.passwordReset(f.binding.account))
+                f.remote.onList = null
+                f.time.addAndGet(2_000)
+                val review = (sync.reviewPasswordReset() as SyncResult.Success).value
+
+                f.remote.onUpload = { f.throttle(8) }
+                assertEquals(rateLimit(8_000), sync.confirmPasswordReset(review, password, password))
+                val reset = f.store.passwordReset(f.binding.account)
+                assertNotNull(reset?.attempted)
+                assertTrue(sync.passwordResetPending.value)
+                assertNull(f.store.password(f.binding.account))
+                assertArrayEquals(password, f.store.resetPassword(f.binding.account))
+                val resetCalls = f.remoteCalls()
+                assertEquals(rateLimit(8_000), sync.resumePasswordReset())
+                assertEquals(resetCalls, f.remoteCalls())
+                assertEquals(reset, f.store.passwordReset(f.binding.account))
+                f.remote.onUpload = null
+                f.time.addAndGet(8_000)
+                assertTrue(sync.resumePasswordReset() is SyncResult.Success)
+                assertNull(f.store.passwordReset(f.binding.account))
+                assertFalse(sync.passwordResetPending.value)
+                assertArrayEquals(password, f.store.password(f.binding.account))
+                assertEquals(1, f.remote.files.size)
+            } finally { password.fill('\u0000') }
+        }
+    }
+
     @Test fun ordinarySyncAnchorsEachDeadlineAtTheProviderResponse() = runBlocking {
         fixture { f ->
             val sync = f.open()
@@ -230,23 +416,27 @@ class ProviderRecoveryLifecycleTest {
         }
     }
 
-    private suspend fun fixture(policy: BackupNetwork = BackupNetwork.CONNECTED, action: suspend (Fixture) -> Unit) {
-        val f = Fixture(policy)
+    private fun rateLimit(delayMillis: Long) = SyncResult.Failure(SyncError.RATE_LIMITED, delayMillis)
+
+    private suspend fun fixture(policy: BackupNetwork = BackupNetwork.CONNECTED, protected: Boolean = false,
+        action: suspend (Fixture) -> Unit) {
+        val f = Fixture(policy, protected)
         try { action(f) } finally {
             f.remote.onAccount = null
             f.sync?.disconnect()
         }
     }
 
-    private class Fixture(policy: BackupNetwork) {
-        private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private class Fixture(policy: BackupNetwork, protected: Boolean) {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
         private val namespace = "provider-recovery-${UUID.randomUUID()}"
         private val config = DropboxSyncConfig("Provider recovery", storageNamespace = namespace,
-            initialSchedule = BackupSchedule(BackupFrequency.MANUAL, network = policy))
+            initialSchedule = BackupSchedule(BackupFrequency.MANUAL, network = policy), passwordProtectionEnabled = protected)
         private val identityId = sha256(listOf("auth-v2", "${context.packageName}/$namespace/live", "").joinToString("\u0000"))
         val identity = DeviceStore(context, identityId)
         val store = DeviceStore(context, sha256(listOf("dataset-v2", identityId, config.dropboxDirectory).joinToString("\u0000")))
         val time = AtomicLong(10_000_000)
+        val clockReads = AtomicInteger()
         val network = MutableStateFlow(BackupConnectivity(true, false, true))
         val remote = RecoveryProviderFixture()
         val binding = Binding(Credential("access-fixture", "refresh-fixture", null), sha256(remote.account),
@@ -256,7 +446,11 @@ class ProviderRecoveryLifecycleTest {
         init { identity.saveBinding(binding) }
 
         fun open(autoRefresh: Boolean = false) = DropboxSync.initializeWithEnvironment(context, config, Adapter,
-            DropboxSyncEnvironment(time::get, network) { remote.client() }, startConnectionRefresh = autoRefresh).also { sync = it }
+            DropboxSyncEnvironment({ clockReads.incrementAndGet(); time.get() }, network) { remote.client() },
+            startConnectionRefresh = autoRefresh).also { sync = it }
+
+        fun remoteCalls() = listOf(remote.accountCalls, remote.listCalls, remote.downloadCalls, remote.uploadBodies.size, remote.revokeCalls)
+        fun throttle(seconds: Int) = remote.failure(429, "too_many_requests", seconds)
 
         suspend fun awaitConnection(status: ConnectionStatus) = withTimeout(15_000) {
             sync!!.state.first { it.connection.status == status }
@@ -272,7 +466,10 @@ class ProviderRecoveryLifecycleTest {
         override fun validate(data: String) = Unit
         override fun fingerprint(data: String) = data
         override fun isEmpty(data: String) = data.isEmpty()
-        override suspend fun previewRestore(current: String, incoming: String) = error("Unexpected restore")
-        override suspend fun applyRestore(incoming: String, mode: RestoreMode, guard: RestoreGuard) = error("Unexpected restore")
+        override suspend fun previewRestore(current: String, incoming: String) = RestorePreview(incoming)
+        override suspend fun applyRestore(incoming: String, mode: RestoreMode, guard: RestoreGuard): RestoreReport {
+            guard.check(snapshot())
+            return RestoreReport(true, incoming)
+        }
     }
 }
