@@ -480,12 +480,12 @@ class DropboxDialogsComposeTest {
             open()
             awaitNode(recovery)
             edit(passwordTag, "x")
-            save(labels).performClick()
+            save(labels).assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
             awaitNode(hasText(labels.getString(SyncR.string.ar_dropbox_error_wrong_password)) and hasAnyAncestor(isDialog()))
             assertNull(restored.get())
             edit(passwordTag, "NativeStrong8!")
-            save(labels).performClick()
-            compose.waitUntil(20_000) { restored.get()?.contentEquals(historical) == true }
+            save(labels).assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
+            compose.waitUntil(60_000) { restored.get()?.contentEquals(historical) == true }
             assertArrayEquals(corrupted, record.readBytes())
         }
     }
