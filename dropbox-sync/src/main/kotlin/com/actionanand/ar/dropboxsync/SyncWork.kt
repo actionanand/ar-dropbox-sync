@@ -6,9 +6,11 @@ import android.content.Intent
 import androidx.work.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.time.ZonedDateTime
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 internal class SyncWork(private val context: Context, private val id: String) {
@@ -50,6 +52,10 @@ internal class SyncWork(private val context: Context, private val id: String) {
         manager.cancelUniqueWork(automatic)
     }
 
+    suspend fun awaitWorkEnd(requestId: UUID) {
+        manager.getWorkInfoByIdFlow(requestId).first { it == null || it.state.isFinished }
+    }
+
     private fun input(generation: String, automatic: Boolean) =
         workDataOf("scope" to id, "generation" to generation, "automatic" to automatic)
 
@@ -65,15 +71,16 @@ internal class SyncWork(private val context: Context, private val id: String) {
 /** WorkManager reflects this public class. */
 class DropboxSyncWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
-        val id = inputData.getString("scope") ?: return Result.failure()
+        val scopeId = inputData.getString("scope") ?: return Result.failure()
         val generation = inputData.getString("generation") ?: return Result.failure()
-        val sync = DropboxSync.instances[id]
+        val sync = DropboxSync.instances[scopeId]
         if (sync == null) {
             WorkManager.getInstance(applicationContext).cancelWorkById(this.id)
             return Result.failure()
         }
         val automatic = inputData.getBoolean("automatic", false)
-        return when (val result = sync.performWork(generation, automatic, id.toString(), allowRetry = runAttemptCount < 6)) {
+        return when (val result = sync.performWork(generation, automatic, requestId = this.id.toString(),
+            allowRetry = runAttemptCount < 6, workManagerId = this.id)) {
             is SyncResult.Success -> Result.success()
             is SyncResult.Failure -> if ((result.error == SyncError.BUSY || result.error in DropboxSync.retryableErrors) && runAttemptCount < 6) {
                 Result.retry()
@@ -96,8 +103,9 @@ class ScheduleClockReceiver : BroadcastReceiver() {
     }
 }
 
-internal fun latestScheduleWindow(schedule: BackupSchedule): Long? {
-    val now = ZonedDateTime.now()
+internal fun latestScheduleWindow(schedule: BackupSchedule): Long? = latestScheduleWindow(schedule, ZonedDateTime.now())
+
+internal fun latestScheduleWindow(schedule: BackupSchedule, now: ZonedDateTime): Long? {
     val next = SyncPolicy.nextWindow(schedule, now) ?: return null
     val previous = if (schedule.frequency == BackupFrequency.DAILY) next.toLocalDate().minusDays(1)
         else next.toLocalDate().minusWeeks(1)

@@ -1,0 +1,336 @@
+package com.actionanand.ar.dropboxsync
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.work.Constraints
+import androidx.work.Data
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ListenableWorker.Result
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import androidx.work.await
+import androidx.work.impl.utils.taskexecutor.WorkManagerTaskExecutor
+import androidx.work.workDataOf
+import java.io.File
+import java.time.ZonedDateTime
+import java.util.UUID
+import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.*
+import org.junit.Test
+
+class DropboxSyncWorkerTest {
+    @Test fun actualRequestIdsKeepRetriesTogetherAndSeparateQueuedBackups() = runBlocking {
+        fixture { f ->
+            f.enableNotifications()
+            val a = f.request()
+            f.remote.listBlocked = true
+            assertEquals(Result.retry(), f.run(a))
+            val waiting = f.sync.operationState.value!!
+            assertEquals(BackupOperationStatus.WAITING_FOR_NETWORK, waiting.status)
+            val expected = sha256("${a.id}/${f.generation}/0")
+            assertEquals(expected, waiting.id)
+            val actionA = f.notificationAction()
+            assertEquals(Result.retry(), f.run(a, attempt = 1))
+            assertEquals(expected, f.sync.operationState.value?.id)
+            assertEquals(actionA.first, f.notificationAction().first)
+            actionA.second.send()
+            f.awaitStatus(BackupOperationStatus.CANCELLED)
+            val calls = f.remote.listCalls
+            assertEquals(Result.success(), f.run(a, attempt = 2))
+            assertEquals(calls, f.remote.listCalls)
+
+            val b = f.request()
+            val release = CompletableDeferred<Unit>()
+            f.remote.listBlocked = false
+            f.remote.listGate = release
+            val attempt = async { f.run(b) }
+            try {
+                f.awaitStatus(BackupOperationStatus.RUNNING)
+                assertEquals(sha256("${b.id}/${f.generation}/0"), f.sync.operationState.value?.id)
+                assertNotEquals(actionA.first, f.notificationAction(except = actionA.first).first)
+                actionA.second.send()
+                assertFalse(f.sync.cancelOperation(expected))
+            } finally {
+                release.complete(Unit)
+            }
+            assertEquals(Result.success(), attempt.await())
+            assertEquals(BackupOperationStatus.COMPLETED, f.sync.operationState.value?.status)
+            assertEquals(1, f.remote.uploadCalls)
+            assertNull(f.sync.connectionGeneration.value)
+        }
+    }
+
+    @Test fun stoppedExhaustedAndRevokedRequestsReleaseTheirWait() = runBlocking {
+        fixture { f ->
+            f.remote.listBlocked = true
+            val stopped = f.request()
+            assertEquals(Result.retry(), f.run(stopped))
+            f.manager.cancelWorkById(stopped.id).await()
+            f.awaitStatus(BackupOperationStatus.INTERRUPTED)
+            assertFalse(f.sync.operationState.value!!.canCancel)
+
+            val exhausted = f.request()
+            assertEquals(Result.retry(), f.run(exhausted, attempt = 5))
+            assertEquals(Result.failure(), f.run(exhausted, attempt = 6))
+            f.awaitStatus(BackupOperationStatus.INTERRUPTED)
+            assertFalse(f.sync.operationState.value!!.canCancel)
+
+            val superseded = f.request()
+            assertEquals(Result.retry(), f.run(superseded))
+            val priorId = f.sync.operationState.value!!.id
+            val revoked = f.request()
+            assertEquals(Result.retry(), f.run(revoked))
+            assertNotEquals(priorId, f.sync.operationState.value?.id)
+            assertFalse(f.sync.cancelOperation(priorId))
+            assertTrue(f.sync.interruptBackgroundOperation())
+            f.awaitStatus(BackupOperationStatus.INTERRUPTED)
+            val calls = f.remote.listCalls
+            assertEquals(Result.success(), f.run(revoked, attempt = 1))
+            assertEquals(calls, f.remote.listCalls)
+
+            f.remote.listBlocked = false
+            assertEquals(Result.success(), f.run(f.request()))
+            assertEquals(1, f.remote.uploadCalls)
+        }
+    }
+
+    @Test fun dailyAndWeeklyRolloverExpiresTheWaitAndRunsTheNextWindow() = runBlocking {
+        for (frequency in listOf(BackupFrequency.DAILY, BackupFrequency.WEEKLY)) {
+            fixture { f ->
+                // Test-controlled invocations share the real periodic UUID. The opposite
+                // metering constraint keeps the platform from running it alongside the test.
+                val next = ZonedDateTime.now().plusSeconds(12)
+                val schedule = f.setAutomaticSchedule(frequency, next)
+                val request = f.request(schedule)
+                f.remote.listBlocked = true
+                assertEquals(Result.retry(), f.run(request))
+                val old = f.sync.operationState.value!!.id
+                f.awaitStatus(BackupOperationStatus.INTERRUPTED, timeout = 20_000)
+                assertEquals(old, f.sync.operationState.value?.id)
+                assertFalse(f.sync.operationState.value!!.canCancel)
+
+                f.remote.listBlocked = false
+                assertEquals(Result.success(), f.run(request, attempt = 1))
+                assertNotEquals(old, f.sync.operationState.value?.id)
+                assertEquals(next.toInstant().toEpochMilli() / 1_000, f.dataset.readSettings()!!.window / 1_000)
+                assertEquals(1, f.remote.uploadCalls)
+            }
+        }
+    }
+
+    @Test fun obsoletePeriodicInvocationReleasesTheWaitBeforeProviderAccess() = runBlocking {
+        fixture { f ->
+            val schedule = f.setAutomaticSchedule(BackupFrequency.DAILY, ZonedDateTime.now().plusHours(1))
+            val request = f.request(schedule)
+            f.remote.listBlocked = true
+            assertEquals(Result.retry(), f.run(request))
+            val calls = f.remote.listCalls
+            val previous = f.dataset.readSettings()!!
+            f.dataset.writeSettings(previous.copy(window = latestScheduleWindow(schedule)!!))
+            assertEquals(Result.success(), f.run(request, attempt = 1))
+            assertEquals(calls, f.remote.listCalls)
+            f.awaitStatus(BackupOperationStatus.INTERRUPTED)
+            assertFalse(f.sync.operationState.value!!.canCancel)
+
+            f.dataset.writeSettings(previous.copy(window = 0))
+            assertEquals(Result.retry(), f.run(request, attempt = 5))
+            assertEquals(Result.success(), f.run(request, attempt = 6))
+            f.awaitStatus(BackupOperationStatus.INTERRUPTED)
+            val exhaustedWindow = f.dataset.readSettings()!!.window
+            assertEquals(latestScheduleWindow(schedule), exhaustedWindow)
+            val callsAfterExhaustion = f.remote.listCalls
+            assertEquals(Result.success(), f.run(request))
+            assertEquals(callsAfterExhaustion, f.remote.listCalls)
+
+            f.remote.listBlocked = false
+            assertEquals(Result.success(), f.run(f.request()))
+            assertEquals(1, f.remote.uploadCalls)
+        }
+    }
+
+    @Test fun cancelledPreparedUploadIsNeverRetransmittedAndItsRemoteCommitCanBeVerified() = runBlocking {
+        fixture { f ->
+            val a = f.request()
+            f.remote.loseUploadReply = true
+            assertEquals(Result.retry(), f.run(a))
+            val pending = f.dataset.journal(Fixture.ACCOUNT).read().pending!!
+            assertTrue(f.sync.cancelOperation(f.sync.operationState.value!!.id))
+            f.awaitStatus(BackupOperationStatus.RECOVERY_REQUIRED)
+            val b = f.request()
+            assertEquals(Result.failure(), f.run(b))
+            assertEquals(pending, f.dataset.journal(Fixture.ACCOUNT).read().pending)
+            assertEquals(0, f.remote.resumeCalls)
+            assertEquals(1, f.remote.uploadCalls)
+
+            f.remote.exposeCommit()
+            assertEquals(Result.success(), f.run(f.request()))
+            assertEquals(0, f.remote.resumeCalls)
+            assertEquals(1, f.remote.uploadCalls)
+            assertNull(f.dataset.journal(Fixture.ACCOUNT).read().pending)
+            assertEquals(BackupOperationStatus.COMPLETED, f.sync.operationState.value?.status)
+        }
+    }
+
+    private suspend fun fixture(test: suspend (Fixture) -> Unit) {
+        val fixture = Fixture(InstrumentationRegistry.getInstrumentation().targetContext)
+        try { test(fixture) } finally { fixture.close() }
+    }
+
+    private data class Request(val id: UUID, val input: Data, val tags: Set<String>)
+
+    private class Fixture(private val context: Context) {
+        val generation = UUID.randomUUID().toString()
+        private val namespace = "worker-${UUID.randomUUID()}"
+        private val namespacedApp = "${context.packageName}/$namespace/demo"
+        private val identity = sha256(listOf("auth-v2", namespacedApp, "").joinToString("\u0000"))
+        private val scopeId = sha256("work-v2/" + sha256(listOf(namespacedApp, "", "", "Backup", "backup").joinToString("\u0000")))
+        val dataset = DeviceStore(context, sha256(listOf("dataset-v2", identity, "").joinToString("\u0000")))
+        val remote = TestRemote()
+        val manager = WorkManager.getInstance(context)
+        private val notifications = context.getSystemService(NotificationManager::class.java)
+        private val requests = mutableListOf<UUID>()
+        val sync: DropboxSync<String>
+
+        init {
+            DeviceStore(context, identity).saveBinding(Binding(null, ACCOUNT, "Synthetic worker", generation))
+            sync = DropboxSync.initializeInstance(context, DropboxSyncConfig("Worker boundary", storageNamespace = namespace),
+                Adapter, demonstrationRemote = remote, startConnectionRefresh = false)
+        }
+
+        fun enableNotifications() {
+            val permission = Manifest.permission.POST_NOTIFICATIONS
+            if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
+                InstrumentationRegistry.getInstrumentation().uiAutomation.grantRuntimePermission(context.packageName, permission)
+            }
+        }
+
+        fun setAutomaticSchedule(frequency: BackupFrequency, next: ZonedDateTime): BackupSchedule {
+            val current = BackupConnectivityMonitor.get(context).current()
+            val network = if (current.metered) BackupNetwork.UNMETERED else BackupNetwork.METERED
+            val schedule = BackupSchedule(frequency, next.toLocalTime().withNano(0), next.dayOfWeek, network)
+            dataset.writeSettings(SavedSettings(true, schedule, selectedAt = next.minusDays(8).toInstant().toEpochMilli()))
+            return schedule
+        }
+
+        suspend fun request(schedule: BackupSchedule? = null): Request {
+            val input = workDataOf("scope" to scopeId, "generation" to generation, "automatic" to (schedule != null))
+            if (schedule == null) {
+                val work = OneTimeWorkRequestBuilder<DropboxSyncWorker>().setInputData(input)
+                    .setInitialDelay(1, TimeUnit.DAYS).build()
+                requests += work.id
+                manager.enqueue(work).await()
+                return Request(work.id, input, work.tags)
+            }
+            val constraint = if (schedule.network == BackupNetwork.METERED) NetworkType.METERED else NetworkType.UNMETERED
+            val work = PeriodicWorkRequestBuilder<DropboxSyncWorker>(1, TimeUnit.HOURS).setInputData(input)
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(constraint).build())
+                .setInitialDelay(1, TimeUnit.DAYS).build()
+            requests += work.id
+            manager.enqueueUniquePeriodicWork("ar-dropbox-sync-$scopeId-automatic", ExistingPeriodicWorkPolicy.KEEP, work).await()
+            return Request(work.id, input, work.tags)
+        }
+
+        @SuppressLint("RestrictedApi") // Drive controlled attempts with the real WorkRequest UUID and inputs.
+        suspend fun run(request: Request, attempt: Int = 0): Result {
+            val executor = Executor { it.run() }
+            val parameters = WorkerParameters(request.id, request.input, request.tags, WorkerParameters.RuntimeExtras(),
+                attempt, 0, executor, Dispatchers.IO, WorkManagerTaskExecutor(executor), manager.configuration.workerFactory,
+                { _, _, _ -> error("Unexpected WorkManager progress callback") },
+                { _, _, _ -> error("Unexpected WorkManager foreground callback") })
+            return DropboxSyncWorker(context, parameters).doWork()
+        }
+
+        suspend fun notificationAction(except: Int? = null): Pair<Int, PendingIntent> = withTimeout(15_000) {
+            var action: Pair<Int, PendingIntent>? = null
+            while (action == null) {
+                action = notifications.activeNotifications.firstNotNullOfOrNull { notice ->
+                    if (notice.id == except || notice.notification.channelId != BackupTransferService.CHANNEL) null
+                    else notice.notification.actions?.firstOrNull()?.let { notice.id to it.actionIntent }
+                }
+                if (action == null) delay(50)
+            }
+            action
+        }
+
+        suspend fun awaitStatus(status: BackupOperationStatus, timeout: Long = 10_000) {
+            withTimeout(timeout) { sync.operationState.first { it?.status == status } }
+        }
+
+        suspend fun close() {
+            requests.forEach { manager.cancelWorkById(it).await() }
+            sync.disconnect()
+        }
+
+        companion object { const val ACCOUNT = "fixture" }
+    }
+
+    private object Adapter : BackupDataAdapter<String> {
+        override suspend fun snapshot() = "worker payload"
+        override fun encode(data: String) = data.encodeToByteArray()
+        override fun decode(bytes: ByteArray) = bytes.decodeToString()
+        override fun validate(data: String) = Unit
+        override fun fingerprint(data: String) = data
+        override fun isEmpty(data: String) = data.isEmpty()
+        override suspend fun previewRestore(current: String, incoming: String) = error("Unexpected preview")
+        override suspend fun applyRestore(incoming: String, mode: RestoreMode, guard: RestoreGuard) = error("Unexpected restore")
+    }
+
+    private class TestRemote : RecoverableFileBackupRemote {
+        var listBlocked = false
+        var listGate: CompletableDeferred<Unit>? = null
+        var loseUploadReply = false
+        var listCalls = 0
+        var uploadCalls = 0
+        var resumeCalls = 0
+        private var bytes = ByteArray(0)
+        private var committed: BackupFile? = null
+        private var visible = false
+
+        fun exposeCommit() { visible = true }
+        override suspend fun list(): List<BackupFile> {
+            listCalls++
+            listGate?.await()
+            if (listBlocked) throw SyncException(SyncError.NETWORK)
+            return if (visible) listOfNotNull(committed) else emptyList()
+        }
+        override suspend fun uploadNew(path: String, bytes: ByteArray): BackupFile {
+            uploadCalls++
+            this.bytes = bytes.copyOf()
+            val receipt = BackupFile("fixture", "1", path, bytes.size.toLong(), DropboxContentHash.of(bytes), 1)
+            committed = receipt
+            if (loseUploadReply) throw SyncException(SyncError.NETWORK)
+            exposeCommit()
+            return receipt
+        }
+        override suspend fun resumePending(pending: PendingBackup): BackupFile? {
+            resumeCalls++
+            exposeCommit()
+            return committed
+        }
+        override suspend fun download(file: BackupFile, limit: Long): ByteArray = bytes.copyOf()
+        override fun discardPending(pending: PendingBackup) = Unit
+        override fun temporaryBackup(): File = error("Unexpected file staging")
+        override suspend fun downloadTo(file: BackupFile, limit: Long, destination: File) = error("Unexpected file download")
+        override suspend fun uploadNew(path: String, source: File) = error("Unexpected file upload")
+        override suspend fun uploadPending(pending: PendingBackup, source: File) = error("Unexpected file upload")
+        override suspend fun replaceIfCurrent(file: BackupFile, source: File) = error("Unexpected replacement")
+        override suspend fun deleteIfCurrent(file: BackupFile) = error("Unexpected deletion")
+    }
+}

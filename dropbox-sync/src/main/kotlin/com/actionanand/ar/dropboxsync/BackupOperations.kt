@@ -7,6 +7,7 @@ import android.os.SystemClock
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -89,7 +90,8 @@ internal class RunningBackup(
     val authorized: () -> Boolean,
     val notificationId: Int,
     val cancelQueuedRetry: (() -> Unit)?,
-    val terminal: CompletableDeferred<BackupOperationState>,
+    val terminal: CompletableDeferred<BackupOperationState?>,
+    val scheduledRetry: ScheduledRetry? = null,
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<RunningBackup>
     val foreground = CompletableDeferred<Boolean>()
@@ -101,12 +103,19 @@ internal class RunningBackup(
     var commitStarted = false
 }
 
+internal data class ScheduledRetry(
+    val requestId: String,
+    val windowEndsAt: Long?,
+    val awaitWorkEnd: (suspend () -> Unit)?,
+)
+
 internal class BackupOperations(private val context: Context, private val scope: CoroutineScope) {
     @Volatile var options = BackupOperationOptions()
     private val mutable = MutableStateFlow<BackupOperationState?>(null)
     val state = mutable.asStateFlow()
     private var running: RunningBackup? = null
     private var waiting: RunningBackup? = null
+    private var waitingLifetime: Job? = null
     private val pendingRestoreNotices = linkedMapOf<String, Pair<String?, RestoreReport>>()
     private val restoreNoticeIds = MutableStateFlow<List<String>>(emptyList())
     val unconsumedRestoreIds = restoreNoticeIds.asStateFlow()
@@ -114,14 +123,18 @@ internal class BackupOperations(private val context: Context, private val scope:
     @Synchronized
     fun claim(type: BackupOperationType, generation: String?, detached: Boolean,
         authorized: () -> Boolean = { true }, retryId: String? = null,
-        cancelQueuedRetry: (() -> Unit)? = null): RunningBackup? {
+        cancelQueuedRetry: (() -> Unit)? = null, scheduledRetry: ScheduledRetry? = null): RunningBackup? {
         if (running != null) return null
-        val previous = waiting
-        if (previous != null && previous.id != retryId) return null
-        waiting = null
+        val previous = waiting?.takeIf { it.id == retryId }
+        waiting?.takeIf { it !== previous }?.let {
+            if (scheduledRetry == null) return null
+            // An eligible worker may supersede an older retry or start a new schedule window.
+            endWaiting(it, cancelled = false)
+        }
+        clearWaiting()
         val item = RunningBackup(retryId ?: UUID.randomUUID().toString(), generation, options, detached, authorized,
             previous?.notificationId ?: nextNotificationId.getAndIncrement(), cancelQueuedRetry,
-            previous?.terminal ?: CompletableDeferred())
+            previous?.terminal ?: CompletableDeferred(), scheduledRetry)
         if (previous != null) item.uploadStarted = previous.uploadStarted
         running = item
         mutable.value = BackupOperationState(item.id, type,
@@ -190,18 +203,45 @@ internal class BackupOperations(private val context: Context, private val scope:
 
     private fun cancelWaiting(item: RunningBackup, interrupted: Boolean) {
         item.cancelQueuedRetry?.invoke()
+        endWaiting(item, cancelled = !interrupted, showTerminal = true)
+    }
+
+    @Synchronized
+    fun retireWaiting(requestId: String, generation: String) {
+        waiting?.takeIf { it.scheduledRetry?.requestId == requestId && it.generation == generation }
+            ?.let { endWaiting(it, cancelled = false) }
+    }
+
+    @Synchronized
+    fun retireWaiting() {
+        waiting?.let { endWaiting(it, cancelled = false) }
+    }
+
+    @Synchronized
+    fun retireScheduleWindow() {
+        waiting?.takeIf { it.scheduledRetry?.windowEndsAt != null }?.let { endWaiting(it, cancelled = false) }
+    }
+
+    private fun clearWaiting() {
+        waitingLifetime?.cancel()
+        waitingLifetime = null
         waiting = null
+    }
+
+    private fun endWaiting(item: RunningBackup, cancelled: Boolean, showTerminal: Boolean = false) {
+        clearWaiting()
         mutable.value = requireNotNull(mutable.value).copy(
             status = when {
                 item.uploadStarted -> BackupOperationStatus.RECOVERY_REQUIRED
-                interrupted -> BackupOperationStatus.INTERRUPTED
-                else -> BackupOperationStatus.CANCELLED
+                cancelled -> BackupOperationStatus.CANCELLED
+                else -> BackupOperationStatus.INTERRUPTED
             },
             canCancel = false,
             error = null,
             retryAfterMillis = null,
         )
-        item.terminal.complete(requireNotNull(mutable.value))
+        // A scheduler retirement removes the notification without announcing a user cancellation.
+        item.terminal.complete(mutable.value.takeIf { showTerminal })
     }
 
     private fun cancel(item: RunningBackup, interrupted: Boolean): Boolean {
@@ -229,7 +269,11 @@ internal class BackupOperations(private val context: Context, private val scope:
             result == null && mutable.value?.type == BackupOperationType.SCHEDULED_BACKUP -> BackupOperationStatus.INTERRUPTED
             result == null -> BackupOperationStatus.CANCELLED
             failure?.error == SyncError.PENDING_UPLOAD -> BackupOperationStatus.RECOVERY_REQUIRED
-            failure?.error == SyncError.NETWORK || failure?.error == SyncError.RATE_LIMITED -> BackupOperationStatus.WAITING_FOR_NETWORK
+            failure?.error == SyncError.NETWORK || failure?.error == SyncError.RATE_LIMITED -> when {
+                scheduledRetry || item.scheduledRetry?.awaitWorkEnd == null -> BackupOperationStatus.WAITING_FOR_NETWORK
+                item.uploadStarted -> BackupOperationStatus.RECOVERY_REQUIRED
+                else -> BackupOperationStatus.INTERRUPTED
+            }
             failure != null -> BackupOperationStatus.FAILED
             review -> BackupOperationStatus.REVIEW_REQUIRED
             else -> BackupOperationStatus.COMPLETED
@@ -242,8 +286,27 @@ internal class BackupOperations(private val context: Context, private val scope:
             pendingRestoreNotices[item.id] = item.generation to it
             restoreNoticeIds.value = pendingRestoreNotices.keys.toList()
         }
-        if (waiting !== item) item.terminal.complete(requireNotNull(mutable.value))
+        if (waiting === item) watchWaiting(item)
+        else item.terminal.complete(requireNotNull(mutable.value))
         running = null
+    }
+
+    private fun watchWaiting(item: RunningBackup) {
+        val retry = item.scheduledRetry ?: return
+        val awaitWorkEnd = retry.awaitWorkEnd
+        if (awaitWorkEnd == null && retry.windowEndsAt == null) return
+        waitingLifetime = scope.launch {
+            if (retry.windowEndsAt != null) {
+                withTimeoutOrNull((retry.windowEndsAt - System.currentTimeMillis()).coerceAtLeast(1L)) {
+                    if (awaitWorkEnd != null) awaitWorkEnd() else awaitCancellation()
+                }
+            } else {
+                requireNotNull(awaitWorkEnd)()
+            }
+            synchronized(this@BackupOperations) {
+                if (waiting === item) endWaiting(item, cancelled = false)
+            }
+        }
     }
 
     @Synchronized
