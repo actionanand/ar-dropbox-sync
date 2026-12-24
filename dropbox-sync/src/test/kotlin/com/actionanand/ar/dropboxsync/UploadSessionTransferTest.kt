@@ -1,11 +1,15 @@
 package com.actionanand.ar.dropboxsync
 
 import com.actionanand.ar.dropboxsync.crypto.BackupCompression
+import com.dropbox.core.NetworkIOException
+import com.dropbox.core.RateLimitException
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.util.Random
 import java.util.concurrent.CancellationException
+import java.util.concurrent.TimeUnit
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
 import kotlin.test.Test
@@ -16,6 +20,22 @@ import kotlin.test.assertTrue
 class UploadSessionTransferTest {
     @get:Rule val folder = TemporaryFolder()
     private val chunk = 8L * 1024 * 1024
+
+    @Test fun providerPreservesTheDropboxRetryDeadline() {
+        val failure = assertFailsWith<SyncException> {
+            provider { throw RateLimitException("fixture", "rate limited", 19, TimeUnit.SECONDS) }
+        }
+        assertEquals(SyncError.RATE_LIMITED, failure.error)
+        assertEquals(19_000L, failure.retryAfterMillis)
+    }
+
+    @Test fun providerDistinguishesConnectionLossFromDeliberateCancellation() {
+        assertEquals(SyncError.NETWORK, assertFailsWith<SyncException> {
+            provider { throw NetworkIOException(IOException("fixture link disconnected")) }
+        }.error)
+        val cancelled = CancellationException("fixture cancelled")
+        assertEquals(cancelled, assertFailsWith<CancellationException> { provider { throw cancelled } })
+    }
 
     @Test fun reopensSavedOffsetAfterCancellationAndRecoversLostAppendResponse() {
         val payload = payload()
