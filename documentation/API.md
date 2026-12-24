@@ -1,5 +1,9 @@
 # Android facade API
 
+## Background operations in 1.5.0
+
+Use an operation handle for work that should survive Activity or WebView recreation. Existing suspend methods keep caller cancellation. See the [operation API, notification settings and Android execution limits](BACKGROUND-OPERATIONS.md).
+
 ## First-connection review
 
 The Compose panel checks the active Dropbox account without uploading. If the comparison needs an original password, its unlock prompt is scoped to the connection and cloud revision. A successful standalone unlock continues with a fresh comparison and prepares a guarded restore ticket. OFF mode allows this review and explicit restore while keeping backup transfers disabled. Hosts with custom UI can use the additive `connectionGeneration`, `backupRequiringPassword`, and revision-bound `unlockBackupPassword(password, expected)` APIs. Temporary passwords for history continue to use `previewRestore(file, password)`.

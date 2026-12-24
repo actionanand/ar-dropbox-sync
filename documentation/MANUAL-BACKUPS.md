@@ -1,6 +1,6 @@
 # Offline manual backups
 
-Depend on `io.github.actionanand.ar:dropbox-sync:1.4.1` for the Android API or `io.github.actionanand.ar:dropbox-sync-compose:1.4.1` for the Android API and themed controls. The JitPack equivalents use `com.github.actionanand.ar-dropbox-sync`. Use one distribution source and keep the modules at matching versions. The library supports Android API 26 and later. [Installation](INSTALLATION.md) · [Candidate artifact validation](PUBLISHING.md#local-validation)
+Depend on `io.github.actionanand.ar:dropbox-sync` for the Android API or `io.github.actionanand.ar:dropbox-sync-compose` for the Android API and themed controls. The JitPack equivalents use `com.github.actionanand.ar-dropbox-sync`. Use one distribution source and keep the modules at matching versions. The library supports Android API 26 and later. [Installation](INSTALLATION.md) · [Candidate artifact validation](PUBLISHING.md#local-validation)
 
 ## Opt in
 

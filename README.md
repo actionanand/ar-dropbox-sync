@@ -134,7 +134,11 @@ val sync = DropboxSync.initialize(
 DropboxSyncPanel(sync = sync, activity = this)
 ```
 
-The [sample](sample-app/README.md) contains working application, Activity and adapter code. For non-Compose hosts, use the [facade API](documentation/API.md).
+The sample contains working application, Activity and adapter code. [Sample app](sample-app/README.md)
+
+For a custom Android UI or Capacitor bridge, call `sync.startSync()` from a visible, authorized user action. Collect `sync.operationState` in the current UI and call `sync.cancelOperation(id)` with the observed operation ID. [Native API and authorization](documentation/BACKGROUND-OPERATIONS.md)
+
+For offline password-protected exports, create a `ManualBackupPasswordManager` for a stable dataset namespace. Use `encode` before invoking the document picker or share flow. Use `decodeForRestore` to authenticate an existing file before preparing the app's restore preview. [Manual backup setup and Compose example](documentation/MANUAL-BACKUPS.md)
 
 ## Defaults at a glance
 
@@ -146,6 +150,9 @@ The [sample](sample-app/README.md) contains working application, Activity and ad
 | Retention | unlimited; owned-only scope |
 | Maximum stored backup | Unlimited by default for unencrypted file adapters |
 | Password protection | false; no configured minimum length |
+| Compression | Off |
+| Transfer progress dialog | Automatically minimizes after 60 seconds |
+| Transfer notifications | Ongoing while required or permitted, with optional completion and failure notices enabled |
 | Schedule | Manual only; preferred 3:00 AM local time; Sunday |
 | Network | Any connected network |
 | Unsupported host language | English |
@@ -175,6 +182,7 @@ The [sample](sample-app/README.md) contains working application, Activity and ad
 | [Release runbook](documentation/RELEASE-RUNBOOK.md) | Secret formats, versioning, CI dispatch, Central approval and JitPack troubleshooting |
 | [Signing key management](documentation/SIGNING-KEYS.md) | Maintainer GPG setup, backup, recovery and rotation |
 | [CI and validation](documentation/CI-CD.md) | Automated checks and release gates |
+| [Test report](documentation/TEST-REPORT.md) | Candidate artifacts, test results and outstanding release checks |
 
 ## Build from source
 
@@ -191,3 +199,5 @@ python3 scripts/validate-translations.py
 On Windows replace `bash gradlew` with `.\gradlew.bat`. Run the sample on an emulator or test device. See [contributing](CONTRIBUTING.md) and [security](SECURITY.md).
 
 Licensed under [Apache License 2.0](LICENSE). Independent project; not affiliated with Dropbox.
+
+[Source](https://github.com/actionanand/ar-dropbox-sync) · [Issues](https://github.com/actionanand/ar-dropbox-sync/issues)

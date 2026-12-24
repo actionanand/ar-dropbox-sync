@@ -19,6 +19,19 @@ when (val request = sync.startSync()) {
 
 The typed handle exposes `await()`. Cancelling a waiter leaves detached work running. Existing suspend functions continue to run in the caller's coroutine and propagate its cancellation. Operations reject conflicting starts with `SyncError.BUSY`; a WorkManager collision uses its existing backoff. The state includes an opaque ID, operation kind, lifecycle, stage, transferred bytes, and a typed failure where available. It contains no account identifier, credentials, backup filename, or data records. Capture the typed result from the handle when your UI needs it.
 
+| API | Use |
+| --- | --- |
+| `startSync(force = false)` | Compare and synchronize, or explicitly force a backup. Both paths reconcile an existing prepared upload through the same engine. |
+| `startKeepLocal(conflict)` | Execute a confirmed Keep Local choice using its existing conflict ticket. |
+| `startRestorePreview(file, requireCurrent)` | Prepare a review. Set `requireCurrent` for a comparison review. The overload with a password makes a temporary copy for this operation. |
+| `startRestore(ticket, mode)` | Apply the explicitly confirmed review. Requires background restore permission from the host and a transaction-capable adapter. |
+| `startPasswordRotation(old, next, confirmation)` | Start a verified credential rotation using temporary copies of the submitted arrays. |
+| `startPasswordReset(review, value, confirmation)` and `startResumePasswordReset()` | Confirm a reviewed reset or resume its durable recovery state. |
+| `operationState` and `BackupOperationHandle.await()` | Observe progress independently of a screen and collect the typed result from the original request. |
+| `cancelOperation(id)` and `interruptBackgroundOperation()` | Cancel a specific operation or invalidate background access when the host's authorization changes. |
+| `setOperationMinimized(id, minimized)` and `remainingForegroundWaitMillis(id)` | Coordinate the optional progress popup across screen instances. |
+| `consumeOperationRestoreReport(id)` | Consume the detached restore callback once for the current connection when reattaching a UI. |
+
 | Option | Default | Behavior |
 | --- | --- | --- |
 | `foregroundWaitMillis` | `60_000L` | Dialog-only delay. `null` disables automatic minimization. Zero minimizes immediately. Negative values are rejected. |

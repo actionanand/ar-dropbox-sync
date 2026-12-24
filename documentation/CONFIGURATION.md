@@ -1,5 +1,7 @@
 # Configuration
 
+Background transfer presentation, notification preferences and authorization use the optional `BackupOperationOptions` passed to `DropboxSync.configureOperations`. See the [background configuration reference](BACKGROUND-OPERATIONS.md#android-backup-and-restore-operations).
+
 | Setting | Default and behavior |
 | --- | --- |
 | `appName` | Required display name. It has no effect on remote paths or storage. |

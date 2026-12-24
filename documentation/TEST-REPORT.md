@@ -1,5 +1,89 @@
 # Validation history
 
+## 1.5.0 Android background backup and restore candidate
+
+Candidate source `d9f35a9e5b4939f221be4611102263b594fa7731` is on `feature/background-backup-restore`. The production implementation extends the existing Dropbox engine, journal and scheduler. It preserves the existing file upload threshold of 128 MiB, 8 MiB session chunks, compression default and backup formats.
+
+The intermediate build at `4d1d390f9a0b6d3cb857622eeab5425a8b2cbd5b` returned `BUSY` to an existing suspend restore-preview caller while an account refresh held the mutex. The replacement reserves a conflicting transfer separately from the engine mutex. It rejects competing transfers while allowing the reserved operation to wait for short account initialization. Progress updates are associated with the operation that owns the engine. The intermediate sample run recorded five timeouts while the builds were active. The fixture commit `4b1db751299b60b73aaca515e94585100b909e79` invokes the enabled Compose actions directly on the affected paths and allows up to 60 seconds for selected authenticated operations. Outcome, verification and data-safety assertions are unchanged.
+
+The full API 35 run of the replacement at `92ae4f9ab48b37e71194a2008b62114877b2c5d0` passed the native and LocalTell suites. Its sample suite passed 40 tests and missed the automatic first-connection unlock prompt in one test. The panel previously keyed its discovery effect on separate connection-status and generation emissions. The second emission could restart the effect while the first discovery still held its guard. The final panel starts unprompted discovery from the coherent verified generation and scopes in-flight UI flags to that generation.
+
+### Implementation and compatibility
+
+- `BackupOperations.kt`, `BackupTransferService.kt`, `DropboxSync.kt` and `SyncWork.kt` coordinate application-scoped execution, status, notification identity and guarded cancellation. The manifest declares the non-exported service, notification cancel receiver and standard Android permissions. Three native resource files localize the new status messages.
+- `BackupEngine.kt` and `BackupModels.kt` add advisory payload stages without expanding the legacy `SyncStage` enum. `DropboxSyncPanel.kt` and `BackupOperationControls.kt` present the same operation across composition lifetimes.
+- Public additions include `operationState`, typed start and await handles, exact-ID cancellation, and host authorization and notification options. Existing suspend entry points remain caller-cancellable. The AAR adds Android components and resources using existing dependencies. Headless use does not require Compose.
+- `BackgroundBackupTest.kt` exercises foreground continuation, configurable minimization, concurrency, stale cancellation IDs and a committed upload with a lost response. Existing encryption, protocol, file-provider and credential recovery tests remain in their original suites.
+- `README.md`, `CHANGELOG.md`, `API.md`, `ARCHITECTURE.md`, `CONFIGURATION.md`, `INSTALLATION.md`, `MANUAL-BACKUPS.md`, `BACKGROUND-OPERATIONS.md` and `CAPACITOR-INTEGRATION.md` document installation and integration. The configuration defaults and Android execution limits are described in the background operations guide.
+
+The diff from `1.4.1` also includes `gradle.properties`, which changes `arVersion` to 1.5.0, and `documentation/TEST-REPORT.md`. Run `git diff --name-only 1.4.1 HEAD` for the exact paths. The library does not add dependencies or raise its minimum Android API level. The new defaults are a 60-second foreground dialog, completion and failure notifications enabled, the Android transfer icon, detached confirmed restore disabled, and an authorization callback that permits operation for hosts without an app lock. Protected hosts supply a current authorization callback and enforce it at the adapter transaction boundary.
+
+The isolated LocalTell baseline is `d71424760ab61d9b704085525f183979977ab8a9`, versionName 1.0.38 and versionCode 48. Its only validation-source edit changes the two active Maven dependency versions from 1.4.1 to 1.5.0. The ordinary checkout is untouched. The independent Capacitor fixture uses Capacitor 8.7.1 and consumes only the native Dropbox module and its transitive dependencies. Its JavaScript packages were installed with Linux Node 24.15.0 and npm 11.12.1 under WSL2.
+
+The candidate uses Android's direct foreground-service mechanism for eligible visible gestures, and ordinary constrained WorkManager execution for scheduled transfers. Process recreation discards the in-process operation ID and any temporary password. Resume uses the existing durable Dropbox recovery journal where available. A protected host must explicitly authorize detached restore writes. Local manual file-picker and document callbacks retain their existing caller lifetime and grants.
+
+### Isolated artifact verification
+
+The portable 40-entry manifest is `.gradle/candidate150-SHA256SUMS`. Both coordinate groups contain the four 1.5.0 modules, with matching internal POM and Gradle dependency versions. The published 1.4.1 comparison retained 294 public JVM descriptors across 20 classes. A standalone consumer compiled against the published 1.4.1 core and crypto JARs ran against the staged 1.5.0 JARs.
+
+| Binary | Central-coordinate SHA-256 | JitPack-coordinate SHA-256 |
+| --- | --- | --- |
+| `sync-core` | `f8a92535f32911a0cdbfcb4d4011f96b556288fc41540132730f5866770152ef` | `c67fad1c5bfc49577d87ff8fbd4572cb537b96190717ab68725a9fcbda59a530` |
+| `sync-crypto` | `3911dc784fb2b48b9fbc58464b11777eb2cb653b1d3cb7341afc357322065860` | `f9d1215dcb6f8a14082eabe0f0187c8803eddee95e90cf73b6a00224608777c0` |
+| `dropbox-sync` | `2af4ad0f105e3ba61826d13845656d4e41c84fbcf1595afeff386a8e78062a3d` | `2af4ad0f105e3ba61826d13845656d4e41c84fbcf1595afeff386a8e78062a3d` |
+| `dropbox-sync-compose` | `fbe21eeecb5b6b581762d7579a2acba220a2ff986d2fe3045be73869eb713a5c` | `fbe21eeecb5b6b581762d7579a2acba220a2ff986d2fe3045be73869eb713a5c` |
+
+The LocalTell debug and release configurations resolved all four Central-coordinate binaries with the listed hashes. The headless Capacitor configuration resolved the same three native and JVM binaries. Compose was absent from its AR Dropbox Sync dependency graph. The fixture's original Kotlin 2.2 compiler could not read the library's Kotlin 2.4 metadata. Aligning the fixture's Kotlin Gradle plugin with the library resolved the build error.
+
+All 40 SHA-256 checks passed. The LF manifest itself has SHA-256 `49633fa38a726035716be8d3002a59b7e69dc9c1ed74537110fb134007d0eb83`. The 35 Kotlin sources in each coordinate group matched the candidate Git source byte for byte. Independent sample debug and R8 release builds consumed both coordinate groups. Dokka produced the documentation archives with warnings about unavailable external package lists.
+
+### LocalTell APK and validation
+
+The signed debug candidate is `.gradle/candidate150-validation/LocalTell-1.5.0-encrypted-debug.apk`, versionName 1.0.38-debug and versionCode 48. Its SHA-256 is `1b1ecf7d1444fcf266007b142a7b15eb80509429743685c8fb58ecb200e888db`. Inspection confirmed the debug ID and compatible debug certificate, the isolated encrypted Dropbox folder, and the existing backup configuration. This APK uses the offline placeholder key. LocalTell's production configuration and signing inputs were untouched. The existing LocalTell integration obtains progress and background execution for Dropbox Sync and selected previews through the dependency update. Detached confirmed restore requires explicit host opt-in and an adapter that can enforce authorization in its transaction.
+
+| Suite | Passed | Failed | Skipped |
+| --- | ---: | ---: | ---: |
+| Library JVM | 102 | 0 | 0 |
+| Library large backup JVM at 96 MiB | 11 | 0 | 0 |
+| LocalTell JVM | 312 | 0 | 1 |
+| LocalTell Python | 54 | 0 | 0 |
+| Native API 26 full instrumentation | 19 | 0 | 0 |
+| Sample API 26 full instrumentation | 41 | 0 | 0 |
+| LocalTell API 26 full instrumentation | 21 | 0 | 0 |
+| LocalTell API 26 offline production screen | 1 | 0 | 0 |
+| API 26 debug upgrade credential save and verification | 2 | 0 | 0 |
+| Native API 35 full instrumentation | 19 | 0 | 0 |
+| API 35 focused first-connection regression | 1 | 0 | 0 |
+| API 35 focused schedule screen disposal check | 1 | 0 | 0 |
+| Sample API 35 full instrumentation with CI animation settings | 41 | 0 | 0 |
+| LocalTell API 35 full instrumentation | 21 | 0 | 0 |
+| Headless Capacitor API 35 instrumentation | 2 | 0 | 0 |
+| API 35 shortened Android foreground-service timeout | 1 | 0 | 0 |
+
+The JVM skip was the existing Windows symlink fixture. Android lint, debug assembly and minified release builds passed in the library and isolated LocalTell consumer. LocalTell release APK and AAB geographic assets matched. The native-symbol inventory reported the existing stripped AndroidX graphics library for four ABIs. ARDS v2 and v3 Linux Node outputs matched the prior fixtures. The Compose translation checks had 169 strings per locale, and the native transfer resources had 28 per locale. Android refused to start one API 35 sample run because the fixture rebuild and the target APK had different debug certificates. The matching APK pair was signed before rerunning the suite. The completed API 26 upgrade installed the versionCode 48 candidate over the versionCode 47 debug baseline. It preserved the first-install timestamp and recovered the saved manual credential without removing app data. Android reported no default network before and after the separate offline production-screen run.
+
+The existing Android validation workflow includes the full JVM suite and both instrumented Android modules. Its API 35 job will include the new sample tests when the candidate is pushed.
+
+The first full API 35 sample run using the final matching APK pair aborted on test 16, `scheduleAndNetworkOpenInsideTheLocalizedPanel`. The Compose runtime threw `ArrayIndexOutOfBoundsException` in `SlotWriter.moveSlotGapTo` while disposing the Activity. The isolated schedule check then passed on the same APK pair. The cause of the disposal exception remains unconfirmed. The original stack is preserved in `.gradle/candidate150-sample-api35-activity-disposal.log`. The next run completed 41 tests with one failure. The dark manual recovery test's Compose test frame applied a dialog update from a `DefaultDispatcher` worker. The trace is in `.gradle/candidate150-sample-api35.log`. An explicit test dispatcher then stalled the schedule fixture and was reverted. The final verification used the original APK pair and disabled system animations, matching the existing hosted CI configuration. All 41 tests passed in 503.18 seconds, including both prior failures. See `.gradle/candidate150-sample-ci-animations-api35.log`.
+
+The API 35 native suite ran with the same instrumentation APK bytes as the final candidate, SHA-256 `b33254e5fcb85814210c02692b6c7f2a0609738a9868acb9cd28d1e83bf6674c`.
+
+### Independent Capacitor and notification checks
+
+The headless Capacitor fixture completed both tests on API 35 with `POST_NOTIFICATIONS` denied. Its three Maven binaries are byte-identical to the final candidate. JavaScript started a native transfer after the host authorized it, observed the same operation ID from a replacement WebView, tried a stale cancellation ID, and observed confirmed completion after the Activity closed. With host authorization denied, the transfer returned `SESSION_CHANGED` before the simulated provider received bytes. Confirmed detached restore returned `PERMISSION` when host opt-in was absent. The disk-backed native adapter also uploaded, verified, and prepared a restore preview for a 129 MiB payload through a synthetic provider. It checked size, content hash, a single retained file, and temporary-file cleanup. This run exercised file preparation and verification above the browser staging limit. It used the synthetic provider for I/O, so HTTPS upload sessions remain a separate live gate.
+
+On the same emulator with notification visibility enabled, Android showed a private, low-importance foreground notification. Its Cancel action stopped a held transfer and changed its notification to recovery required. Android also logged a real `dataSync` service timeout after the test temporarily lowered the platform limit to five seconds. The foreground service stopped and the application retained its process ID. The first two timeout attempts stopped in the UI and service-detection helpers. The final attempt restored the previous platform setting after recording the result. See `.gradle/candidate150-platform-timeout-api35.log` and `.gradle/candidate150-capacitor-extended-api35.log`.
+
+The screenshots under `.gradle/candidate150-review` include the progress dialog, minimized background status, backup cancellation and recovery, successful backup notification, restore progress and review notifications, and light and dark Compose screens. An earlier optional sample notification capture did not complete.
+
+### Release gates and limitations
+
+Live Dropbox validation and a representative production-signed LocalTell in-place upgrade remain release gates. The local APK is suitable for offline physical-device validation. LocalTell's production screen was exercised offline. Its live progress, notification cancellation and recovery require an authorized isolated account and a build with the corresponding test key. No artifacts have been published or tagged.
+
+The local SDK contained API 26 and API 35 emulator images. API 33, 34 and 36 runtime behavior and Android 16 quota interactions were outside these device runs. WebView and Activity recreation are covered separately from process death. Recovery journals, upload offsets and lost responses are exercised with synthetic providers. Live Dropbox sessions, process-kill recovery against a live large upload, and production host lock and transaction behavior still require representative validation.
+
+For live review, use expendable data in the isolated Dropbox folder. Run a backup long enough to switch apps, cancel through Android's notice, and retry after reconnecting. Confirm Dropbox has one verified backup for the transfer. Review a current and a historical restore before applying either. For the signed upgrade, install the candidate over a compatible production-signed baseline without clearing app data. Confirm saved credentials, settings, and existing records still work before making a new export or backup.
+
 ## 1.4.1 revision-bound password retry
 
 The review began at `2294b2a544e21e1f5735bd7a759c7f87c7d8fe58`, with the previous artifacts built from `3949cca47d237f71d1f2140a308e1fb12f38173a`. The new library artifacts use `e5f7c9ab13f268a6b6e190f434d4b70d95fa216f`. LocalTell pins and consumes that source in `dd45d86a48bc9c54fcb890133741b6cf1f739b52` at versionName 1.0.37.
