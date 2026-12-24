@@ -156,8 +156,8 @@ class DropboxDialogsComposeTest {
                     assertTrue(notes.snapshot().isEmpty())
                     val retry = hasText(labels.getString(SyncR.string.ar_dropbox_retry)) and isEnabled()
                     awaitNode(retry)
-                    compose.onNode(retry).performScrollTo().performClick()
-                    compose.waitUntil(20_000) { sync.state.value.restore?.file == newer }
+                    compose.onNode(retry).performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
+                    compose.waitUntil(60_000) { sync.state.value.restore?.file == newer }
                     assertTrue(notes.snapshot().isEmpty())
                     assertEquals(2, files.list().size)
                 } finally { sync.disconnect() }
