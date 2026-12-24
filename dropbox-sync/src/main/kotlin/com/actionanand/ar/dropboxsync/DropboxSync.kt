@@ -126,7 +126,9 @@ class DropboxSync<T : Any> private constructor(
                 lastRefresh?.takeIf { it.first == owner }?.let { return@withLock it.second }
             }
             refreshConnectionOnce(recovering).also {
-                lastRefresh = owner to it
+                val error = (it as? SyncResult.Failure)?.error
+                // A different binding can already be waiting to verify after a stale refresh.
+                lastRefresh = if (error == SyncError.SESSION_CHANGED || error == SyncError.BUSY) null else owner to it
                 refreshSequence.incrementAndGet()
             }
         }
