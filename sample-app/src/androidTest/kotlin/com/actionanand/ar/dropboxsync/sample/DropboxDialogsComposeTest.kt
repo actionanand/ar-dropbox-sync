@@ -541,7 +541,10 @@ class DropboxDialogsComposeTest {
                 assertEquals(PasswordStatus.READY, sync.state.value.password)
                 edit(passwordTag, "a")
                 save(labels).assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick) { it() }
-                compose.waitUntil(60_000) { sync.state.value.restore?.file == older }
+                compose.waitUntil(60_000) {
+                    sync.state.value.restore?.file == older && !sync.state.value.busy &&
+                        sync.operationState.value?.active != true
+                }
                 assertTrue(sync.previewRestore(latest) is SyncResult.Success)
             } finally { sync.disconnect(); current.fill('\u0000'); old.fill('\u0000') }
         }
