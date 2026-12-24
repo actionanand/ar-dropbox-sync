@@ -152,6 +152,9 @@ class BackupEngine<T : Any>(
                 if (list() != inspection.files) fail(SyncError.REMOTE_CHANGED)
                 if (fingerprint(adapter.snapshot()) != logical) fail(SyncError.LOCAL_CHANGED)
                 (adapter as? BackupUploadObserver)?.onUploadStarted(logical)
+                // Mark the transfer before a receipt can survive cancellation. From here
+                // the host must pause any remaining pending bytes on deliberate cancellation.
+                checkpoint(SyncStage.UPLOADING)
                 save(journal.read().copy(pending = pending))
             } catch (error: Exception) {
                 if (payload.retain != null) {
@@ -164,7 +167,8 @@ class BackupEngine<T : Any>(
                 }
                 throw error
             }
-            checkpoint(SyncStage.UPLOADING)
+            currentCoroutineContext().ensureActive()
+            active()
             val uploaded = payload.upload(pending, replaced)
             requireReceipt(pending, uploaded)
             val withReceipt = pending.copy(receipt = uploaded)

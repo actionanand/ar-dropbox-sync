@@ -97,6 +97,22 @@ class NormalUploadRecoveryTest {
         }
     }
 
+    @Test fun cancellationAtTheUploadBoundaryDoesNotOrphanARetainedPayload() = runBlocking {
+        fixture(file = true, protected = true) { f ->
+            val cancelled = f.engine { stage ->
+                if (stage == SyncStage.UPLOADING) {
+                    assertTrue(f.retained().isFile)
+                    throw SyncException(SyncError.AUTHORIZATION_CANCELLED)
+                }
+            }
+            expect(SyncError.AUTHORIZATION_CANCELLED) { cancelled.sync(f.password) }
+            assertTrue(f.remote.uploadBodies.isEmpty())
+            f.assertClean()
+            assertNotNull(f.engine().sync(f.password).uploaded)
+            assertEquals(1, f.remote.uploadBodies.size)
+        }
+    }
+
     @Test fun storageFailureAndInterruptedPreparationDoNotLeaveAnUnrecoverableReceipt() = runBlocking {
         fixture(file = true, protected = true) { f ->
             f.recovery.parentFile!!.mkdirs()
@@ -181,8 +197,9 @@ class NormalUploadRecoveryTest {
         private val adapter = if (file) FileAdapter() else ArrayAdapter()
         fun transport() = DropboxRemote(remote.client(), config, {}, privateDirectory = work,
             recoveryDirectory = recovery, recoveryStore = DeviceStore(context, scope), account = "fixture")
-        fun engine() = BackupEngine(config, adapter, transport(), DeviceStore(context, scope).journal("fixture"),
-            AndroidProtection(4096), {}) {}
+        fun engine(stage: (SyncStage) -> Unit = {}) =
+            BackupEngine(config, adapter, transport(), DeviceStore(context, scope).journal("fixture"),
+                AndroidProtection(4096), {}, stage)
         fun retained() = recovery.listFiles().orEmpty().single()
         suspend fun firstTransfer(): PendingBackup {
             remote.failBeforeCommit = true
