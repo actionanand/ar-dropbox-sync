@@ -19,7 +19,8 @@ class SavedRestorePasswordTest {
         val remote = ArchiveRemote()
         val file = remote.seed("/invalidate", "Fixture".encodeToByteArray())
         val sync = DropboxSync.initialize(context, DropboxSyncConfig("Authorization", storageNamespace = namespace,
-            managedDirectory = "/invalidate", passwordProtectionEnabled = true), Adapter, demonstrationRemote = remote)
+            managedDirectory = "/invalidate", passwordProtectionEnabled = true,
+            retentionScope = RetentionScope.MANAGED_DIRECTORY), Adapter, demonstrationRemote = remote)
         val password = "Fixture8!".toCharArray()
         try {
             success(sync.refreshConnection())
