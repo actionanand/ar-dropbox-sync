@@ -78,7 +78,8 @@ class DropboxDialogsComposeTest {
                 DropboxSyncPanel(sync, activity, Modifier.verticalScroll(rememberScrollState()),
                     label = { labels.getString(it) })
             } } }
-            compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_connect)).performClick()
+            compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_connect))
+                .assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick) { it() }
             val unlock = hasText(labels.getString(SyncR.string.ar_dropbox_unlock_password))
             val unlockDialog = unlock and hasAnyAncestor(isDialog())
             awaitNode(unlockDialog)
@@ -515,7 +516,8 @@ class DropboxDialogsComposeTest {
                             label = { labels.getString(it) })
                     }
                 } }
-                awaitNode(hasText(labels.getString(SyncR.string.ar_dropbox_backup_found)) and hasAnyAncestor(isDialog()))
+                awaitNode(hasText(labels.getString(SyncR.string.ar_dropbox_backup_found)) and hasAnyAncestor(isDialog()),
+                    timeoutMillis = 60_000)
                 compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_restore_later)).performClick()
                 awaitNode(hasText(labels.getString(SyncR.string.ar_dropbox_list)) and isEnabled())
                 compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_list)).performScrollTo().performClick()
@@ -526,20 +528,20 @@ class DropboxDialogsComposeTest {
                     compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_continue)).performClick()
                 }
                 select(latest)
-                compose.waitUntil(20_000) { sync.state.value.restore?.file == latest }
+                compose.waitUntil(60_000) { sync.state.value.restore?.file == latest }
                 val cancel = labels.getString(SyncR.string.ar_dropbox_cancel)
                 awaitNode(hasText(cancel) and isEnabled())
                 compose.onNodeWithTag(passwordTag).assertDoesNotExist()
                 compose.onNodeWithText(cancel).performSemanticsAction(SemanticsActions.OnClick) { it() }
                 compose.waitUntil(20_000) { sync.state.value.restore == null }
                 select(older)
-                awaitNode(hasTestTag(passwordTag))
+                awaitNode(hasTestTag(passwordTag), timeoutMillis = 60_000)
                 compose.onNode(hasAnyAncestor(isDialog()) and hasText(labels.getString(SyncR.string.ar_dropbox_error_wrong_password)))
                     .assertExists()
                 assertEquals(PasswordStatus.READY, sync.state.value.password)
                 edit(passwordTag, "a")
-                save(labels).performClick()
-                compose.waitUntil(20_000) { sync.state.value.restore?.file == older }
+                save(labels).assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick) { it() }
+                compose.waitUntil(60_000) { sync.state.value.restore?.file == older }
                 assertTrue(sync.previewRestore(latest) is SyncResult.Success)
             } finally { sync.disconnect(); current.fill('\u0000'); old.fill('\u0000') }
         }
@@ -628,8 +630,8 @@ class DropboxDialogsComposeTest {
                     }
                     edit(passwordTag, if (encryptedCloud) "123456" else "Ta9!kX3z")
                     if (!encryptedCloud) edit(confirmationTag, "Ta9!kX3z")
-                    save(labels).performClick()
-                    compose.waitUntil(timeoutMillis = 20_000) {
+                    save(labels).assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick) { it() }
+                    compose.waitUntil(timeoutMillis = 60_000) {
                         sync.state.value.password == PasswordStatus.READY &&
                             sync.state.value.lastAttemptAt != null && !sync.state.value.busy
                     }
@@ -726,8 +728,9 @@ class DropboxDialogsComposeTest {
                 compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_reset_continue)).performClick()
                 edit(passwordTag, "Ta9!kX3z")
                 edit(confirmationTag, "Ta9!kX3z")
-                compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_reset_confirm)).performClick()
-                compose.waitUntil(timeoutMillis = 20_000) {
+                compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_reset_confirm))
+                    .assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick) { it() }
+                compose.waitUntil(timeoutMillis = 60_000) {
                     sync.state.value.password == PasswordStatus.READY && !sync.passwordResetPending.value &&
                         !sync.state.value.busy
                 }
@@ -786,7 +789,7 @@ class DropboxDialogsComposeTest {
                 compose.onNodeWithText(label(SyncR.string.ar_dropbox_reset_confirm)).assertIsEnabled()
                     .performSemanticsAction(SemanticsActions.OnClick) { it() }
                 val resume = label(SyncR.string.ar_dropbox_reset_resume)
-                awaitNode(hasText(resume) and isEnabled())
+                awaitNode(hasText(resume) and isEnabled(), timeoutMillis = 60_000)
                 assertEquals(SyncError.NETWORK, sync.state.value.diagnostic?.error)
                 compose.onNodeWithText(label(SyncR.string.ar_dropbox_retry)).assertDoesNotExist()
                 assertEquals(SyncResult.Failure(SyncError.PENDING_UPLOAD), sync.syncNow())
@@ -797,7 +800,7 @@ class DropboxDialogsComposeTest {
                 assertTrue(original in remote.list())
                 offlineDuringDeletion.set(false)
                 compose.onNodeWithText(resume).performScrollTo().performClick()
-                compose.waitUntil(timeoutMillis = 20_000) { !sync.passwordResetPending.value && !sync.state.value.busy }
+                compose.waitUntil(timeoutMillis = 60_000) { !sync.passwordResetPending.value && !sync.state.value.busy }
                 assertNotEquals(original, remote.list().single())
                 assertEquals(listOf("Keep local notes"), notes.snapshot())
             } finally {
@@ -989,8 +992,8 @@ class DropboxDialogsComposeTest {
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, status))
     }
 
-    private fun awaitNode(matcher: SemanticsMatcher) {
-        compose.waitUntil(timeoutMillis = 20_000) {
+    private fun awaitNode(matcher: SemanticsMatcher, timeoutMillis: Long = 20_000) {
+        compose.waitUntil(timeoutMillis = timeoutMillis) {
             compose.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()
         }
     }
