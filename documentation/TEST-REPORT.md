@@ -1,5 +1,13 @@
 # Validation history
 
+## 1.5.0 compression default follow-up
+
+New Dropbox and manual backups now use compression when the caller omits `compressionEnabled`. Explicit opt-out is covered by the fixed-filename Dropbox assertion and the manual writer's format matrix. The Dropbox default regression also checks that changing only the write flag leaves the existing snapshot current. The manual device regression checks the stored format and restore for both default protected and default plaintext writes.
+
+The full JVM suite passed 102 tests. The 11 large-backup tests also passed with a 96 MiB heap. Android lint, debug builds, minified release builds, and both instrumentation APK builds passed. On API 35, all 20 native tests and four targeted sample tests passed. The sample run covered background operation lifecycle, cancellation and lost-response recovery, and encrypted backup, restore, and rotation. All four Kotlin README examples compiled in the sample module. The two configuration classes retained their public JVM descriptors. A Kotlin client compiled against published 1.4.1 observed the new defaults on the rebuilt binaries and continued to honor explicit `false` for both configurations. Translation and Git whitespace checks passed.
+
+The checksum manifest and consumer APK below belong to background-transfer commit `d9f35a9e5b4939f221be4611102263b594fa7731`, which predates this default change.
+
 ## 1.5.0 Android background backup and restore candidate
 
 Candidate source `d9f35a9e5b4939f221be4611102263b594fa7731` is on `feature/background-backup-restore`. The production implementation extends the existing Dropbox engine, journal and scheduler. It preserves the existing file upload threshold of 128 MiB, 8 MiB session chunks, compression default and backup formats.

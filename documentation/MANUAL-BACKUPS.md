@@ -16,14 +16,13 @@ val manual = ManualBackupPasswordManager(
         maxStoredBytes = 24L * 1024 * 1024,
         maxDecodedBytes = 20L * 1024 * 1024,
         passwordProtectionEnabled = true,
-        compressionEnabled = true,
         passwordPolicy = PasswordPolicy(minimumLength = 12, rejectWeakPasswords = true),
         weakPasswordTerms = setOf(appName),
     ),
 )
 ```
 
-Keep the dataset namespace stable across upgrades. The manager works offline independently of Dropbox initialization, OAuth, schedules and the Dropbox feature state. Creating one opts the dataset into password persistence. Use `passwordProtectionEnabled = false` for raw or ARGZ writes. Compression defaults to false, and restores recognize existing stored formats regardless of both write flags. Adopt a separate stored limit that accommodates format overhead while keeping your logical limit. [Sizing examples](CONFIGURATION.md#compressed-backups-with-a-20-mib-logical-limit)
+Keep the dataset namespace stable across upgrades. The manager works offline independently of Dropbox initialization, OAuth, schedules and the Dropbox feature state. Compression defaults to `true`. Set `compressionEnabled = false` to write uncompressed files. With password protection disabled, new files use ARGZ when compression is on or raw bytes when it is off. Restore recognizes supported existing formats independently of both write flags. Set a stored limit that accommodates format overhead in addition to your logical limit. [Sizing examples](CONFIGURATION.md#compressed-backups-with-a-20-mib-logical-limit)
 
 ## Native API
 

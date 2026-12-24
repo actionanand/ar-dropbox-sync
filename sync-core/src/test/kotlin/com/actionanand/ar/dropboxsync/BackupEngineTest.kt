@@ -18,7 +18,7 @@ class BackupEngineTest {
     @Test fun compressedArrayBackupsKeepLogicalIdentityAcrossWriteFlagChanges() = runBlocking {
         val value = "{\"name\":\"தமிழ் 🌿\"}".repeat(500)
         val storedLimit = 1024L
-        val compressedConfig = config.copy(compressionEnabled = true, maxDecodedBackupBytes = value.encodeToByteArray().size.toLong())
+        val compressedConfig = config.copy(maxDecodedBackupBytes = value.encodeToByteArray().size.toLong())
         val compressed = BackupEngine(compressedConfig, adapter, remote, journal, Plaintext(), {})
         adapter.value = value
         val uploaded = assertNotNull(compressed.sync(null).uploaded)
@@ -84,7 +84,8 @@ class BackupEngineTest {
     }
 
     @Test fun singleBackupUsesOneStableFilename() = runBlocking {
-        val single = BackupEngine(config.copy(retentionCount = 1, managedDirectory = null), adapter, remote, journal, Plaintext(), {})
+        val uncompressed = config.copy(retentionCount = 1, managedDirectory = null, compressionEnabled = false)
+        val single = BackupEngine(uncompressed, adapter, remote, journal, Plaintext(), {})
         adapter.value = "first"
         val first = assertNotNull(single.sync(null).uploaded)
         assertEquals("/Backup.backup", first.path)

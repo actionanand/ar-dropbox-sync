@@ -22,7 +22,7 @@ The Android module exposes the offline `ManualBackupPasswordManager`. The Compos
 
 ## Backup compression since 1.3.0
 
-Set `DropboxSyncConfig.compressionEnabled` to control new writes. It defaults to false. Use `maxDecodedBackupBytes` for the original application-byte limit and `maxBackupBytes` for the stored-file limit. Manual, forced and scheduled requests, native rotation and password-reset recovery use the same setting. An upload already prepared keeps its exact bytes and verification metadata across retries. Restore detects format from the file, independent of the option. No Compose control is required. See [configuration and sizing](CONFIGURATION.md#compressed-backups-with-a-20-mib-logical-limit) and [manual file APIs](ENCRYPTION.md#manual-backups).
+`DropboxSyncConfig.compressionEnabled` defaults to `true`. Set it to `false` to keep writing uncompressed backups. Use `maxDecodedBackupBytes` for the original application-byte limit and `maxBackupBytes` for the stored-file limit. Manual, forced and scheduled Dropbox requests, native rotation and password-reset recovery use the same setting. A prepared upload keeps its exact bytes and verification metadata across retries. Restore detects the stored format independently of the write option. [Configuration and sizing](CONFIGURATION.md#compressed-backups-with-a-20-mib-logical-limit) · [Manual file APIs](ENCRYPTION.md#manual-backups)
 
 ## Password policy in 1.2.0
 

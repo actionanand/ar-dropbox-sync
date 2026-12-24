@@ -18,7 +18,7 @@ Background transfer presentation, notification preferences and authorization use
 | `retentionEnabled` | True. Set false to disable retention and fixed-name replacement regardless of count. |
 | `retentionScope` | `OWNED_ONLY` (default): only exact device-owned receipts. `MANAGED_DIRECTORY`: opt in to retaining the newest matching, valid backups across installations/devices in a dedicated non-root app-controlled directory. |
 | `maxBackupBytes` | Omitted, null, zero and negative values mean no application limit on stored backups. A positive limit covers the whole file, including framing and encryption overhead. ByteArray and ARDS v1 paths also have a 64 MiB capacity boundary. |
-| `compressionEnabled` | False. Opt in to GZIP for new uploads, before encryption when a password is active. Restore always detects the stored format. |
+| `compressionEnabled` | True. New uploads use GZIP before encryption when a password is active. Use `false` for uncompressed writes. Restore detects the stored format. |
 | `maxDecodedBackupBytes` | Optional positive limit on original encoded bytes for writes and restores. When omitted, the compressed format uses the lesser of the stored limit and 1 GiB. ByteArray adapters also enforce their 64 MiB boundary. |
 | `passwordProtectionEnabled` | False. Set true for password setup and rotation. Previously configured password protection and explicit encrypted restore remain supported. |
 | `defaultLanguage` | `DropboxLanguage.ENGLISH`; used only when the primary host locale is unsupported. |

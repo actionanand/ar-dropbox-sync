@@ -29,7 +29,7 @@ data class DropboxSyncConfig(
     /** Opt in only for a dedicated app-controlled subdirectory. */
     val retentionScope: RetentionScope = RetentionScope.OWNED_ONLY,
     /** Compress new backups. Restore always recognizes compression, regardless of this option. */
-    val compressionEnabled: Boolean = false,
+    val compressionEnabled: Boolean = true,
     /** Logical payload ceiling in bytes, separate from the stored-file ceiling. */
     val maxDecodedBackupBytes: Long? = null,
 ) {
@@ -58,7 +58,7 @@ data class DropboxSyncConfig(
         backupFileExtension, retentionCount, retentionEnabled, maxBackupBytes,
         passwordProtectionEnabled, initialSchedule, storageNamespace, minimumPasswordLength,
         appFolderName, defaultLanguage, retentionScope,
-        compressionEnabled = false, maxDecodedBackupBytes = null,
+        compressionEnabled = true, maxDecodedBackupBytes = null,
     )
 
     @Deprecated("Binary compatibility with 1.2.1", level = DeprecationLevel.HIDDEN)

@@ -2,6 +2,7 @@
 
 ## 1.5.0 candidate
 
+- Enable compression by default for new Dropbox and offline manual backups. Pass `compressionEnabled = false` to keep writing the earlier uncompressed formats. Existing backups remain readable.
 - Add observable native backup operations with exact-ID cancellation and foreground Android execution for user-initiated transfers.
 - Add reusable Material progress controls with an optional timeout, and localized progress notifications for active transfers.
 - Keep encrypted Dropbox restore preview and confirmation separate, including when a transfer runs without an Activity.

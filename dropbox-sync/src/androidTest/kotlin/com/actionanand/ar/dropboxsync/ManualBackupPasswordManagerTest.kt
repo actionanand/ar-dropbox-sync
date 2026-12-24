@@ -202,6 +202,20 @@ class ManualBackupPasswordManagerTest {
         }
     }
 
+    @Test fun omittedCompressionWritesCompressedManualBackups() = runBlocking {
+        val options = ManualBackupPasswordConfig(namespace, config.maxStoredBytes, config.maxDecodedBytes)
+        val manager = open(options)
+        success(manager.setPassword(old, old))
+        val encrypted = success(manager.encode(payload))
+        assertTrue(StreamingEnvelope.recognizesCompressed(encrypted))
+        assertArrayEquals(payload, restored(manager.decodeForRestore(encrypted)))
+
+        val plaintext = open(options.copy(passwordProtectionEnabled = false))
+        val compressed = success(plaintext.encode(payload))
+        assertTrue(BackupCompression.recognizes(compressed))
+        assertArrayEquals(payload, restored(plaintext.decodeForRestore(compressed)))
+    }
+
     @Test fun failedAtomicChangeAndResetKeepThePreviousCredentialAndRecord() = runBlocking {
         val manager = open()
         success(manager.setPassword(old, old))

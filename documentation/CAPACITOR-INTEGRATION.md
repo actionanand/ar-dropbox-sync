@@ -4,6 +4,8 @@ An Android Capacitor plugin can use the `dropbox-sync` Maven module. The Compose
 
 For a Kotlin bridge, use a compiler that reads the published Kotlin 2.4 metadata. When using AGP's built-in Kotlin, align its Kotlin Gradle Plugin with the version in the installation guide. Java callers can use the same JVM APIs.
 
+New native backups use compression by default in 1.5.0. Pass `compressionEnabled = false` when the host needs uncompressed output. Restore recognizes existing compressed and uncompressed files independently of this setting. [Migration](MIGRATION.md#upgrading-to-150)
+
 1. In a plugin call from a visible, authorized user gesture, call `startSync()`, `startRestorePreview()`, or the applicable typed start method. Return the operation ID to JavaScript.
 2. Forward the current value of `operationState` and subsequent updates. A recreated WebView should read the StateFlow again and attach to the existing ID. It should avoid issuing another start request just to recover UI state.
 3. Call `cancelOperation(id)` for the exact operation selected by the user. Respect `canCancel`. A cancelled WebView listener does not cancel native work.
