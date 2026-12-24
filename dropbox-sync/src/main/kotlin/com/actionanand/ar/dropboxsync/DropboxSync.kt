@@ -50,6 +50,15 @@ class DropboxSync<T : Any> private constructor(
     val weakPasswordTerms: Set<String>,
     private val environment: DropboxSyncEnvironment,
 ) {
+    // Keep the existing constructor bridge used by the Kotlin companion factory.
+    private constructor(
+        context: Context, config: DropboxSyncConfig, adapter: BackupDataAdapter<T>,
+        legacy: LegacyStorageMapping?, demonstration: BackupRemote?, workId: String,
+        identityId: String, datasetId: String, priorScope: String, previousNames: PreviousBackupNaming?,
+        preferencePolicy: BackupPreferencePolicy, passwordPolicy: PasswordPolicy, weakPasswordTerms: Set<String>,
+    ) : this(context, config, adapter, legacy, demonstration, workId, identityId, datasetId, priorScope,
+        previousNames, preferencePolicy, passwordPolicy, weakPasswordTerms, DropboxSyncEnvironment())
+
     private val appId = context.packageName
     private val datasetScope = datasetId
     private val temporaryDirectory = java.io.File(context.cacheDir, "ar-sync-work-$datasetScope")
@@ -1368,7 +1377,7 @@ class DropboxSync<T : Any> private constructor(
             demonstrationRemote: BackupRemote? = null,
             previousNames: PreviousBackupNaming? = null,
             startConnectionRefresh: Boolean = true,
-        ): DropboxSync<T> = initializeWithEnvironment(context, config, adapter, DropboxSyncEnvironment(),
+        ): DropboxSync<T> = initializeWithEnvironment(context, config, adapter, null,
             passwordPolicy, weakPasswordTerms, preferencePolicy, legacy, demonstrationRemote, previousNames, startConnectionRefresh)
 
         @Synchronized
@@ -1376,7 +1385,7 @@ class DropboxSync<T : Any> private constructor(
             context: Context,
             config: DropboxSyncConfig,
             adapter: BackupDataAdapter<T>,
-            environment: DropboxSyncEnvironment,
+            environment: DropboxSyncEnvironment?,
             passwordPolicy: PasswordPolicy = PasswordPolicy(),
             weakPasswordTerms: Set<String> = emptySet(),
             preferencePolicy: BackupPreferencePolicy = BackupPreferencePolicy(),
@@ -1399,8 +1408,13 @@ class DropboxSync<T : Any> private constructor(
             val priorScope = if (previousNames == null) workId else sha256(listOf(namespace, config.appKey,
                 config.dropboxDirectory, previousNames.prefix, previousNames.extension).joinToString("\u0000"))
             val worker = sha256("work-v2/" + workId)
-            return DropboxSync(app, config, adapter, legacy, demonstrationRemote, worker, identityId,
-                datasetId, priorScope, previousNames, preferencePolicy, passwordPolicy, terms, environment).also {
+            val sync = if (environment == null)
+                DropboxSync(app, config, adapter, legacy, demonstrationRemote, worker, identityId,
+                    datasetId, priorScope, previousNames, preferencePolicy, passwordPolicy, terms)
+            else
+                DropboxSync(app, config, adapter, legacy, demonstrationRemote, worker, identityId,
+                    datasetId, priorScope, previousNames, preferencePolicy, passwordPolicy, terms, environment)
+            return sync.also {
                 instances[worker] = it
                 if (startConnectionRefresh) it.recoverColdConnection()
             }
