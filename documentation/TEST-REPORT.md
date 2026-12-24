@@ -1,5 +1,68 @@
 # Validation history
 
+## 1.5.0 WorkManager retry identity and lifecycle
+
+Reviewed base `67465a07c610dd619d844ceb60301d8814d73483`. Pinned artifact source `92ff14e1e408ce271f3e13d9aa455fc9ff1c3f2b` on `feature/background-backup-restore`.
+
+| Changed file | Behavior covered |
+| --- | --- |
+| `dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/SyncWork.kt` | Pass the real WorkRequest UUID and observe cancellation or removal in WorkManager. |
+| `dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/DropboxSync.kt` | Scope retries and cancellation records to the WorkRequest and schedule window. Retire ineligible attempts and advance an exhausted periodic window while preserving an applicable Dropbox retry deadline. |
+| `dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/BackupOperations.kt` | Release obsolete waits and their notifications while retaining the engine journal. Reuse the operation and notification IDs for eligible retries of the same request and window. |
+| `dropbox-sync/src/androidTest/kotlin/com/actionanand/ar/dropboxsync/DropboxSyncWorkerTest.kt` | Invoke `DropboxSyncWorker.doWork()` with real enqueued WorkRequest UUIDs and controlled attempt counts. Use the platform notification action and the WorkManager database, alongside a synthetic Dropbox provider. |
+| `sample-app/src/androidTest/kotlin/com/actionanand/ar/dropboxsync/sample/DropboxDialogsComposeTest.kt` | Exercise the enabled Retry action directly in the existing stale restore review regression. |
+| `documentation/BACKGROUND-OPERATIONS.md`, `documentation/SCHEDULING.md`, `documentation/TEST-REPORT.md` | Document the retry lifecycle, the explicit user-initiated recovery path, and the validation record. |
+
+The worker boundary fixture checks identity across retries, independence between queued backups, stale notification cancellation, cancellation before any upload, daily and weekly rollover, request cancellation in WorkManager, exhaustion, host revocation, and verification of a possible remote commit without retransmitting a deliberately cancelled prepared upload. The original cold-start test continues to exercise the actual Android notification action with no published UI connection. An expired or replaced wait does not modify prepared bytes or the verified offset. The cancellation marker for a deliberately stopped prepared upload remains in the same store and prevents later automatic retransmission.
+
+### Isolated Maven artifacts
+
+All 40 entries in `.gradle/identity150-SHA256SUMS` passed verification. The manifest SHA-256 is `7a6e018af8831dfa7d45215bfcc8b1c314829fa723663fe159f67fabda6c9e7e`. The source archive audit matched all 37 Kotlin files in each coordinate group to the pinned commit byte for byte.
+
+| Module | Central-coordinate SHA-256 | JitPack-coordinate SHA-256 |
+| --- | --- | --- |
+| `sync-core` | `0c9b0076c5650a34bcf219f67023a8d387fc1285c2fc526de7e56b88077ba02c` | `fa72aa59a0af6edb1dfd6e59752c9f0d21eb15a1437fce3160259fb37094a125` |
+| `sync-crypto` | `3911dc784fb2b48b9fbc58464b11777eb2cb653b1d3cb7341afc357322065860` | `f9d1215dcb6f8a14082eabe0f0187c8803eddee95e90cf73b6a00224608777c0` |
+| `dropbox-sync` | `1918759ad60f7ff63928c99bf4ea6800aadb29b3ef74f42574b4e9f878360b12` | `1918759ad60f7ff63928c99bf4ea6800aadb29b3ef74f42574b4e9f878360b12` |
+| `dropbox-sync-compose` | `bf78c5890a4807b689a7bae64866ef20ff74469142e369b089ce76a03b412a46` | `bf78c5890a4807b689a7bae64866ef20ff74469142e369b089ce76a03b412a46` |
+
+The library build passed all 107 JVM tests, Android lint, debug assembly, minified release assembly, and both instrumentation APK builds. All 11 large-backup JVM tests passed at a 96 MiB heap. The sample built debug and minified release APKs against the isolated Central and JitPack coordinates. The ABI audit retained 298 published 1.4.1 JVM descriptors across 20 classes. Java and Kotlin clients compiled against 1.4.1 ran with both staged coordinate groups. The Kotlin client verified compression defaults and explicit opt-out. The original two-argument worker entry point retains its JVM descriptor.
+
+The first API 35 native run passed 27 of 28 tests. The failing fixture selected an Android notification left visible by an earlier test. Fixture commit `28fcdcc19db21b90b269512f99ce2761f952d2cc` matches the real notification action to the exact operation ID before exercising it. Only the instrumentation fixture changed after the artifact source pin. The corrected instrumentation APK has SHA-256 `bad3fc0a797ae8bd62c759ea57d7309e03592bd6449beaae291c08bfb3136847`.
+
+The first API 35 sample run passed 42 of 43 tests. It rejected the stale restore as expected, then timed out waiting for a fresh review after a simulated touch on Retry. Fixture commit `9c8a72eceacad294cef5985e1d7a2b0e95b5ab06` dispatches the enabled Retry action through Compose semantics and allows 60 seconds for rediscovery. The assertions for the stale and fresh reviews are unchanged. The corrected sample instrumentation APK has SHA-256 `f82f426754e26b95672c432f5c863c7b974272f60e6c8e5977218b3118bdb2ea`.
+
+All five new worker tests and the existing cold-start cancellation test passed on both APIs. The validation workflow already runs both instrumentation modules and the JVM suites.
+
+| Serial device suite | API 26 | API 35 |
+| --- | --- | --- |
+| Native Android | 28 passed in 169.672 s | 28 passed in 172.839 s |
+| Sample Android | 42 passed, 1 skipped in 357.246 s | 43 passed in 396.509 s |
+| LocalTell against the staged candidate | 21 passed in 113.857 s | 21 passed in 122.234 s |
+| Headless Capacitor | — | 2 passed in 10.492 s |
+
+The sample skipped the API 26 runtime notification permission test because Android exposes that permission starting at API 33. API 35 passed that test. The final device runs are recorded in `.gradle/identity150-*-api26.log` and `.gradle/identity150-*-api35.log`. The corrected API 35 native and sample runs use the `rerun` filenames.
+
+### Isolated consumer validation
+
+LocalTell used archived snapshot `d71424760ab61d9b704085525f183979977ab8a9`. All 227 archived files matched the validation checkout after accounting for the two candidate dependency version substitutions in its isolated build file. An external Gradle init script verified all four Central-coordinate binary hashes on both the debug and release runtime classpaths. LocalTell passed 312 JVM tests and 54 Python tests. One existing Windows symlink fixture was skipped. Lint, debug and instrumentation APKs, and minified release APK and app bundle builds passed. The geographic asset matched in all three output formats. The native symbol check reported four pre-stripped AndroidX graphics binaries.
+
+The validation APK is `.gradle/identity150-validation/LocalTell-1.5.0-encrypted-debug.apk`, SHA-256 `3f5fe9b839e5e77bafc5afbbfaf12068a83f6ae6c6b5dd5c4f053ffab18d3af1`. It uses `com.actionanand.localtell.app.debug`, versionName `1.0.38-debug`, versionCode 48, encrypted test mode and `/localtell-library-test-backups`. The build uses an offline placeholder Dropbox App Key.
+
+The API 26 debug upgrade installed versionCode 48 over versionCode 47 without uninstalling or clearing data. The package kept its first-install timestamp, and the new build recovered the manual backup credential saved by the old build.
+
+The first separate API 26 offline screen test timed out waiting for the password creation dialog to close after tapping Cancel. The same production screen test passed in both full LocalTell suites. The offline rerun passed in 37.957 seconds on a fresh emulator with the same APKs. Android reported no default network before and after both offline runs.
+
+The isolated Capacitor 8.7.1 fixture built its debug and instrumentation APKs and resolved `dropbox-sync`, `sync-core`, and `sync-crypto` at the three Central-coordinate hashes above. Its runtime graph contains no Compose modules.
+
+Android 15 also logged a real `dataSync` foreground service timeout after the platform limit was temporarily shortened to five seconds. The held transfer stopped, the application process survived, and the platform configuration was restored.
+
+Git whitespace validation passed. The ordinary LocalTell checkout remained clean at its original commit. Both isolated coordinate groups and the consumer APKs were built locally.
+
+### Release gates
+
+Live Dropbox testing and a representative production-signed consumer upgrade remain required. The available local emulator images cover API 26 and 35. This pass leaves API 33, 34, and 36 device behavior unverified.
+
 ## 1.5.0 background transfer hardening
 
 Reviewed base `64b4fd9dd1e7c9f231bdb56f0dc39eff58853eb7`. Candidate source `72de3aeee034e23011842be3a8c2808d2f4df01e`. The tracked change list is available with `git diff --name-status 64b4fd9..72de3ae`.
@@ -437,10 +500,9 @@ Dropbox history preview has one intentional behavior change for existing callers
 
 Live Dropbox testing and signed consumer upgrade validation remain pending release checks. The existing workflows still govern review, real Dropbox validation with synthetic data, release authorization, Central staging and JitPack verification. Confirm public 1.4.0 availability in the intended registry before upgrading ordinary consumer dependencies. [Publishing checklist](PUBLISHING.md) · [Release runbook](RELEASE-RUNBOOK.md)
 
-Review the local diff before committing and pushing the feature branch from WSL2.
+Review the local diff from the repository root before committing and pushing the feature branch from WSL2.
 
 ```bash
-cd /mnt/c/AR_Files/code/ar-dropbox-sync
 git branch --show-current
 git status --short
 git diff --check
