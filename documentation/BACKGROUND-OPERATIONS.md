@@ -1,0 +1,70 @@
+# Android backup and restore operations
+
+Use `DropboxSyncPanel` to show a transfer's current stage and recorded byte count. A user can minimize the progress dialog immediately and reopen it from the backup screen. The default 60-second timer minimizes the dialog on a slow transfer. Fast transfers complete as soon as verification finishes.
+
+Native consumers can start and observe the same engine without Compose. Initialize once in `Application.onCreate`, then call a start method from an authorized, visible user gesture.
+
+```kotlin
+sync.configureOperations(BackupOperationOptions(foregroundWaitMillis = 30_000))
+
+when (val request = sync.startSync()) {
+    is SyncResult.Success -> {
+        val id = request.value.id
+        // Collect sync.operationState from any subsequent Activity or bridge instance.
+        // sync.cancelOperation(id) cancels this exact operation if still safe.
+    }
+    is SyncResult.Failure -> showError(request.error)
+}
+```
+
+The typed handle exposes `await()`. Cancelling a waiter leaves detached work running. Existing suspend functions continue to run in the caller's coroutine and propagate its cancellation. Operations reject conflicting starts with `SyncError.BUSY`; a WorkManager collision uses its existing backoff. The state includes an opaque ID, operation kind, lifecycle, stage, transferred bytes, and a typed failure where available. It contains no account identifier, credentials, backup filename, or data records. Capture the typed result from the handle when your UI needs it.
+
+| Option | Default | Behavior |
+| --- | --- | --- |
+| `foregroundWaitMillis` | `60_000L` | Dialog-only delay. `null` disables automatic minimization. Zero minimizes immediately. Negative values are rejected. |
+| `notifyOnCompletion` | `true` | Show a terminal completion notification when Android allows it. Restore previews requiring review have their own notification. |
+| `notifyOnFailure` | `true` | Show a terminal waiting, recovery, or failure notification when possible. |
+| `notificationIcon` | `0` | Use the Android transfer icon. Supply a valid monochrome drawable resource to customize it. |
+| `allowBackgroundRestore` | `false` | Enable confirmed background writes only after the host has verified the adapter and its authorization boundary. |
+| `isAuthorized` | `{ true }` | Nonblocking, thread-safe check used by detached operations. Provide a current host session check for PIN- or login-protected data. |
+
+## Android execution
+
+The native AAR contributes its data-sync foreground service and manifest permissions. The caller starts user-initiated work while the app is eligible, and the engine waits until the service is promoted. The notification uses the normal app launcher. The library never requests notification permission or takes the user through a login bypass. Hosts can request notification visibility in their normal onboarding. The foreground service still provides the required notification to Android when drawer visibility is denied. If Android denies the start or times out the service, use the displayed recovery state and the existing safe retry flow.
+
+| Android | Behavior |
+| --- | --- |
+| API 26–30 | Notification channel and ongoing foreground execution for eligible detached operations. |
+| API 31–32 | Foreground-service restrictions apply. Start from a visible user action. |
+| API 33 | The host may ask for notification permission. Android controls notification visibility and dismissal. |
+| API 34 | The merged manifest declares the foreground service's `dataSync` type and permission. |
+| API 35 | Android can time out data-sync services. The service stops and leaves recovery to the existing journal. |
+| API 36 | Existing scheduled WorkManager jobs remain subject to scheduling quotas. The direct user-initiated foreground service does not require a new scheduled job. |
+
+Daily, weekly, and queued work use the existing WorkManager worker, its network policy and retry window. Scheduled work is observable in-process. The Android process can end before a worker or user transfer finishes. File-backed uploads retain the existing prepared bytes, verified offsets and recovery receipts where available. Retrying reconciles those receipts through the existing engine. A process restart discards the in-memory handle and temporary passwords. Restore previews and confirmations must be rebuilt after a process restart.
+
+| Network policy | Behavior |
+| --- | --- |
+| Connected | Requires a connected network with the Internet capability. |
+| Unmetered | Also requires an unmetered connection. |
+| Wi-Fi | Also requires the active network to use Wi-Fi. |
+
+## Restore and cancellation
+
+Preview checks the selected revision and tries the current account's saved password. The temporary-password preview method keeps historical selection and current-head review distinct. It copies the caller's password for the in-process operation, clears its copy at termination, and never persists it. The caller should clear its own array. A preview becoming ready does not apply the restore. Confirm the exact ticket, then call the foreground suspend restore or opt into `startRestore`. The engine rechecks the Dropbox list and asks the adapter to enforce the local fingerprint and active session inside its transaction.
+
+Call `interruptBackgroundOperation()` when authorization is revoked or the host replaces the dataset. Use `isAuthorized` to read current authorization at guarded checkpoints. These checks complement the host adapter's transaction boundary. They do not replace it.
+
+Cancellation is scoped to the operation ID and current verified connection. A transfer that may have committed remains recoverable. Once a guarded local commit or remote verification has started, the UI disables ordinary cancellation. The saved schedule is preserved. Legacy file-picker and manual-backup callbacks retain their caller lifetime and permission grants.
+
+## Capacity and progress
+
+Dropbox uses a single upload for stored files up to 128 MiB and session uploads above that threshold. Session chunks are 8 MiB. Session progress reflects cumulative verified offset, while download reports bytes written. Preparation, compression, encryption, validation and verification use indeterminate indicators when work units are unknown. Compression can move a large logical payload below the session threshold.
+
+| Limit | Applies to |
+| --- | --- |
+| Byte-array adapter limit | In-memory application payloads and supported envelopes. Use a file adapter to avoid holding the whole backup in a single array. |
+| Stored and decoded limits | The host's configured `maxBackupBytes` and `maxDecodedBackupBytes`, plus existing provider and protocol limits. |
+| Staging space | Local payload, intermediate compression or encryption, and prepared upload files as applicable. The engine maps staging I/O failures to the existing storage error. |
+
+See [file backups](FILE-BACKUPS.md), [configuration](CONFIGURATION.md), [Android foreground service restrictions](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start), [service timeouts](https://developer.android.com/develop/background-work/services/fgs/timeout), and [Android background work changes](https://developer.android.com/develop/background-work/services/fgs/changes).

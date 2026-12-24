@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.0 candidate
+
+- Add observable native backup operations with exact-ID cancellation and foreground Android execution for user-initiated transfers.
+- Add reusable Material progress controls with an optional timeout, and localized progress notifications for active transfers.
+- Keep encrypted Dropbox restore preview and confirmation separate, including when a transfer runs without an Activity.
+
 ## 1.4.1 candidate
 
 - Discover and authenticate an existing Dropbox backup during first connection. Continue to a guarded restore review after unlock, including in OFF mode, while keeping restore confirmation explicit.

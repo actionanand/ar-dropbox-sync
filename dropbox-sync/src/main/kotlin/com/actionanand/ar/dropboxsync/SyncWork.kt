@@ -84,7 +84,7 @@ class DropboxSyncWorker(context: Context, parameters: WorkerParameters) : Corout
         val automatic = inputData.getBoolean("automatic", false)
         return when (val result = sync.performWork(generation, automatic)) {
             is SyncResult.Success -> Result.success()
-            is SyncResult.Failure -> if (result.error in DropboxSync.retryableErrors && runAttemptCount < 6) {
+            is SyncResult.Failure -> if ((result.error == SyncError.BUSY || result.error in DropboxSync.retryableErrors) && runAttemptCount < 6) {
                 Result.retry()
             } else if (automatic) Result.success() else Result.failure()
         }

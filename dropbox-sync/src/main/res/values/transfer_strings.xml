@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ar_transfer_channel">Backup and restore</string>
+    <string name="ar_transfer_backup">%1$s backup</string>
+    <string name="ar_transfer_restore">%1$s restore</string>
+    <string name="ar_transfer_bytes">%1$s · %2$s / %3$s</string>
+    <string name="ar_transfer_cancel_restore">Cancel restore</string>
+    <string name="ar_transfer_cancel_backup">Cancel backup</string>
+    <string name="ar_transfer_review">Ready for review</string>
+    <string name="ar_transfer_network">Network unavailable. Retry when connected.</string>
+    <string name="ar_transfer_recovery">Interrupted. Reopen the app to review or resume.</string>
+    <string name="ar_transfer_completed">Operation completed</string>
+    <string name="ar_transfer_cancelled">Operation cancelled</string>
+    <string name="ar_transfer_failed">Operation failed</string>
+    <string name="ar_transfer_listing">Checking Dropbox</string>
+    <string name="ar_transfer_downloading">Downloading backup</string>
+    <string name="ar_transfer_uploading">Uploading backup</string>
+    <string name="ar_transfer_verifying">Verifying backup</string>
+    <string name="ar_transfer_restoring">Restoring backup</string>
+    <string name="ar_transfer_retention">Applying retention settings</string>
+    <string name="ar_transfer_preparing">Preparing operation</string>
+    <string name="ar_transfer_compressing">Compressing backup</string>
+    <string name="ar_transfer_encrypting">Encrypting backup</string>
+    <string name="ar_transfer_validating">Validating backup</string>
+    <string name="ar_transfer_background">Continue in background</string>
+    <string name="ar_transfer_view">View progress</string>
+    <string name="ar_transfer_backup_title">Backup progress</string>
+    <string name="ar_transfer_restore_title">Restore progress</string>
+    <string name="ar_transfer_protecting">Compressing and encrypting backup</string>
+</resources>

@@ -86,6 +86,9 @@ class BackupEngine<T : Any>(
 
     suspend fun check(password: CharArray?): ChangeCheck = inspect(password).check
 
+    /** Optional advisory stage callback. No payload data or estimates are emitted. */
+    var onPayloadStage: (BackupPayloadStage) -> Unit = {}
+
     /** Reports the revision that requires a password after its public framing has been checked. */
     suspend fun check(password: CharArray?, onPasswordRequired: (BackupFile) -> Unit): ChangeCheck =
         inspect(password, onPasswordRequired).check
@@ -172,6 +175,7 @@ class BackupEngine<T : Any>(
         resumable: Boolean = true,
         action: suspend (Long, String, suspend (PendingBackup, BackupFile?) -> BackupFile) -> R,
     ): R {
+        onPayloadStage(BackupPayloadStage.PREPARING)
         val transport = remote as? FileBackupRemote
         if (adapter is FileBackupDataAdapter<T>) {
             if (transport == null) fail(SyncError.CAPACITY_OR_ADAPTER)
@@ -185,6 +189,7 @@ class BackupEngine<T : Any>(
                     return@withTemporary withCompressedFile(transport, file, password, resumable, action)
                 }
                 if (password != null && file.length() > DropboxSyncConfig.MAX_BYTES - PasswordEnvelope.V1_OVERHEAD_BYTES) {
+                    onPayloadStage(BackupPayloadStage.ENCRYPTING)
                     val streaming = protection as? StreamingBackupProtection ?: fail(SyncError.CAPACITY_OR_ADAPTER)
                     val coroutine = currentCoroutineContext()
                     return@withTemporary withTemporary(transport) { encrypted ->
@@ -196,6 +201,7 @@ class BackupEngine<T : Any>(
                     }
                 }
                 if (password != null) {
+                    onPayloadStage(BackupPayloadStage.ENCRYPTING)
                     val plaintext = file.readBytes()
                     val encrypted = try { protection.encode(plaintext, password) } finally { plaintext.fill(0) }
                     validateArraySize(encrypted.size.toLong())
@@ -205,6 +211,8 @@ class BackupEngine<T : Any>(
             }
         }
         val data = adapter.encode(snapshot)
+        if (config.compressionEnabled) onPayloadStage(if (password == null) BackupPayloadStage.COMPRESSING else BackupPayloadStage.PROTECTING)
+        else if (password != null) onPayloadStage(BackupPayloadStage.ENCRYPTING)
         if (!config.compressionEnabled) validateArraySize(data.size.toLong())
         validateDecodedSize(data.size.toLong(), compressed = config.compressionEnabled)
         val checkpoint = payloadCheckpoint()
@@ -230,6 +238,7 @@ class BackupEngine<T : Any>(
     ): R {
         val checkpoint = payloadCheckpoint()
         val limit = config.effectiveMaxBackupBytes
+        onPayloadStage(BackupPayloadStage.COMPRESSING)
         return withTemporary(transport) { frame ->
             compression {
                 source.inputStream().use { input ->
@@ -237,6 +246,7 @@ class BackupEngine<T : Any>(
                 }
             }
             if (password == null) return@withTemporary submitFile(transport, frame, resumable, action)
+            onPayloadStage(BackupPayloadStage.ENCRYPTING)
             withTemporary(transport) { encrypted ->
                 compression {
                     frame.inputStream().use { input ->
@@ -677,12 +687,14 @@ class BackupEngine<T : Any>(
     private suspend fun canPrune(file: BackupFile, password: CharArray?): Boolean {
         return try {
             if (adapter is FileBackupDataAdapter<T>) withVerifiedFile(file) { source ->
+                onPayloadStage(BackupPayloadStage.VALIDATING)
                 if (encryptedPrefix(source) != (password != null)) false else {
                     readDecodedFile(source, password)
                     true
                 }
             } else {
                 val bytes = readVerified(file)
+                onPayloadStage(BackupPayloadStage.VALIDATING)
                 // Preserve snapshots protected by a different password or protection mode.
                 if (arrayEncrypted(bytes) != (password != null)) false else {
                     readDecodedArray(bytes, password)

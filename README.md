@@ -1,6 +1,6 @@
 # AR Dropbox Sync
 
-The 1.4.1 candidate lets users restore encrypted manual backups with the original file password when the saved credential is inaccessible. This works offline in the reusable Compose controls and through an Android API for custom restore screens. [Manual backup guide](documentation/MANUAL-BACKUPS.md) · [Shared backup protocol](documentation/BACKUP-PROTOCOL.md)
+The 1.5.0 candidate adds Android transfer progress, background continuation and exact-operation cancellation. Manual encrypted backups can still be restored offline using the original file password. [Manual backup guide](documentation/MANUAL-BACKUPS.md) · [Shared backup protocol](documentation/BACKUP-PROTOCOL.md)
 
 Hosts can add a `PasswordPolicy` for password creation and rotation. Existing encrypted backups can be unlocked using their original passwords. Backup size and retention are controlled by the host unless it opts into `BackupPreferencePolicy` editors. See [configuration](documentation/CONFIGURATION.md).
 
@@ -12,7 +12,7 @@ and reset the managed Dropbox backup history after explicit consent. See
 
 Reusable, open-source Dropbox backup, restore and snapshot synchronization for Kotlin Android applications. Your app supplies its data format and transactional restore logic; the library manages Dropbox OAuth, snapshot comparison, verified transfers, scheduling, retention and optional encryption. Use the Material 3 Compose UI or build your own.
 
-The 1.4.1 examples target the release candidate. Check public availability separately for each registry. [Maven Central](https://central.sonatype.com/namespace/io.github.actionanand.ar) · [JitPack](https://jitpack.io/#actionanand/ar-dropbox-sync) · [GitHub releases](https://github.com/actionanand/ar-dropbox-sync/releases)
+The 1.5.0 examples target the release candidate. Check public availability separately for each registry. [Maven Central](https://central.sonatype.com/namespace/io.github.actionanand.ar) · [JitPack](https://jitpack.io/#actionanand/ar-dropbox-sync) · [GitHub releases](https://github.com/actionanand/ar-dropbox-sync/releases)
 
 [CI validation](https://github.com/actionanand/ar-dropbox-sync/actions/workflows/validate.yml) · [Apache 2.0 license](LICENSE)
 
@@ -39,7 +39,7 @@ See [installation and compatibility](documentation/INSTALLATION.md) for minimum 
 
 ## Installation
 
-The installation examples use 1.4.1. Use the isolated repository procedure for local candidate validation. [Publishing guide](documentation/PUBLISHING.md#local-validation)
+The installation examples use 1.5.0. Use the isolated repository procedure for local candidate validation. [Publishing guide](documentation/PUBLISHING.md#local-validation)
 
 ### Maven Central (preferred)
 
@@ -58,9 +58,9 @@ In the host's `app/build.gradle.kts`:
 
 ```kotlin
 dependencies {
-    implementation("io.github.actionanand.ar:dropbox-sync-compose:1.4.1")
+    implementation("io.github.actionanand.ar:dropbox-sync-compose:1.5.0")
     // For a custom UI, use only:
-    // implementation("io.github.actionanand.ar:dropbox-sync:1.4.1")
+    // implementation("io.github.actionanand.ar:dropbox-sync:1.5.0")
 }
 ```
 
@@ -84,9 +84,9 @@ In the host's `app/build.gradle.kts`:
 
 ```kotlin
 dependencies {
-    implementation("com.github.actionanand.ar-dropbox-sync:dropbox-sync-compose:1.4.1")
+    implementation("com.github.actionanand.ar-dropbox-sync:dropbox-sync-compose:1.5.0")
     // For a custom UI, use only:
-    // implementation("com.github.actionanand.ar-dropbox-sync:dropbox-sync:1.4.1")
+    // implementation("com.github.actionanand.ar-dropbox-sync:dropbox-sync:1.5.0")
 }
 ```
 
@@ -94,10 +94,10 @@ dependencies {
 
 | Module | Maven Central | JitPack |
 | --- | --- | --- |
-| Compose UI | `io.github.actionanand.ar:dropbox-sync-compose:1.4.1` | `com.github.actionanand.ar-dropbox-sync:dropbox-sync-compose:1.4.1` |
-| Android facade | `io.github.actionanand.ar:dropbox-sync:1.4.1` | `com.github.actionanand.ar-dropbox-sync:dropbox-sync:1.4.1` |
-| Kotlin core | `io.github.actionanand.ar:sync-core:1.4.1` | `com.github.actionanand.ar-dropbox-sync:sync-core:1.4.1` |
-| Encryption | `io.github.actionanand.ar:sync-crypto:1.4.1` | `com.github.actionanand.ar-dropbox-sync:sync-crypto:1.4.1` |
+| Compose UI | `io.github.actionanand.ar:dropbox-sync-compose:1.5.0` | `com.github.actionanand.ar-dropbox-sync:dropbox-sync-compose:1.5.0` |
+| Android facade | `io.github.actionanand.ar:dropbox-sync:1.5.0` | `com.github.actionanand.ar-dropbox-sync:dropbox-sync:1.5.0` |
+| Kotlin core | `io.github.actionanand.ar:sync-core:1.5.0` | `com.github.actionanand.ar-dropbox-sync:sync-core:1.5.0` |
+| Encryption | `io.github.actionanand.ar:sync-crypto:1.5.0` | `com.github.actionanand.ar-dropbox-sync:sync-crypto:1.5.0` |
 
 Compose includes the Android module, which includes core and crypto transitively. Do not mix groups. Both registries use the same plain numeric release version. Consumers need no publisher credentials. For pre-release source or Maven-local consumption, see [publishing](documentation/PUBLISHING.md).
 
@@ -153,6 +153,9 @@ The [sample](sample-app/README.md) contains working application, Activity and ad
 [Full configuration reference](documentation/CONFIGURATION.md)
 
 ## Documentation
+
+- [Background operations and notifications](documentation/BACKGROUND-OPERATIONS.md)
+- [Headless Capacitor integration](documentation/CAPACITOR-INTEGRATION.md)
 
 | Guide | Contents |
 | --- | --- |
