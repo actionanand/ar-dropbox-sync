@@ -1,5 +1,62 @@
 # Validation history
 
+## 1.5.0 Production upload and connection recovery
+
+Reviewed base `c1812d2d6179e8f7a997ac55a765a170c57991a0`. Artifact source `18df9790f49db2fe6383cb6a4e4d94728ed81fe2` on `feature/background-backup-restore`.
+
+| Changed files | Behavior covered |
+| --- | --- |
+| `sync-core/src/main/kotlin/com/actionanand/ar/dropboxsync/BackupEngine.kt`, `FileBackup.kt` | Stage exact stored bytes before journaling through an optional transport interface. Preserve the existing contracts for providers that use the byte-array or file APIs. |
+| `dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/DropboxRemote.kt` | Retain and verify normal and session payloads, resume at the correct boundary, and clean the account's retained source. Remove scoped interrupted codec files on the next engine initialization. |
+| `dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/DropboxSync.kt`, `DropboxSyncState.kt`, `SavedSettings.kt` | Apply account-scoped provider deadlines, retry cold connection verification from validated connectivity, and expose the saved-but-unverified state. |
+| `dropbox-sync-compose/src/main/kotlin/com/actionanand/ar/dropboxsync/compose/DropboxSyncPanel.kt`, `dropbox-sync-compose/src/main/res/values/strings.xml`, `values-ta/strings.xml`, `values-sa/strings.xml` | Display the unverified connection status and allow disconnecting it in all three languages. |
+| `dropbox-sync/src/androidTest/kotlin/com/actionanand/ar/dropboxsync/NormalUploadRecoveryTest.kt`, `ProviderRecoveryLifecycleTest.kt`, `RecoveryProviderFixture.kt` | Exercise the real SDK transport with scripted responses, real app-private retention, a controlled provider clock, and connectivity and authorization gates. |
+| `sample-app/src/androidTest/kotlin/com/actionanand/ar/dropboxsync/sample/DropboxDialogsComposeTest.kt` | Wait for the historical preview to release the engine and dispatch localized password retry actions through Compose semantics. |
+| `documentation/BACKGROUND-OPERATIONS.md`, `documentation/SCHEDULING.md`, `documentation/TEST-REPORT.md` | Document single-upload restart, session checkpoint resume, provider backoff, connection recovery, and validation. |
+
+Normal upload tests covered plaintext and protected byte-array adapters, a protected file adapter, exact stored bytes after transport reconstruction, fixed-name creation and conditional replacement, and verification of an ambiguous commit while retransmission was blocked. Local and remote changes, corrupt bytes, cancellation, insufficient storage, and explicit abandonment preserved the expected journal and recovery files. The rate-limit tests advanced a controlled clock through a long transfer and repeated provider responses. The scheduled test checked that cancellation and a schedule edit leave backoff in force. The cold-start tests exercised wrong network policy, revocation, outstanding refresh during disconnect or account replacement, one discovery observer, and verification with no open observer or upload.
+
+The first test run used an account identifier shorter than the Dropbox SDK permits. A subsequent run passed 11 of 12 cases, with a storage fixture that used a one-byte free-space margin. The corrected 12-case run passed. The next candidate added an upload-stage regression that cancels between retaining the payload and committing the journal and verifies that a new request can upload safely. It also retained the published Kotlin constructor bridge.
+
+The initial API 26 native run passed 44 of 45 tests at `e54358ea283afd384bbad65336368548feb2f0eb`. The failed account-replacement test found that a new refresh could reuse a stale session's rejection while the earlier refresh released the lock. Session changes and engine-busy results are now excluded from refresh coalescing. All 13 focused API 35 tests passed on the rebuilt source in 65.401 seconds.
+
+All 107 library JVM tests, lint, debug assembly, minified release assembly, and both instrumentation APK builds passed. All 11 large-backup tests passed with a 96 MiB heap. The upload-session suite passed the lost-append, expired-session, and compressed payload above 128 MiB regressions, including the confirmed offset and stored content hash. The published 1.4.1 ABI audit retained 298 JVM descriptors across 20 classes. The reviewed 1.5.0 comparison retained 125 descriptors across six Android classes, excluding compiler accessors. The new `UNVERIFIED` enum constant is additive. Kotlin callers with exhaustive source-level connection-status checks need to handle it when recompiling. Precompiled 1.4.1 Java and Kotlin clients passed against both coordinate groups.
+
+### Isolated Maven artifacts
+
+All 40 entries in `.gradle/releaseRecovery150-SHA256SUMS` verified. Its SHA-256 is `af11f26ee859686843a8fbd8afefac03d7b3739de482aa37288d4335e5e7b537`. The 37 archived Kotlin sources in each coordinate group match the production pin byte for byte.
+
+| Module | Central-coordinate SHA-256 | JitPack-coordinate SHA-256 |
+| --- | --- | --- |
+| `sync-core` | `88d2884670f718c32980ff3548ab1a590a9eeb073ab549aabbb649f93612b67d` | `93f273a12d8c351c6e60c7ecd85cf30d474916ea16e6afe12b7775ee057d36c5` |
+| `sync-crypto` | `3911dc784fb2b48b9fbc58464b11777eb2cb653b1d3cb7341afc357322065860` | `f9d1215dcb6f8a14082eabe0f0187c8803eddee95e90cf73b6a00224608777c0` |
+| `dropbox-sync` | `6c166c20e13b073891ef4293a9a224cb947b28be01462fab84fdf5f01f1e0655` | `6c166c20e13b073891ef4293a9a224cb947b28be01462fab84fdf5f01f1e0655` |
+| `dropbox-sync-compose` | `ba356da329813031fce2514cad49b08e80e62d623c30a340d0f884044112d1f5` | `ba356da329813031fce2514cad49b08e80e62d623c30a340d0f884044112d1f5` |
+
+The sample built debug and minified release APKs against both isolated coordinate groups.
+
+### Serial Android instrumentation
+
+The rebuilt native suite passed all 45 tests on API 26 in 184.236 seconds and on API 35 in 240.166 seconds, including account replacement and the existing WorkManager and cancellation regressions. LocalTell passed all 21 tests on API 26 in 118.19 seconds and on API 35 in 133.347 seconds. Headless Capacitor passed both tests on API 35 in 13.658 seconds.
+
+The first API 35 sample run on the final production pin passed 41 of 43 tests in 650.988 seconds. An immediate second preview could run while the first still owned the engine. The Tamil manual recovery fixture timed out waiting for the decoded payload after tapping the password submission button. Fixture commits `b3a38003e6d4a320daa17ad728e136c7c5122e5b` and `07399d0627293e4d15fa738ec5eeecbcdb030944` wait for engine ownership to release and dispatch enabled password actions through Compose semantics. The stored-password and decoded-payload assertions are retained. Both changes affect instrumentation only. The corrected test APK has SHA-256 `e70793f97b69a9d909c18e5e184359653f2efae9b4e6a8fdc0ea01331706c138`.
+
+The corrected sample suite passed 42 tests in 382.171 seconds on API 26. It skipped the runtime notification permission test, which requires API 33 or later. All 43 tests passed in the full API 35 rerun in 438.010 seconds. The device runs are recorded in `.gradle/releaseRecovery150-*-api26.log` and `.gradle/releaseRecovery150-*-api35.log`.
+
+### Isolated consumer validation
+
+The LocalTell fixture used snapshot `d71424760ab61d9b704085525f183979977ab8a9` with two dependency version substitutions in its isolated build file. An external Gradle init script matched all four Central binary hashes on the debug and release classpaths. LocalTell passed 312 JVM and 54 Python tests, with one Windows symlink fixture skipped. Lint, debug and instrumentation APK assembly, and the minified release APK and app bundle passed. The ordinary LocalTell checkout stayed clean.
+
+The offline encrypted validation APK is `.gradle/releaseRecovery150-validation/LocalTell-1.5.0-encrypted-debug.apk`. Its SHA-256 is `c7d9d12e1c6438b84803be2b927742a2053f1cf5b0edfd9e85f3b4c09cab03f1`. It uses the isolated `com.actionanand.localtell.app.debug` application ID and versionCode 48.
+
+The isolated headless Capacitor 8.7.1 fixture built debug and instrumentation APKs. It resolved `dropbox-sync`, `sync-core`, and `sync-crypto` at the verified Central hashes above. The debug dependency graph contains no Compose modules.
+
+Git whitespace validation passed. Dokka produced documentation archives with warnings about unavailable external package lists.
+
+### Release gates
+
+Live Dropbox validation and a representative production-signed consumer upgrade remain required. The local emulator images cover API 26 and API 35. Device behavior on API 33, 34, and 36 remains unverified. The LocalTell validation APK uses an offline placeholder Dropbox key.
+
 ## 1.5.0 WorkManager cancellation at retry dispatch
 
 Independently reviewed base `89458476004d07ef9acab2ca2b0416cdac44d1d0`. Artifact source `14b8336f00308b957ad5768d87fa9ef123fcf31f` on `feature/background-backup-restore`.
