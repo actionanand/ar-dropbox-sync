@@ -1,8 +1,6 @@
 package com.actionanand.ar.dropboxsync
 
 import android.Manifest
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.test.platform.app.InstrumentationRegistry
@@ -20,7 +18,6 @@ class BackgroundOperationHardeningTest {
     @Test fun scheduledNotificationCancelsTheColdWorkersExactActiveAndWaitingAttempt() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
-        val manager = context.getSystemService(NotificationManager::class.java)
         val permission = Manifest.permission.POST_NOTIFICATIONS
         val grant = Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED
         if (grant) instrumentation.uiAutomation.grantRuntimePermission(context.packageName, permission)
@@ -31,19 +28,6 @@ class BackgroundOperationHardeningTest {
         val remote = InterruptedRemote()
         val sync = DropboxSync.initializeInstance(context, DropboxSyncConfig("Worker notice", storageNamespace = namespace),
             Adapter, demonstrationRemote = remote, startConnectionRefresh = false)
-        suspend fun cancelAction(except: Int? = null): Pair<Int, PendingIntent> = withTimeout(15_000L) {
-            while (true) {
-                for (notification in manager.activeNotifications) {
-                    if (notification.id != except && notification.notification.channelId == BackupTransferService.CHANNEL) {
-                        notification.notification.actions?.firstOrNull()?.let {
-                            return@withTimeout notification.id to it.actionIntent
-                        }
-                    }
-                }
-                delay(50)
-            }
-            error("No notification")
-        }
         suspend fun waitForStatus(status: BackupOperationStatus) = withTimeout(10_000L) {
             while (sync.operationState.value?.status != status) delay(25)
         }
@@ -53,11 +37,11 @@ class BackgroundOperationHardeningTest {
             assertNull(sync.connectionGeneration.value)
             assertEquals(SyncResult.Failure(SyncError.NETWORK), sync.performWork(generation, false, request, true))
             waitForStatus(BackupOperationStatus.WAITING_FOR_NETWORK)
-            val waitingId = sync.operationState.value?.id
-            val waitingAction = cancelAction()
+            val waitingId = requireNotNull(sync.operationState.value?.id)
+            val waitingAction = workerCancellationNotification(context, waitingId)
             assertEquals(SyncResult.Failure(SyncError.NETWORK), sync.performWork(generation, false, request, true))
             assertEquals(waitingId, sync.operationState.value?.id)
-            assertEquals(waitingAction.first, cancelAction().first)
+            assertEquals(waitingAction.first, workerCancellationNotification(context, waitingId).first)
             waitingAction.second.send()
             waitForStatus(BackupOperationStatus.CANCELLED)
             val calls = remote.calls
@@ -69,9 +53,10 @@ class BackgroundOperationHardeningTest {
             val next = async { sync.performWork(generation, false, UUID.randomUUID().toString(), true) }
             try {
                 waitForStatus(BackupOperationStatus.RUNNING)
-                val activeAction = cancelAction(waitingAction.first)
+                val activeId = requireNotNull(sync.operationState.value?.id)
+                val activeAction = workerCancellationNotification(context, activeId)
                 waitingAction.second.send()
-                assertFalse(sync.cancelOperation(requireNotNull(waitingId)))
+                assertFalse(sync.cancelOperation(waitingId))
                 assertTrue(sync.operationState.value?.canCancel == true)
                 activeAction.second.send()
                 withTimeout(10_000L) { while (sync.operationState.value?.canCancel == true) delay(25) }

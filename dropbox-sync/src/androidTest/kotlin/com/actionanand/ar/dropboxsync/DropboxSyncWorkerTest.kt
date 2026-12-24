@@ -145,7 +145,8 @@ class DropboxSyncWorkerTest {
             val dispatch = async { f.run(request) }
             try {
                 withTimeout(10_000) { verifying.await() }
-                assertEquals(SyncStage.VERIFYING, f.sync.operationState.value!!.stage)
+                assertEquals(SyncStage.DOWNLOADING, f.sync.operationState.value!!.stage)
+                assertNotNull(f.dataset.journal(Fixture.ACCOUNT).read().pending?.receipt)
                 assertFalse(f.sync.cancelOperation(f.sync.operationState.value!!.id))
             } finally {
                 resume.complete(Unit)
@@ -328,7 +329,6 @@ class DropboxSyncWorkerTest {
         val dataset = DeviceStore(context, sha256(listOf("dataset-v2", identity, "").joinToString("\u0000")))
         val remote = TestRemote()
         val manager = WorkManager.getInstance(context)
-        private val notifications = context.getSystemService(NotificationManager::class.java)
         private val requests = mutableListOf<UUID>()
         val sync: DropboxSync<String>
 
@@ -381,24 +381,8 @@ class DropboxSyncWorkerTest {
             return DropboxSyncWorker(context, parameters).doWork()
         }
 
-        suspend fun notificationAction(operationId: String): Pair<Int, PendingIntent> = withTimeout(15_000) {
-            val intent = Intent(context, BackupOperationCancelReceiver::class.java)
-                .setData(Uri.fromParts("ar-backup-operation", operationId, null))
-            var action: Pair<Int, PendingIntent>? = null
-            while (action == null) {
-                action = notifications.activeNotifications.firstNotNullOfOrNull { notice ->
-                    if (notice.notification.channelId != BackupTransferService.CHANNEL) null
-                    else {
-                        val expected = PendingIntent.getBroadcast(context, notice.id, intent,
-                            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
-                        notice.notification.actions?.firstOrNull { it.actionIntent == expected }
-                            ?.let { notice.id to it.actionIntent }
-                    }
-                }
-                if (action == null) delay(50)
-            }
-            action
-        }
+        suspend fun notificationAction(operationId: String): Pair<Int, PendingIntent> =
+            workerCancellationNotification(context, operationId)
 
         suspend fun awaitStatus(status: BackupOperationStatus, timeout: Long = 10_000) {
             withTimeout(timeout) { sync.operationState.first { it?.status == status } }
@@ -474,3 +458,24 @@ class DropboxSyncWorkerTest {
         override suspend fun deleteIfCurrent(file: BackupFile) = error("Unexpected deletion")
     }
 }
+
+internal suspend fun workerCancellationNotification(context: Context, operationId: String): Pair<Int, PendingIntent> =
+    withTimeout(15_000) {
+        val notifications = context.getSystemService(NotificationManager::class.java)
+        val intent = Intent(context, BackupOperationCancelReceiver::class.java)
+            .setData(Uri.fromParts("ar-backup-operation", operationId, null))
+        var action: Pair<Int, PendingIntent>? = null
+        while (action == null) {
+            action = notifications.activeNotifications.firstNotNullOfOrNull { notice ->
+                if (notice.notification.channelId != BackupTransferService.CHANNEL) null
+                else {
+                    val expected = PendingIntent.getBroadcast(context, notice.id, intent,
+                        PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
+                    notice.notification.actions?.firstOrNull { it.actionIntent == expected }
+                        ?.let { notice.id to it.actionIntent }
+                }
+            }
+            if (action == null) delay(50)
+        }
+        action
+    }
