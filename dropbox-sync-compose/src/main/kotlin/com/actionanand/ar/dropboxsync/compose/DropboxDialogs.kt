@@ -1,13 +1,11 @@
 package com.actionanand.ar.dropboxsync.compose
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.selection.selectable
+import androidx.compose.material.icons.filled.ArrowDropDown
 import java.time.temporal.WeekFields
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -30,7 +28,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextDecoration
@@ -74,7 +72,8 @@ fun DropboxScheduleDialog(
         text = {
             Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Choice("ar-dropbox-mode", label(R.string.ar_dropbox_backup_mode), frequency, BackupFrequency.entries, { frequency = it }) { label(it.resource()) }
+                Choice("ar-dropbox-mode", label(R.string.ar_dropbox_backup_mode), frequency, BackupFrequency.entries,
+                    onChange = { frequency = it }) { label(it.resource()) }
                 if (timed) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(label(R.string.ar_dropbox_time), style = MaterialTheme.typography.labelLarge)
@@ -89,11 +88,13 @@ fun DropboxScheduleDialog(
                         WeekdaySelector(day, locale, true, label) { day = it }
                     }
                 }
-                Choice("ar-dropbox-network", label(R.string.ar_dropbox_network), network, BackupNetwork.entries, { network = it }) {
+                if (frequency != BackupFrequency.OFF) Choice("ar-dropbox-network", label(R.string.ar_dropbox_network),
+                    network, BackupNetwork.entries, onChange = { network = it }) {
                     label(when (it) {
                         BackupNetwork.CONNECTED -> R.string.ar_dropbox_connected
                         BackupNetwork.UNMETERED -> R.string.ar_dropbox_unmetered
                         BackupNetwork.WIFI -> R.string.ar_dropbox_wifi
+                        BackupNetwork.METERED -> R.string.ar_dropbox_metered
                     })
                 }
             }
@@ -107,57 +108,33 @@ fun DropboxScheduleDialog(
     )
 }
 
-/** Compact, locale-ordered weekday chips. Selection follows the host Material theme. */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun WeekdaySelector(selected: DayOfWeek, locale: Locale, enabled: Boolean,
     label: @Composable (Int) -> String, onSelect: (DayOfWeek) -> Unit) {
     val first = WeekFields.of(locale).firstDayOfWeek
-    FlowRow(
-        modifier = Modifier.fillMaxWidth().selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(0.dp),
-    ) {
-        (0L until 7L).map { first.plus(it) }.forEach { day ->
-            val name = label(day.resource(short = false))
-            FilterChip(
-                selected = day == selected,
-                enabled = enabled,
-                onClick = { onSelect(day) },
-                label = { Text(label(day.resource(short = true))) },
-                modifier = Modifier.semantics { contentDescription = name },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.primary,
-                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                ),
-            )
-        }
+    Choice("ar-dropbox-weekday", null, selected, (0L until 7L).map(first::plus), enabled, onSelect) {
+        label(it.resource(short = false))
     }
 }
 
 @Composable
-private fun <T> Choice(tag: String, title: String, value: T, choices: List<T>, onChange: (T) -> Unit, label: @Composable (T) -> String) {
+internal fun <T> Choice(tag: String, title: String?, value: T, choices: List<T>, enabled: Boolean = true,
+    onChange: (T) -> Unit, label: @Composable (T) -> String) {
     var expanded by remember { mutableStateOf(false) }
-    // Keep the options in the dialog's scrollable content. The experimental Material3
-    // exposed-dropdown ABI differs between library and newer host Material3 versions.
     Column {
-        Text(title, style = MaterialTheme.typography.labelLarge)
-        OutlinedButton({ expanded = !expanded }, modifier = Modifier.fillMaxWidth().testTag(tag)) {
-            Text(label(value))
-        }
-        if (expanded) {
-            choices.forEachIndexed { index, option ->
-                val isSelected = option == value
-                Row(
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("$tag-option-$index").then(
-                        if (isSelected) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier,
-                    ).selectable(isSelected, role = Role.RadioButton, onClick = { expanded = false; onChange(option) })
-                        .padding(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(label(option))
-                    if (isSelected) Icon(Icons.Default.Check, contentDescription = null)
+        title?.let { Text(it, style = MaterialTheme.typography.labelLarge) }
+        Box {
+            OutlinedButton({ expanded = !expanded }, enabled = enabled, modifier = Modifier.fillMaxWidth().testTag(tag)) {
+                Text(label(value), Modifier.weight(1f))
+                Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+            }
+            DropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
+                choices.forEachIndexed { index, option ->
+                    val isSelected = option == value
+                    DropdownMenuItem(text = { Text(label(option)) },
+                        onClick = { expanded = false; onChange(option) },
+                        modifier = Modifier.testTag("$tag-option-$index").semantics { selected = isSelected },
+                        trailingIcon = if (isSelected) ({ Icon(Icons.Default.Check, contentDescription = null) }) else null)
                 }
             }
         }

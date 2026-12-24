@@ -14,13 +14,15 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 
-enum class BackupOperationType { SYNC, FORCED_BACKUP, SCHEDULED_BACKUP, KEEP_LOCAL, PREVIEW, RESTORE, PASSWORD_SETUP, PASSWORD_ROTATION, PASSWORD_RESET }
+enum class BackupOperationType { SYNC, FORCED_BACKUP, SCHEDULED_BACKUP, KEEP_LOCAL, PREVIEW, RESTORE, PASSWORD_SETUP, PASSWORD_ROTATION, PASSWORD_RESET, DISCOVERY }
 
 enum class BackupOperationStatus {
     STARTING, RUNNING, REVIEW_REQUIRED, WAITING_FOR_NETWORK, RECOVERY_REQUIRED, COMPLETED, CANCELLED, FAILED,
+    INTERRUPTED,
 }
 
 /** Safe for custom UIs and bridges. Detailed, typed results are available on the originating handle. */
@@ -49,8 +51,26 @@ class BackupOperationOptions(
     val allowBackgroundRestore: Boolean = false,
     /** Thread-safe, nonblocking check. Read current host lock/session state, never capture an Activity. */
     val isAuthorized: () -> Boolean = { true },
+    val manageNotificationPermission: Boolean = false,
+    val notificationPermissionTitle: String? = null,
+    val notificationPermissionDescription: String? = null,
 ) {
+    @Deprecated("Retains the original JVM constructor", level = DeprecationLevel.HIDDEN)
+    constructor(
+        foregroundWaitMillis: Long? = 60_000L,
+        notifyOnCompletion: Boolean = true,
+        notifyOnFailure: Boolean = true,
+        notificationIcon: Int = 0,
+        allowBackgroundRestore: Boolean = false,
+        isAuthorized: () -> Boolean = { true },
+    ) : this(foregroundWaitMillis, notifyOnCompletion, notifyOnFailure, notificationIcon, allowBackgroundRestore,
+        isAuthorized, false, null, null)
+
     init { require(foregroundWaitMillis == null || foregroundWaitMillis >= 0) }
+
+    companion object {
+        const val NOTIFICATION_CHANNEL_ID = "ar.backup.transfers"
+    }
 }
 
 class BackupOperationHandle<T> internal constructor(
@@ -66,6 +86,10 @@ internal class RunningBackup(
     val generation: String?,
     val options: BackupOperationOptions,
     val detached: Boolean,
+    val authorized: () -> Boolean,
+    val notificationId: Int,
+    val cancelQueuedRetry: (() -> Unit)?,
+    val terminal: CompletableDeferred<BackupOperationState>,
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<RunningBackup>
     val foreground = CompletableDeferred<Boolean>()
@@ -82,23 +106,34 @@ internal class BackupOperations(private val context: Context, private val scope:
     private val mutable = MutableStateFlow<BackupOperationState?>(null)
     val state = mutable.asStateFlow()
     private var running: RunningBackup? = null
-    private var pendingRestoreNotice: Pair<RunningBackup, RestoreReport>? = null
+    private var waiting: RunningBackup? = null
+    private val pendingRestoreNotices = linkedMapOf<String, Pair<String?, RestoreReport>>()
+    private val restoreNoticeIds = MutableStateFlow<List<String>>(emptyList())
+    val unconsumedRestoreIds = restoreNoticeIds.asStateFlow()
 
     @Synchronized
-    fun claim(type: BackupOperationType, generation: String?, detached: Boolean): RunningBackup? {
+    fun claim(type: BackupOperationType, generation: String?, detached: Boolean,
+        authorized: () -> Boolean = { true }, retryId: String? = null,
+        cancelQueuedRetry: (() -> Unit)? = null): RunningBackup? {
         if (running != null) return null
-        val item = RunningBackup(UUID.randomUUID().toString(), generation, options, detached)
-        pendingRestoreNotice = null
+        val previous = waiting
+        if (previous != null && previous.id != retryId) return null
+        waiting = null
+        val item = RunningBackup(retryId ?: UUID.randomUUID().toString(), generation, options, detached, authorized,
+            previous?.notificationId ?: nextNotificationId.getAndIncrement(), cancelQueuedRetry,
+            previous?.terminal ?: CompletableDeferred())
+        if (previous != null) item.uploadStarted = previous.uploadStarted
         running = item
         mutable.value = BackupOperationState(item.id, type,
             if (detached) BackupOperationStatus.STARTING else BackupOperationStatus.RUNNING,
             SyncStage.IDLE, null, canCancel = detached || type == BackupOperationType.SCHEDULED_BACKUP,
-            background = false, minimized = false)
+            background = false, minimized = previous != null)
         return item
     }
 
     @Synchronized
-    fun blocks(item: RunningBackup?) = running != null && running !== item
+    fun blocks(item: RunningBackup?, worker: Boolean = false) =
+        running != null && running !== item || !worker && waiting != null
 
     @Synchronized
     fun phase(item: RunningBackup?, stage: SyncStage, transfer: BackupTransferProgress? = null) {
@@ -129,10 +164,42 @@ internal class BackupOperations(private val context: Context, private val scope:
     }
 
     @Synchronized
-    fun cancel(id: String, generation: String?, interrupted: Boolean = false): Boolean {
+    fun requestCancellation(id: String, interrupted: Boolean = false): Boolean {
+        waiting?.takeIf { it.id == id && it.authorized() }?.let {
+            cancelWaiting(it, interrupted)
+            return true
+        }
         val item = running?.takeIf {
-            it.id == id && it.generation == generation && (it.detached || mutable.value?.type == BackupOperationType.SCHEDULED_BACKUP)
+            it.id == id && it.authorized() && (it.detached || mutable.value?.type == BackupOperationType.SCHEDULED_BACKUP)
         } ?: return false
+        return cancel(item, interrupted)
+    }
+
+    @Synchronized
+    fun invalidate(): Boolean {
+        pendingRestoreNotices.clear()
+        restoreNoticeIds.value = emptyList()
+        waiting?.let { cancelWaiting(it, interrupted = true); return true }
+        return running?.let { cancel(it, interrupted = true) } ?: false
+    }
+
+    private fun cancelWaiting(item: RunningBackup, interrupted: Boolean) {
+        item.cancelQueuedRetry?.invoke()
+        waiting = null
+        mutable.value = requireNotNull(mutable.value).copy(
+            status = when {
+                item.uploadStarted -> BackupOperationStatus.RECOVERY_REQUIRED
+                interrupted -> BackupOperationStatus.INTERRUPTED
+                else -> BackupOperationStatus.CANCELLED
+            },
+            canCancel = false,
+            error = null,
+            retryAfterMillis = null,
+        )
+        item.terminal.complete(requireNotNull(mutable.value))
+    }
+
+    private fun cancel(item: RunningBackup, interrupted: Boolean): Boolean {
         if (item.cancellationRequested || !interrupted && item.commitStarted) return false
         item.cancellationRequested = true
         item.interrupted = interrupted
@@ -144,15 +211,17 @@ internal class BackupOperations(private val context: Context, private val scope:
     }
 
     @Synchronized
-    fun finish(item: RunningBackup, result: SyncResult<*>?, review: Boolean = false) {
+    fun finish(item: RunningBackup, result: SyncResult<*>?, review: Boolean = false, scheduledRetry: Boolean = false) {
         if (running !== item) return
         val failure = result as? SyncResult.Failure
         val status = when {
-            item.interrupted && result !is SyncResult.Success -> BackupOperationStatus.RECOVERY_REQUIRED
+            item.interrupted && result !is SyncResult.Success -> if (item.uploadStarted || item.commitStarted)
+                BackupOperationStatus.RECOVERY_REQUIRED else BackupOperationStatus.INTERRUPTED
             item.cancellationRequested && (item.uploadStarted || item.commitStarted) &&
                 result !is SyncResult.Success -> BackupOperationStatus.RECOVERY_REQUIRED
             item.cancellationRequested && result !is SyncResult.Success -> BackupOperationStatus.CANCELLED
             result == null && (item.uploadStarted || item.commitStarted) -> BackupOperationStatus.RECOVERY_REQUIRED
+            result == null && mutable.value?.type == BackupOperationType.SCHEDULED_BACKUP -> BackupOperationStatus.INTERRUPTED
             result == null -> BackupOperationStatus.CANCELLED
             failure?.error == SyncError.PENDING_UPLOAD -> BackupOperationStatus.RECOVERY_REQUIRED
             failure?.error == SyncError.NETWORK || failure?.error == SyncError.RATE_LIMITED -> BackupOperationStatus.WAITING_FOR_NETWORK
@@ -160,40 +229,49 @@ internal class BackupOperations(private val context: Context, private val scope:
             review -> BackupOperationStatus.REVIEW_REQUIRED
             else -> BackupOperationStatus.COMPLETED
         }
-        mutable.value = requireNotNull(mutable.value).copy(status = status, canCancel = false,
+        if (scheduledRetry && status == BackupOperationStatus.WAITING_FOR_NETWORK) waiting = item
+        mutable.value = requireNotNull(mutable.value).copy(status = status, canCancel = waiting === item,
+            transfer = if (status == BackupOperationStatus.WAITING_FOR_NETWORK) null else mutable.value?.transfer,
             error = failure?.error, retryAfterMillis = failure?.retryAfterMillis)
-        if (item.detached) ((result as? SyncResult.Success)?.value as? RestoreReport)?.let {
-            pendingRestoreNotice = item to it
+        if (item.detached && !item.interrupted && item.authorized()) ((result as? SyncResult.Success)?.value as? RestoreReport)?.let {
+            pendingRestoreNotices[item.id] = item.generation to it
+            restoreNoticeIds.value = pendingRestoreNotices.keys.toList()
         }
+        if (waiting !== item) item.terminal.complete(requireNotNull(mutable.value))
         running = null
     }
 
     @Synchronized
-    fun consumeRestoreNotice(id: String, generation: String?): RestoreReport? =
-        pendingRestoreNotice?.takeIf { it.first.id == id && it.first.generation == generation }
-            ?.also { pendingRestoreNotice = null }?.second
+    fun consumeRestoreNotice(id: String, generation: String?): RestoreReport? {
+        val notice = pendingRestoreNotices[id]?.takeIf { it.first == generation } ?: return null
+        pendingRestoreNotices.remove(id)
+        restoreNoticeIds.value = pendingRestoreNotices.keys.toList()
+        return notice.second
+    }
 
     fun observeScheduled(item: RunningBackup, cancel: (Boolean) -> Boolean) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         val entry = TransferServiceEntry(item, state, cancel)
-        BackupTransferService.register(entry)
+        if (!BackupTransferService.register(entry)) return
         scope.launch {
             try {
                 if (manager.areNotificationsEnabled()) ensureTransferChannel(context, manager)
-                val terminal = state.first { current ->
-                    if (current?.id != item.id || !current.active) true
+                state.first { current ->
+                    if (current?.id != item.id || (!current.active && !current.canCancel)) true
                     else {
                         if (manager.areNotificationsEnabled()) postTransfer(context, manager, entry, current)
                         delay(500)
                         false
                     }
                 }
-                finishTransferNotification(context, manager, entry, terminal?.takeIf { it.id == item.id })
+                finishTransferNotification(context, manager, entry, item.terminal.await())
             } finally {
                 BackupTransferService.unregister(item.id)
             }
         }
     }
+
+    private companion object { val nextNotificationId = AtomicInteger(41000) }
 
     fun <T> launch(
         item: RunningBackup, cancel: (Boolean) -> Boolean,

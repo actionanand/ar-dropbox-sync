@@ -1,7 +1,11 @@
 package com.actionanand.ar.dropboxsync.sample
 
 import android.content.Context
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.os.Build
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -22,16 +26,102 @@ import java.util.UUID
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
+import org.junit.Assume.assumeTrue
 
 class BackgroundBackupTest {
     @get:Rule val compose = createEmptyComposeRule()
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
+
+    @Test fun notificationOptInRespectsDenialAndExistingHostPermission() = runBlocking {
+        assumeTrue(Build.VERSION.SDK_INT >= 33)
+        val permission = Manifest.permission.POST_NOTIFICATIONS
+        assumeTrue(context.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED)
+        val fixture = Fixture(context)
+        val sync = fixture.sync
+        val enableLabel = context.getString(com.actionanand.ar.dropboxsync.compose.R.string.ar_dropbox_notification_enable)
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        try {
+            assertFalse(sync.operationOptions.manageNotificationPermission)
+            ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
+                fixture.connect(scenario)
+                fun showPanel() = scenario.onActivity { activity -> activity.setContent {
+                    MaterialTheme { DropboxSyncPanel(sync, activity, Modifier.verticalScroll(rememberScrollState())) }
+                } }
+                showPanel()
+                compose.onNodeWithText(enableLabel).assertDoesNotExist()
+                sync.configureOperations(BackupOperationOptions(manageNotificationPermission = true,
+                    notificationPermissionTitle = "Fixture notification title",
+                    notificationPermissionDescription = "Fixture notification explanation"))
+                scenario.recreate()
+                showPanel()
+                compose.onNodeWithText(enableLabel).performScrollTo().performClick()
+                compose.onNodeWithText("Fixture notification title").assertExists()
+                compose.onNodeWithText("Fixture notification explanation").assertExists()
+                compose.onAllNodesWithText(enableLabel)[1].performClick()
+                withTimeout(20_000) {
+                    var denied = false
+                    while (!denied) {
+                        val root = instrumentation.uiAutomation.rootInActiveWindow
+                        val controller = root?.packageName?.toString()
+                        if (controller?.endsWith("permissioncontroller") == true) {
+                            val candidates = root.findAccessibilityNodeInfosByViewId("$controller:id/permission_deny_button") +
+                                root.findAccessibilityNodeInfosByViewId("com.android.permissioncontroller:id/permission_deny_button") +
+                                root.findAccessibilityNodeInfosByText("Don’t allow") +
+                                root.findAccessibilityNodeInfosByText("Don't allow")
+                            denied = candidates.any { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+                        }
+                        if (!denied) delay(100)
+                    }
+                }
+                assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission(permission))
+                scenario.recreate()
+                showPanel()
+                compose.onNodeWithText("Fixture notification title").assertDoesNotExist()
+                instrumentation.uiAutomation.grantRuntimePermission(context.packageName, permission)
+                scenario.recreate()
+                showPanel()
+                compose.onNodeWithText(enableLabel).assertDoesNotExist()
+                compose.onNodeWithText("Fixture notification title").assertDoesNotExist()
+            }
+        } finally {
+            sync.disconnect()
+        }
+    }
+
+    @Test fun firstPasswordSetupKeepsItsEncryptedUploadAfterActivityCloses() = runBlocking {
+        val fixture = Fixture(context, passwordProtection = true)
+        val sync = fixture.sync
+        val password = "SyntheticPass9!".toCharArray()
+        try {
+            ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
+                fixture.connect(scenario)
+                lateinit var setup: BackupOperationHandle<Unit>
+                scenario.onActivity {
+                    setup = (sync.startPasswordSetup(password, password) as SyncResult.Success).value
+                }
+                withTimeout(45_000) { fixture.uploading.await() }
+                assertEquals(BackupOperationType.PASSWORD_SETUP, sync.operationState.value?.type)
+                assertEquals(setup.id, sync.operationState.value?.id)
+                scenario.moveToState(Lifecycle.State.CREATED)
+                fixture.release.complete(Unit)
+                assertTrue(withTimeout(45_000) { setup.await() } is SyncResult.Success)
+                val backup = fixture.files.list().single()
+                assertTrue(com.actionanand.ar.dropboxsync.crypto.PasswordEnvelope.recognizes(
+                    fixture.files.download(backup, 4096)))
+                assertNull(sync.state.value.restore)
+            }
+        } finally {
+            password.fill('\u0000')
+            sync.disconnect()
+        }
+    }
 
     @Test fun minimizationAndActivityLossKeepTheSameTransfer() = runBlocking {
         val fixture = Fixture(context)
@@ -144,7 +234,7 @@ class BackgroundBackupTest {
         }
     }
 
-    private class Fixture(context: Context, commitFirst: Boolean = false) {
+    private class Fixture(context: Context, commitFirst: Boolean = false, passwordProtection: Boolean = false) {
         private val namespace = "operation-${UUID.randomUUID()}"
         private val notes = NotesAdapter(context, namespace)
         val files = SampleRemote(context, namespace)
@@ -162,6 +252,7 @@ class BackgroundBackupTest {
         }
         val sync = DropboxSync.initialize(context, DropboxSyncConfig("Background fixture",
             storageNamespace = namespace, managedDirectory = "/sample-notes",
+            passwordProtectionEnabled = passwordProtection,
             initialSchedule = BackupSchedule(frequency = BackupFrequency.MANUAL)), notes, demonstrationRemote = remote)
 
         suspend fun connect(scenario: ActivityScenario<NotesActivity>) {

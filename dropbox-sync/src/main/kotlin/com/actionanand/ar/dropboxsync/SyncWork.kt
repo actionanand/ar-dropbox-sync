@@ -3,8 +3,6 @@ package com.actionanand.ar.dropboxsync
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import androidx.work.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -52,22 +50,15 @@ internal class SyncWork(private val context: Context, private val id: String) {
         manager.cancelUniqueWork(automatic)
     }
 
-    fun allows(policy: BackupNetwork): Boolean {
-        val connectivity = context.getSystemService(ConnectivityManager::class.java) ?: return false
-        val network = connectivity.activeNetwork ?: return false
-        val capabilities = connectivity.getNetworkCapabilities(network) ?: return false
-        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && when (policy) {
-            BackupNetwork.CONNECTED -> true
-            BackupNetwork.UNMETERED -> capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-            BackupNetwork.WIFI -> capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-        }
-    }
-
     private fun input(generation: String, automatic: Boolean) =
         workDataOf("scope" to id, "generation" to generation, "automatic" to automatic)
 
     private fun constraints(schedule: BackupSchedule): Constraints = Constraints.Builder()
-        .setRequiredNetworkType(if (schedule.network == BackupNetwork.UNMETERED) NetworkType.UNMETERED else NetworkType.CONNECTED)
+        .setRequiredNetworkType(when (schedule.network) {
+            BackupNetwork.UNMETERED -> NetworkType.UNMETERED
+            BackupNetwork.METERED -> NetworkType.METERED
+            else -> NetworkType.CONNECTED
+        })
         .build()
 }
 
@@ -82,7 +73,7 @@ class DropboxSyncWorker(context: Context, parameters: WorkerParameters) : Corout
             return Result.failure()
         }
         val automatic = inputData.getBoolean("automatic", false)
-        return when (val result = sync.performWork(generation, automatic)) {
+        return when (val result = sync.performWork(generation, automatic, id.toString(), allowRetry = runAttemptCount < 6)) {
             is SyncResult.Success -> Result.success()
             is SyncResult.Failure -> if ((result.error == SyncError.BUSY || result.error in DropboxSync.retryableErrors) && runAttemptCount < 6) {
                 Result.retry()

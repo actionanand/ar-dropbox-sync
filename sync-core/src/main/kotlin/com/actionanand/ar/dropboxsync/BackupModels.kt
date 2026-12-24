@@ -157,7 +157,7 @@ fun DropboxSyncConfig.resolveLanguage(hostLanguageTag: String?): DropboxLanguage
 enum class RetentionScope { OWNED_ONLY, MANAGED_DIRECTORY }
 
 enum class BackupFrequency { OFF, MANUAL, DAILY, WEEKLY }
-enum class BackupNetwork { CONNECTED, UNMETERED, WIFI }
+enum class BackupNetwork { CONNECTED, UNMETERED, WIFI, METERED }
 
 data class BackupSchedule(
     val frequency: BackupFrequency = BackupFrequency.MANUAL,

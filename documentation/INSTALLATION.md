@@ -145,6 +145,7 @@ These are declarations in the module build scripts, not an exhaustive resolved t
 | androidx.compose.material3:material3 | BOM-managed | Compose / API |
 | androidx.compose.material:material-icons-extended | BOM-managed | Compose / implementation |
 | androidx.lifecycle:lifecycle-runtime-compose | 2.9.4 | Compose / implementation |
+| androidx.activity:activity-compose | 1.10.1 | Compose / implementation for the optional notification permission flow |
 | Kotlin standard library | Kotlin 2.4.20 build line | Kotlin toolchain / runtime |
 
 The Dropbox Android SDK brings its own transitive dependencies including Dropbox core. Prefer Gradle's normal resolution over manually adding SDK jars. If your app already uses Dropbox, keep its Android and core SDK versions aligned. A host Compose BOM can select newer aligned dependencies; test the resulting graph rather than force-downgrading the library or using blanket exclusions. Sample-only/test dependencies and publisher plugins are not requirements of a released artifact.

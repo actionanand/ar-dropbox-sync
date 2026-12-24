@@ -9,6 +9,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.Resources
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.VectorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
@@ -22,15 +25,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
 
 internal class TransferServiceEntry(
     val operation: RunningBackup,
     val state: StateFlow<BackupOperationState?>,
     val cancel: (interrupted: Boolean) -> Boolean,
 ) {
-    val notificationId = nextId.getAndIncrement()
-    private companion object { val nextId = AtomicInteger(41000) }
+    val notificationId = operation.notificationId
 }
 
 /** Android-owned lifetime for a transfer requested while the host is visible. */
@@ -67,7 +68,7 @@ class BackupTransferService : Service() {
         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             entry.state.collect { state ->
                 if (state == null || state.id != id || !state.active) {
-                    complete(id, state?.takeIf { it.id == id })
+                    complete(id, entry.operation.terminal.await())
                 } else {
                     postTransfer(this@BackupTransferService, manager, entry, state)
                     delay(500)
@@ -94,7 +95,7 @@ class BackupTransferService : Service() {
             ensureTransferChannel(this, manager)
             val notice = Notification.Builder(this, CHANNEL)
                 .setContentTitle(getString(R.string.ar_transfer_channel))
-                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setSmallIcon(transferIcon(this, 0))
                 .setVisibility(Notification.VISIBILITY_PRIVATE).build()
             if (Build.VERSION.SDK_INT >= 29) startForeground(UNCLAIMED, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
             else startForeground(UNCLAIMED, notice)
@@ -141,10 +142,10 @@ class BackupTransferService : Service() {
 
     internal companion object {
         const val ID = "ar.operation"
-        internal const val CHANNEL = "ar.backup.transfers"
+        internal const val CHANNEL = BackupOperationOptions.NOTIFICATION_CHANNEL_ID
         private const val UNCLAIMED = 40999
         private val entries = ConcurrentHashMap<String, TransferServiceEntry>()
-        fun register(entry: TransferServiceEntry) { entries[entry.operation.id] = entry }
+        fun register(entry: TransferServiceEntry): Boolean = entries.putIfAbsent(entry.operation.id, entry) == null
         fun unregister(id: String) { entries.remove(id) }
         fun cancel(id: String) { entries[id]?.cancel?.invoke(false) }
     }
@@ -167,9 +168,9 @@ internal fun finishTransferNotification(
     context: Context, manager: NotificationManager, entry: TransferServiceEntry, state: BackupOperationState?,
 ) {
     val options = entry.operation.options
-    val show = state != null && when (state.status) {
+    val show = state != null && entry.operation.authorized() && entry.operation.options.isAuthorized() && when (state.status) {
         BackupOperationStatus.REVIEW_REQUIRED -> true
-        BackupOperationStatus.COMPLETED -> options.notifyOnCompletion
+        BackupOperationStatus.COMPLETED -> options.notifyOnCompletion && state.type != BackupOperationType.DISCOVERY
         BackupOperationStatus.CANCELLED -> false
         else -> options.notifyOnFailure
     }
@@ -193,9 +194,9 @@ internal fun transferNotification(context: Context, entry: TransferServiceEntry,
     val line = if (transfer == null) stage else getString(R.string.ar_transfer_bytes, stage,
         Formatter.formatFileSize(this, transfer.bytesTransferred), Formatter.formatFileSize(this, transfer.totalBytes))
     val builder = Notification.Builder(this, BackupTransferService.CHANNEL)
-        .setSmallIcon(entry.operation.options.notificationIcon.takeIf { it != 0 } ?: android.R.drawable.stat_sys_download)
+        .setSmallIcon(transferIcon(this, entry.operation.options.notificationIcon))
         .setContentTitle(title).setContentText(line).setStyle(Notification.BigTextStyle().bigText(line))
-        .setOngoing(state.active).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE)
+        .setOngoing(state.active || state.canCancel).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE)
     packageManager.getLaunchIntentForPackage(packageName)?.let { launch ->
         builder.setContentIntent(PendingIntent.getActivity(this, entry.notificationId, launch, PendingIntent.FLAG_IMMUTABLE))
     }
@@ -213,6 +214,16 @@ internal fun transferNotification(context: Context, entry: TransferServiceEntry,
     builder.build()
 }
 
+private fun transferIcon(context: Context, configured: Int): Int {
+    fun drawable(id: Int) = try {
+        if (id == 0) null else context.getDrawable(id)
+    } catch (_: Resources.NotFoundException) { null }
+    val selected = drawable(configured)
+    if (selected is VectorDrawable || selected is BitmapDrawable) return configured
+    val applicationIcon = context.applicationInfo.icon
+    if (drawable(applicationIcon) is VectorDrawable) return applicationIcon
+    return R.drawable.ar_backup_notification
+}
 
 fun backupOperationStatusResource(state: BackupOperationState): Int = when (state.status) {
     BackupOperationStatus.REVIEW_REQUIRED -> R.string.ar_transfer_review
@@ -221,6 +232,7 @@ fun backupOperationStatusResource(state: BackupOperationState): Int = when (stat
     BackupOperationStatus.RECOVERY_REQUIRED -> R.string.ar_transfer_recovery
     BackupOperationStatus.COMPLETED -> R.string.ar_transfer_completed
     BackupOperationStatus.CANCELLED -> R.string.ar_transfer_cancelled
+    BackupOperationStatus.INTERRUPTED -> R.string.ar_transfer_interrupted
     BackupOperationStatus.FAILED -> R.string.ar_transfer_failed
     else -> when (state.payloadStage) {
         BackupPayloadStage.PREPARING -> R.string.ar_transfer_preparing

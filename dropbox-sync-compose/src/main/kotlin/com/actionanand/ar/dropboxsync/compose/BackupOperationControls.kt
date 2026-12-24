@@ -80,7 +80,7 @@ internal fun BackupOperationControls(sync: DropboxSync<*>, operation: BackupOper
                     if (operation.canCancel) TextButton({ sync.cancelOperation(operation.id) }) { Text(cancel) }
                 })
         }
-    } else if (operation.active && operation.canCancel) {
+    } else if (operation.canCancel) {
         TextButton({ sync.cancelOperation(operation.id) }) { Text(cancel) }
     }
 }

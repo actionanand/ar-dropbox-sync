@@ -28,4 +28,5 @@
     <string name="ar_transfer_restore_title">पुनर्स्थापनस्य प्रगतिः</string>
     <string name="ar_transfer_protecting">प्रतिलिपिः सङ्कोच्य गूढीक्रियते</string>
     <string name="ar_transfer_rate_limited">Dropbox अनुरोधान् सीमयति। उपलभ्यमाने पुनः प्रयतताम्।</string>
+    <string name="ar_transfer_interrupted">कार्यं बाधितम्। सज्जे सति पुनः प्रयतताम्।</string>
 </resources>

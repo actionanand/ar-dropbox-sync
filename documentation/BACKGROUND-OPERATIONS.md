@@ -22,28 +22,46 @@ The typed handle exposes `await()`. Cancelling a waiter leaves detached work run
 | API | Use |
 | --- | --- |
 | `startSync(force = false)` | Compare and synchronize, or explicitly force a backup. Both paths reconcile an existing prepared upload through the same engine. |
+| `startDiscovery()` | Run a read-only cloud comparison from an eligible visible action. |
 | `startKeepLocal(conflict)` | Execute a confirmed Keep Local choice using its existing conflict ticket. |
 | `startRestorePreview(file, requireCurrent)` | Prepare a review. Set `requireCurrent` for a comparison review. The overload with a password makes a temporary copy for this operation. |
 | `startRestore(ticket, mode)` | Apply the explicitly confirmed review. Requires background restore permission from the host and a transaction-capable adapter. |
 | `startPasswordRotation(old, next, confirmation)` | Start a verified credential rotation using temporary copies of the submitted arrays. |
+| `startPasswordSetup(password, confirmation)` and `startPasswordUnlock(password, expected)` | Prepare the first encrypted backup or authenticate the selected current backup. Restore still requires confirmation. |
 | `startPasswordReset(review, value, confirmation)` and `startResumePasswordReset()` | Confirm a reviewed reset or resume its durable recovery state. |
 | `operationState` and `BackupOperationHandle.await()` | Observe progress independently of a screen and collect the typed result from the original request. |
 | `cancelOperation(id)` and `interruptBackgroundOperation()` | Cancel a specific operation or invalidate background access when the host's authorization changes. |
 | `setOperationMinimized(id, minimized)` and `remainingForegroundWaitMillis(id)` | Coordinate the optional progress popup across screen instances. |
-| `consumeOperationRestoreReport(id)` | Consume the detached restore callback once for the current connection when reattaching a UI. |
+| `unconsumedRestoreOperationIds` and `consumeOperationRestoreReport(id)` | Observe pending completion IDs and consume each verified report once for the current connection. Subsequent operations leave unconsumed reports available. |
 
 | Option | Default | Behavior |
 | --- | --- | --- |
 | `foregroundWaitMillis` | `60_000L` | Dialog-only delay. `null` disables automatic minimization. Zero minimizes immediately. Negative values are rejected. |
 | `notifyOnCompletion` | `true` | Show a terminal completion notification when Android allows it. Restore previews requiring review have their own notification. |
 | `notifyOnFailure` | `true` | Show a terminal waiting, recovery, or failure notification when possible. |
-| `notificationIcon` | `0` | Use the Android transfer icon. Supply a valid monochrome drawable resource to customize it. |
+| `notificationIcon` | `0` | Supply a monochrome vector or bitmap drawable. A suitable vector app icon is used next, followed by the bundled fallback. |
+| `manageNotificationPermission` | `false` | With `true`, the Compose panel offers a user-initiated notification permission action. Headless hosts request their own permission. |
+| `notificationPermissionTitle` | `null` | Localized explanation title using the Android application label. A host may supply an alternative string. |
+| `notificationPermissionDescription` | `null` | Localized explanation of progress and cancellation. A host may supply an alternative string. |
 | `allowBackgroundRestore` | `false` | Enable confirmed background writes only after the host has verified the adapter and its authorization boundary. |
 | `isAuthorized` | `{ true }` | Nonblocking, thread-safe check used by detached operations. Provide a current host session check for PIN- or login-protected data. |
 
 ## Android execution
 
-The native AAR contributes its data-sync foreground service and manifest permissions. The caller starts user-initiated work while the app is eligible, and the engine waits until the service is promoted. The notification uses the normal app launcher. The library never requests notification permission or takes the user through a login bypass. Hosts can request notification visibility in their normal onboarding. The foreground service still provides the required notification to Android when drawer visibility is denied. If Android denies the start or times out the service, use the displayed recovery state and the existing safe retry flow.
+The native AAR contributes its data-sync foreground service and manifest permissions. Start user-initiated work from a visible authorized screen. The engine waits until Android promotes the service. The notification opens the normal app launcher, where the host decides what the current session may see. The foreground service still provides the required notification to Android when drawer visibility is denied. If Android denies the start or times out the service, use the displayed recovery state and the existing safe retry flow.
+
+### Notification permission
+
+Android 13 and later use the app-wide `POST_NOTIFICATIONS` permission. On older Android versions, app and channel notification settings determine visibility. Use one permission owner. Keep `manageNotificationPermission = false` if another feature requests permission. When opted in from a Compose host with an Android Activity Result registry, the panel checks the real permission before both the explanation and the system request. Denial leaves cloud operations and local files available. When the system stops offering the prompt or the channel is disabled, the panel offers settings. Overrides apply only to the library explanation. Android owns the system dialog. The library serializes its own requests and keeps preferences for `BackupOperationOptions.NOTIFICATION_CHANNEL_ID`.
+
+```kotlin
+sync.configureOperations(BackupOperationOptions(
+    manageNotificationPermission = true,
+    notificationPermissionTitle = context.getString(R.string.backup_notifications_title),
+    notificationPermissionDescription = context.getString(R.string.backup_notifications_description),
+    notificationIcon = R.drawable.ic_backup_notification,
+))
+```
 
 | Android | Behavior |
 | --- | --- |
@@ -54,19 +72,22 @@ The native AAR contributes its data-sync foreground service and manifest permiss
 | API 35 | Android can time out data-sync services. The service stops and leaves recovery to the existing journal. |
 | API 36 | Existing scheduled WorkManager jobs remain subject to scheduling quotas. The direct user-initiated foreground service does not require a new scheduled job. |
 
-Daily, weekly, and queued work use the existing WorkManager worker, its network policy and retry window. Scheduled transfers expose in-process state and post ordinary progress notifications when permitted. The worker observes deliberate cancellation at its next safe checkpoint. The Android process can end before a worker or user transfer finishes. File-backed uploads retain the existing prepared bytes, verified offsets and recovery receipts where available. Retrying reconciles those receipts through the existing engine. A process restart discards the in-memory handle and temporary passwords. Restore previews and confirmations must be rebuilt after a process restart.
+Daily, weekly, and queued work use WorkManager, with network constraints and bounded backoff. A scheduled retry keeps its operation ID in the same work window and releases the worker while it waits. Cancelling the waiting notification stops that retry. A possible remote commit remains eligible for verification. Any retransmission of a deliberately cancelled prepared upload requires an explicit user decision. Later schedule windows remain active. User-initiated foreground transfers stop on interruption and use explicit retry through the existing journal. File-backed uploads retain prepared bytes, confirmed offsets, and recovery receipts where available. A process restart discards in-memory handles and temporary passwords. Restore previews and confirmations must be rebuilt after a process restart.
 
 | Network policy | Behavior |
 | --- | --- |
-| Connected | Requires a connected network with the Internet capability. |
-| Unmetered | Also requires an unmetered connection. |
-| Wi-Fi | Also requires the active network to use Wi-Fi. |
+| `CONNECTED` | Any default network with Android-validated internet. |
+| `METERED` | Validated internet on a metered default network. |
+| `UNMETERED` | Validated internet on an unmetered default network. |
+| `WIFI` | Validated internet on a default Wi-Fi network, regardless of its metering status. |
+
+`connectivity` exposes the current capabilities. `networkEligible` applies the saved schedule policy. The engine rechecks the policy at provider checkpoints, so a validated network can still surface a Dropbox connection failure or rate limit. The offline document flow does not depend on either state.
 
 ## Restore and cancellation
 
 Preview checks the selected revision and tries the current account's saved password. The temporary-password preview method keeps historical selection and current-head review distinct. It copies the caller's password for the in-process operation, clears its copy at termination, and never persists it. The caller should clear its own array. A preview becoming ready does not apply the restore. Confirm the exact ticket, then call the foreground suspend restore or opt into `startRestore`. The engine rechecks the Dropbox list and asks the adapter to enforce the local fingerprint and active session inside its transaction.
 
-Call `interruptBackgroundOperation()` when authorization is revoked or the host replaces the dataset. Use `isAuthorized` to read current authorization at guarded checkpoints. These checks complement the host adapter's transaction boundary. They do not replace it.
+Call `interruptBackgroundOperation()` when authorization is revoked or the host replaces its session or dataset, even while the engine is idle. That call invalidates outstanding restore and reset reviews. Use `isAuthorized` to read current authorization at guarded checkpoints, and enforce it again in the adapter's transaction.
 
 Cancellation is scoped to the operation ID and current verified connection. A transfer that may have committed remains recoverable. Once a guarded local commit or remote verification has started, the UI disables ordinary cancellation. The saved schedule is preserved. Legacy file-picker and manual-backup callbacks retain their caller lifetime and permission grants.
 

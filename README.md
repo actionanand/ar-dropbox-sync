@@ -152,15 +152,15 @@ Use `ManualBackupControls` for Compose, or call `encode()` for an export and `de
 | Dropbox availability | Enabled | Set `DropboxSyncConfig.enabled`. |
 | Dropbox path and names | App Folder root, with generated `Backup-<timestamp>-<id>.backup` names | Set `managedDirectory`, `backupFilePrefix`, and `backupFileExtension`. |
 | Dropbox schedule | Manual only, with Sunday and 03:00 local time as initial schedule values | Set `initialSchedule`. Saved user choices take precedence. |
-| Dropbox network | Any connected network | Set `BackupSchedule.network` to `CONNECTED`, `UNMETERED`, or `WIFI`. |
+| Dropbox network | Any network with validated internet | Set `BackupSchedule.network` to `CONNECTED`, `METERED`, `UNMETERED`, or `WIFI`. |
 | Retention | No count limit, with an owned-only policy for eligible cleanup | Set `retentionCount`. Use `MANAGED_DIRECTORY` only for a dedicated backup folder. |
 | Cloud password protection | Off | Set `passwordProtectionEnabled = true`. Use `initializeWithPasswordPolicy()` for rules on new passwords. |
 | Manual password protection | On when using the manual password manager | Set `ManualBackupPasswordConfig.passwordProtectionEnabled` for new exports. Restore still recognizes older formats. |
 | Compression | **On starting in 1.5.0** for new Dropbox and manual writes | Set `compressionEnabled = false` in either configuration to write uncompressed backups. Restore detects both formats. |
 | Storage limits | No configured Dropbox file ceiling. Adapter and format limits still apply. | Set `maxBackupBytes` and `maxDecodedBackupBytes`. The manual manager requires explicit stored and decoded limits. |
 | Progress dialog | **60 seconds**, with immediate background continuation available | Set `foregroundWaitMillis` in milliseconds. Use `null` to disable automatic minimization or `0` to minimize immediately. |
-| Notifications | Ongoing progress where Android permits it, with completion and failure notices enabled | Set `notifyOnCompletion` and `notifyOnFailure` for terminal notices. Set `notificationIcon` to a host drawable or leave `0` for the Android transfer icon. |
-| Notification permission | Host-managed | On Android 13 and later, the host can request notification visibility. When permission is denied, in-app progress and safe cancellation remain available. |
+| Notifications | Ongoing progress where Android permits it, with completion and failure notices enabled | Set `notifyOnCompletion` and `notifyOnFailure` for terminal notices. Set `notificationIcon` to a monochrome drawable or leave `0` for automatic icon selection. |
+| Notification permission | Host-managed (`manageNotificationPermission = false`) | Set it to `true` to offer the Compose permission action. The optional `notificationPermissionTitle` and `notificationPermissionDescription` default to localized text. In-app cancellation and manual file backups remain available after denial. |
 | Detached confirmed restore | Off | Enable `allowBackgroundRestore` only for an authorized, transaction-capable host. |
 | Fallback UI language | English | Set `defaultLanguage`. A supported host language takes precedence. |
 

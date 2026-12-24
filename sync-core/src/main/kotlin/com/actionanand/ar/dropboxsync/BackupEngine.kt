@@ -60,6 +60,8 @@ class BackupEngine<T : Any>(
     private val active: () -> Unit,
     private val stage: (SyncStage) -> Unit = {},
 ) {
+    /** A host may pause retransmission while still allowing verification of a possible remote commit. */
+    var mayResumePendingUpload: (PendingBackup) -> Boolean = { true }
     private data class Inspection<T>(
         val files: List<BackupFile>,
         val latest: BackupFile?,
@@ -534,6 +536,7 @@ class BackupEngine<T : Any>(
         var persisted = pending
         val candidate = if (existing == previous && pending.receipt == null) {
             if (files != pending.previous) fail(SyncError.REMOTE_CHANGED)
+            if (!mayResumePendingUpload(pending)) fail(SyncError.PENDING_UPLOAD)
             val recovery = remote as? RecoverableFileBackupRemote ?: fail(SyncError.PENDING_UPLOAD)
             if (fingerprint(validated(adapter.snapshot())) != pending.fingerprint) fail(SyncError.LOCAL_CHANGED)
             if (pending.rotation && pendingPassword == null) fail(SyncError.PASSWORD_REQUIRED)
