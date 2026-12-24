@@ -139,7 +139,9 @@ internal class BackupOperations(private val context: Context, private val scope:
         item.cancellationRequested = true
         item.interrupted = interrupted
         mutable.value = requireNotNull(mutable.value).copy(canCancel = false)
-        item.owner?.cancel()
+        // Complete the platform start handshake even if the user cancels the
+        // starting dialog. No engine work may start for that operation.
+        if (item.foreground.isCompleted) item.owner?.cancel()
         return true
     }
 
@@ -206,12 +208,13 @@ internal class BackupOperations(private val context: Context, private val scope:
         val owner = scope.launch(item, start = kotlinx.coroutines.CoroutineStart.LAZY) {
             var outcome: SyncResult<T>? = null
             try {
-                if (withTimeoutOrNull(8_000) { item.foreground.await() } == true) {
+                val granted = withTimeoutOrNull(8_000) { item.foreground.await() } == true
+                if (granted && !item.cancellationRequested) {
                     synchronized(this@BackupOperations) {
                         mutable.value = requireNotNull(mutable.value).copy(status = BackupOperationStatus.RUNNING, background = true)
                     }
                     outcome = action()
-                } else {
+                } else if (!item.cancellationRequested) {
                     item.interrupted = true
                     outcome = SyncResult.Failure(SyncError.PERMISSION)
                 }
@@ -225,7 +228,7 @@ internal class BackupOperations(private val context: Context, private val scope:
         }
         synchronized(this) {
             item.owner = owner
-            if (item.cancellationRequested) owner.cancel()
+            if (item.cancellationRequested && item.foreground.isCompleted) owner.cancel()
         }
         owner.invokeOnCompletion {
             release()

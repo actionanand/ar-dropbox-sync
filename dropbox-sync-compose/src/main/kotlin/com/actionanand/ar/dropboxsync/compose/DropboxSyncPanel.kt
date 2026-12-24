@@ -315,7 +315,7 @@ private fun DropboxSyncPanelContent(
                     { disconnect = true }, label)
             }
 
-            if (state.busy && operation?.background != true) {
+            if (state.busy && operation?.active != true) {
                 val description = label(R.string.ar_dropbox_progress)
                 val modifier = Modifier.fillMaxWidth().semantics { contentDescription = description }
                 val activeTransfer = transfer

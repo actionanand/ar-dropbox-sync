@@ -47,7 +47,7 @@ class BackupTransferService : Service() {
         val entry = id?.let(entries::get)
         val current = entry?.state?.value?.takeIf { it.id == id && it.active }
         if (id == null || entry == null || current == null) {
-            if (jobs.isEmpty()) stopSelf(startId)
+            if (jobs.isEmpty()) finishUnclaimedStart(startId)
             return START_NOT_STICKY
         }
         if (id in jobs) return START_NOT_STICKY
@@ -87,6 +87,27 @@ class BackupTransferService : Service() {
         primary = entry.operation.id
     }
 
+    private fun finishUnclaimedStart(startId: Int) {
+        // Android can deliver the start after an in-process timeout disposed
+        // its entry. Acknowledge the start before stopping this empty service.
+        try {
+            ensureTransferChannel(this, manager)
+            val notice = Notification.Builder(this, CHANNEL)
+                .setContentTitle(getString(R.string.ar_transfer_channel))
+                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setVisibility(Notification.VISIBILITY_PRIVATE).build()
+            if (Build.VERSION.SDK_INT >= 29) startForeground(UNCLAIMED, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            else startForeground(UNCLAIMED, notice)
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } catch (_: IllegalStateException) {
+            // The process no longer has an eligible foreground-service start.
+        } catch (_: SecurityException) {
+            // The host's foreground service permissions are unavailable.
+        } finally {
+            stopSelf(startId)
+        }
+    }
+
     private fun complete(id: String, state: BackupOperationState?) {
         val (entry, job) = jobs.remove(id) ?: return
         job.cancel()
@@ -121,6 +142,7 @@ class BackupTransferService : Service() {
     internal companion object {
         const val ID = "ar.operation"
         internal const val CHANNEL = "ar.backup.transfers"
+        private const val UNCLAIMED = 40999
         private val entries = ConcurrentHashMap<String, TransferServiceEntry>()
         fun register(entry: TransferServiceEntry) { entries[entry.operation.id] = entry }
         fun unregister(id: String) { entries.remove(id) }

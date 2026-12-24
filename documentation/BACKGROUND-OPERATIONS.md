@@ -41,7 +41,7 @@ The native AAR contributes its data-sync foreground service and manifest permiss
 | API 35 | Android can time out data-sync services. The service stops and leaves recovery to the existing journal. |
 | API 36 | Existing scheduled WorkManager jobs remain subject to scheduling quotas. The direct user-initiated foreground service does not require a new scheduled job. |
 
-Daily, weekly, and queued work use the existing WorkManager worker, its network policy and retry window. Scheduled work is observable in-process. The Android process can end before a worker or user transfer finishes. File-backed uploads retain the existing prepared bytes, verified offsets and recovery receipts where available. Retrying reconciles those receipts through the existing engine. A process restart discards the in-memory handle and temporary passwords. Restore previews and confirmations must be rebuilt after a process restart.
+Daily, weekly, and queued work use the existing WorkManager worker, its network policy and retry window. Scheduled transfers expose in-process state and post ordinary progress notifications when permitted. The worker observes deliberate cancellation at its next safe checkpoint. The Android process can end before a worker or user transfer finishes. File-backed uploads retain the existing prepared bytes, verified offsets and recovery receipts where available. Retrying reconciles those receipts through the existing engine. A process restart discards the in-memory handle and temporary passwords. Restore previews and confirmations must be rebuilt after a process restart.
 
 | Network policy | Behavior |
 | --- | --- |
