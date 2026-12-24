@@ -42,7 +42,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -52,10 +51,7 @@ import org.junit.runner.RunWith
  * The separate device test still exercises the actual IME and screen bounds. */
 @RunWith(AndroidJUnit4::class)
 class DropboxDialogsComposeTest {
-    // Provider and credential callbacks complete on workers. Queue recomposition
-    // on the test scheduler so those workers cannot apply Android window updates.
-    @OptIn(ExperimentalTestApi::class)
-    @get:Rule val compose = createEmptyComposeRule(effectContext = StandardTestDispatcher())
+    @get:Rule val compose = createEmptyComposeRule()
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val policy = PasswordPolicy(8, 18, requireUppercase = true, requireLowercase = true,
         requireNumber = true, requireSpecialCharacter = true, rejectWeakPasswords = true)
