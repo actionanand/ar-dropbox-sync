@@ -27,4 +27,5 @@
     <string name="ar_transfer_backup_title">Backup progress</string>
     <string name="ar_transfer_restore_title">Restore progress</string>
     <string name="ar_transfer_protecting">Compressing and encrypting backup</string>
+    <string name="ar_transfer_rate_limited">Dropbox is limiting requests. Retry when available.</string>
 </resources>

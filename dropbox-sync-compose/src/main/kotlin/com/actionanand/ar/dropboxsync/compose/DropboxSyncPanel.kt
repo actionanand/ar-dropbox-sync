@@ -606,7 +606,7 @@ private fun DropboxSyncPanelContent(
             dismissButton = { TextButton({ resetReview = null }) { Text(label(R.string.ar_dropbox_cancel)) } },
         )
     }
-    passwordAction?.let { action ->
+    passwordAction?.takeUnless { passwordSubmitting && operation?.active == true && operation?.minimized == true }?.let { action ->
         key(action) { DropboxPasswordDialogContent(
             title = label(action.passwordTitle()),
             confirmPassword = action in setOf(PasswordAction.SET, PasswordAction.CHANGE, PasswordAction.RESET),

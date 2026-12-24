@@ -48,6 +48,8 @@ class DropboxSync<T : Any> private constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val operations = BackupOperations(context, scope)
     val operationState = operations.state
+    // Read and written only under the engine mutex.
+    private var engineOperation: RunningBackup? = null
     private val mutable = MutableStateFlow(DropboxSyncState(config.enabled, config.initialSchedule))
     val state = mutable.asStateFlow()
     private val transfers = MutableStateFlow<BackupTransferProgress?>(null)
@@ -620,6 +622,7 @@ class DropboxSync<T : Any> private constructor(
         }
         val tracked = operations.claim(BackupOperationType.SCHEDULED_BACKUP, generation, detached = false)
             ?: fail(SyncError.BUSY)
+        engineOperation = tracked
         operations.observeScheduled(tracked) { interrupted ->
             operations.cancel(tracked.id, connectionSession.value, interrupted)
         }
@@ -714,6 +717,7 @@ class DropboxSync<T : Any> private constructor(
     }
 
     private fun engine(binding: Binding, active: () -> Unit, network: BackupNetwork): BackupEngine<T> {
+        val operation = engineOperation
         val client = verifiedClient(binding)
         active()
         val preferences = readBackupPreferences()
@@ -723,15 +727,15 @@ class DropboxSync<T : Any> private constructor(
             beforeUpload = { checkNetwork(network) }, previousNames = previousNames, privateDirectory = context.cacheDir,
             progress = {
                 transfers.value = it
-                operations.progress(it)
+                operations.phase(operation, it.stage, it)
             },
             recoveryDirectory = java.io.File(context.noBackupFilesDir, "ar-upload-" + sha256(datasetScope + binding.account)),
             recoveryStore = store, account = binding.account),
             store.journal(binding.account), AndroidProtection(protectionLimit), active) { stage ->
             mutable.update { it.copy(stage = stage) }
-            operations.stage(stage)
+            operations.phase(operation, stage)
             active()
-        }.also { it.onPayloadStage = operations::payload }
+        }.also { it.onPayloadStage = { stage -> operations.payload(operation, stage) } }
     }
 
     suspend fun backupPreferences(): SyncResult<BackupPreferences> = operation { readBackupPreferences() }
@@ -954,50 +958,52 @@ class DropboxSync<T : Any> private constructor(
         val token = epoch.get()
         val detached = currentCoroutineContext()[RunningBackup]
         if (!invalidate && operations.blocks(detached)) return SyncResult.Failure(SyncError.BUSY)
-        return withContext(Dispatchers.IO) {
-            if (type == null) lock.lock()
-            else if (!lock.tryLock()) return@withContext SyncResult.Failure(SyncError.BUSY)
-            try {
-                if (!invalidate && operations.blocks(detached)) return@withContext SyncResult.Failure(SyncError.BUSY)
-                val coroutine = currentCoroutineContext()
-                val tracked = detached ?: type?.let {
-                    operations.claim(it, connectionSession.value, detached = false)
-                        ?: return@withContext SyncResult.Failure(SyncError.BUSY)
-                }
-                val active = {
-                    coroutine.ensureActive()
-                    if (token != epoch.get()) fail(SyncError.SESSION_CHANGED)
-                    if (tracked?.cancellationRequested == true) fail(SyncError.AUTHORIZATION_CANCELLED)
-                    if (detached != null && (detached.generation != connectionSession.value || !detached.options.isAuthorized())) {
-                        fail(SyncError.SESSION_CHANGED)
+        val tracked = detached ?: type?.let {
+            operations.claim(it, connectionSession.value, detached = false) ?: return SyncResult.Failure(SyncError.BUSY)
+        }
+        return try {
+            withContext(Dispatchers.IO) {
+                lock.withLock {
+                    if (!invalidate && operations.blocks(tracked)) return@withLock SyncResult.Failure(SyncError.BUSY)
+                    engineOperation = tracked
+                    val coroutine = currentCoroutineContext()
+                    val active = {
+                        coroutine.ensureActive()
+                        if (token != epoch.get()) fail(SyncError.SESSION_CHANGED)
+                        if (tracked?.cancellationRequested == true) fail(SyncError.AUTHORIZATION_CANCELLED)
+                        if (detached != null && (detached.generation != connectionSession.value || !detached.options.isAuthorized())) {
+                            fail(SyncError.SESSION_CHANGED)
+                        }
+                    }
+                    mutable.update { it.copy(busy = true, diagnostic = null, lastRestore = null) }
+                    var outcome: SyncResult<R>? = null
+                    try {
+                        active()
+                        migratePreviousScope(active)
+                        SyncResult.Success(action(active)).also { outcome = it }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: SyncException) {
+                        if (error.error == SyncError.AUTHORIZATION_REQUIRED) {
+                            scheduler.cancelAll()
+                            mutable.update { it.copy(connection = ConnectionState(ConnectionStatus.REAUTHORIZATION_REQUIRED)) }
+                        }
+                        failure(error, reflectPasswordFailure).also { outcome = it }
+                    } catch (error: Exception) {
+                        // Do not log exception messages, payloads, paths or tokens.
+                        Log.w("ARDropboxSync", "Operation failed at ${state.value.stage}: ${error.javaClass.simpleName}")
+                        failure(SyncException(SyncError.UNEXPECTED), reflectPasswordFailure).also { outcome = it }
+                    } finally {
+                        transfers.value = null
+                        mutable.update { it.copy(busy = false, stage = SyncStage.IDLE) }
+                        engineOperation = null
+                        if (detached == null && tracked != null) operations.finish(tracked, outcome)
                     }
                 }
-                mutable.update { it.copy(busy = true, diagnostic = null, lastRestore = null) }
-                var outcome: SyncResult<R>? = null
-                try {
-                    active()
-                    migratePreviousScope(active)
-                    SyncResult.Success(action(active)).also { outcome = it }
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: SyncException) {
-                    if (error.error == SyncError.AUTHORIZATION_REQUIRED) {
-                        scheduler.cancelAll()
-                        mutable.update { it.copy(connection = ConnectionState(ConnectionStatus.REAUTHORIZATION_REQUIRED)) }
-                    }
-                    failure(error, reflectPasswordFailure).also { outcome = it }
-                } catch (error: Exception) {
-                    // Do not log exception messages, payloads, paths or tokens.
-                    Log.w("ARDropboxSync", "Operation failed at ${state.value.stage}: ${error.javaClass.simpleName}")
-                    failure(SyncException(SyncError.UNEXPECTED), reflectPasswordFailure).also { outcome = it }
-                } finally {
-                    transfers.value = null
-                    mutable.update { it.copy(busy = false, stage = SyncStage.IDLE) }
-                    if (detached == null && tracked != null) operations.finish(tracked, outcome)
-                }
-            } finally {
-                lock.unlock()
             }
+        } finally {
+            // Also release a claim if its caller was cancelled while waiting on initialization.
+            if (detached == null && tracked != null) operations.finish(tracked, null)
         }
     }
 

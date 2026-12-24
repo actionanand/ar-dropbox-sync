@@ -27,4 +27,5 @@
     <string name="ar_transfer_backup_title">காப்புப்பிரதி முன்னேற்றம்</string>
     <string name="ar_transfer_restore_title">மீட்டமைப்பு முன்னேற்றம்</string>
     <string name="ar_transfer_protecting">காப்புப்பிரதி சுருக்கப்பட்டு குறியாக்கப்படுகிறது</string>
+    <string name="ar_transfer_rate_limited">Dropbox கோரிக்கைகளைக் கட்டுப்படுத்துகிறது. கிடைக்கும்போது மீண்டும் முயல்க.</string>
 </resources>

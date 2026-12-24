@@ -216,7 +216,8 @@ internal fun transferNotification(context: Context, entry: TransferServiceEntry,
 
 fun backupOperationStatusResource(state: BackupOperationState): Int = when (state.status) {
     BackupOperationStatus.REVIEW_REQUIRED -> R.string.ar_transfer_review
-    BackupOperationStatus.WAITING_FOR_NETWORK -> R.string.ar_transfer_network
+    BackupOperationStatus.WAITING_FOR_NETWORK -> if (state.error == SyncError.RATE_LIMITED)
+        R.string.ar_transfer_rate_limited else R.string.ar_transfer_network
     BackupOperationStatus.RECOVERY_REQUIRED -> R.string.ar_transfer_recovery
     BackupOperationStatus.COMPLETED -> R.string.ar_transfer_completed
     BackupOperationStatus.CANCELLED -> R.string.ar_transfer_cancelled

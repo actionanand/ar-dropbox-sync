@@ -111,10 +111,8 @@ internal class BackupOperations(private val context: Context, private val scope:
                 !item.commitStarted && !item.cancellationRequested)
     }
 
-    @Synchronized fun stage(stage: SyncStage) = phase(running, stage)
-    @Synchronized fun progress(transfer: BackupTransferProgress) = phase(running, transfer.stage, transfer)
-    @Synchronized fun payload(stage: BackupPayloadStage) {
-        if (running != null) mutable.value = requireNotNull(mutable.value).copy(payloadStage = stage, transfer = null)
+    @Synchronized fun payload(item: RunningBackup?, stage: BackupPayloadStage) {
+        if (item != null && running === item) mutable.value = requireNotNull(mutable.value).copy(payloadStage = stage, transfer = null)
     }
 
     @Synchronized
