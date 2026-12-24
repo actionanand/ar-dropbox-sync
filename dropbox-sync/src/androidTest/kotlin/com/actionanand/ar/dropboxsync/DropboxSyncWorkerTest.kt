@@ -5,7 +5,9 @@ import android.annotation.SuppressLint
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.Constraints
@@ -46,10 +48,10 @@ class DropboxSyncWorkerTest {
             assertEquals(BackupOperationStatus.WAITING_FOR_NETWORK, waiting.status)
             val expected = sha256("${a.id}/${f.generation}/0")
             assertEquals(expected, waiting.id)
-            val actionA = f.notificationAction()
+            val actionA = f.notificationAction(expected)
             assertEquals(Result.retry(), f.run(a, attempt = 1))
             assertEquals(expected, f.sync.operationState.value?.id)
-            assertEquals(actionA.first, f.notificationAction().first)
+            assertEquals(actionA.first, f.notificationAction(expected).first)
             actionA.second.send()
             f.awaitStatus(BackupOperationStatus.CANCELLED)
             val calls = f.remote.listCalls
@@ -63,8 +65,9 @@ class DropboxSyncWorkerTest {
             val attempt = async { f.run(b) }
             try {
                 f.awaitStatus(BackupOperationStatus.RUNNING)
-                assertEquals(sha256("${b.id}/${f.generation}/0"), f.sync.operationState.value?.id)
-                assertNotEquals(actionA.first, f.notificationAction(except = actionA.first).first)
+                val bId = sha256("${b.id}/${f.generation}/0")
+                assertEquals(bId, f.sync.operationState.value?.id)
+                assertNotEquals(actionA.first, f.notificationAction(bId).first)
                 actionA.second.send()
                 assertFalse(f.sync.cancelOperation(expected))
             } finally {
@@ -257,12 +260,19 @@ class DropboxSyncWorkerTest {
             return DropboxSyncWorker(context, parameters).doWork()
         }
 
-        suspend fun notificationAction(except: Int? = null): Pair<Int, PendingIntent> = withTimeout(15_000) {
+        suspend fun notificationAction(operationId: String): Pair<Int, PendingIntent> = withTimeout(15_000) {
+            val intent = Intent(context, BackupOperationCancelReceiver::class.java)
+                .setData(Uri.fromParts("ar-backup-operation", operationId, null))
             var action: Pair<Int, PendingIntent>? = null
             while (action == null) {
                 action = notifications.activeNotifications.firstNotNullOfOrNull { notice ->
-                    if (notice.id == except || notice.notification.channelId != BackupTransferService.CHANNEL) null
-                    else notice.notification.actions?.firstOrNull()?.let { notice.id to it.actionIntent }
+                    if (notice.notification.channelId != BackupTransferService.CHANNEL) null
+                    else {
+                        val expected = PendingIntent.getBroadcast(context, notice.id, intent,
+                            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
+                        notice.notification.actions?.firstOrNull { it.actionIntent == expected }
+                            ?.let { notice.id to it.actionIntent }
+                    }
                 }
                 if (action == null) delay(50)
             }
