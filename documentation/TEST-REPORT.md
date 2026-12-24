@@ -1,5 +1,58 @@
 # Validation history
 
+## 1.5.0 WorkManager cancellation at retry dispatch
+
+Independently reviewed base `89458476004d07ef9acab2ca2b0416cdac44d1d0`. Artifact source `14b8336f00308b957ad5768d87fa9ef123fcf31f` on `feature/background-backup-restore`.
+
+| Changed file | Behavior covered |
+| --- | --- |
+| `dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/BackupOperations.kt` | Recheck the cancellation marker while holding the claim lock. Record accepted active cancellation before releasing the lock. |
+| `dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/DropboxSync.kt` | Use the request and window identity at claim time and surface cancellation accepted while a retryable error is finalized. Keep the prepared-upload pause and remote commit verification paths. |
+| `dropbox-sync/src/androidTest/kotlin/com/actionanand/ar/dropboxsync/DropboxSyncWorkerTest.kt` | Gate retry dispatch on either side of the claim, cancel an active worker while delivering a failed upload reply, and reject cancellation during irreversible verification. |
+| `dropbox-sync/src/androidTest/kotlin/com/actionanand/ar/dropboxsync/BackgroundOperationHardeningTest.kt` | Retain the cold-start cancellation test and match its notification action to the exact worker operation. |
+| `documentation/TEST-REPORT.md` | Record the pinned build and validation results. |
+
+The worker tests use the real notification action, WorkRequest UUIDs, ready signals, and controlled release gates. They reinvoke the cancelled request, run an independent request, and verify that an already committed backup can be reconciled without a second upload.
+
+The first focused API 35 run passed 9 of 11 tests. A new verification test was gated inside the verification download and expected the earlier `VERIFYING` stage. The existing cold-start test selected a notification by channel and timed out. Fixture commit `a2ee6152e9ba69b2aa32ac5b6b46def96a3025a3` checks the recorded receipt and the download stage, and matches notification intents by operation ID. The production source is identical to the artifact pin.
+
+The library build passed all 107 JVM tests, Android lint, debug assembly, minified release assembly, and both instrumentation APK builds. All 11 large-backup tests passed with a 96 MiB heap.
+
+### Isolated Maven artifacts
+
+All 40 entries in `.gradle/cancel150-SHA256SUMS` verified. The manifest SHA-256 is `5f8fb40e953c2d94d3fad03a5ba732492f18afce062e0dda8f41cfb40d10b319`. The 37 archived Kotlin sources in each coordinate group match the pinned commit byte for byte.
+
+| Module | Central-coordinate SHA-256 | JitPack-coordinate SHA-256 |
+| --- | --- | --- |
+| `sync-core` | `0c9b0076c5650a34bcf219f67023a8d387fc1285c2fc526de7e56b88077ba02c` | `fa72aa59a0af6edb1dfd6e59752c9f0d21eb15a1437fce3160259fb37094a125` |
+| `sync-crypto` | `3911dc784fb2b48b9fbc58464b11777eb2cb653b1d3cb7341afc357322065860` | `f9d1215dcb6f8a14082eabe0f0187c8803eddee95e90cf73b6a00224608777c0` |
+| `dropbox-sync` | `b12b5a3a21046991c8f5114db7e705f0a1ad8b8d0cb9316dba0233fd45fd7e21` | `b12b5a3a21046991c8f5114db7e705f0a1ad8b8d0cb9316dba0233fd45fd7e21` |
+| `dropbox-sync-compose` | `bf78c5890a4807b689a7bae64866ef20ff74469142e369b089ce76a03b412a46` | `bf78c5890a4807b689a7bae64866ef20ff74469142e369b089ce76a03b412a46` |
+
+The ABI audit retained 298 published 1.4.1 JVM descriptors across 20 classes. It also matched 173 descriptors across `DropboxSync`, `DropboxSyncWorker`, `BackupOperationOptions`, and `BackupOperationHandle` against the reviewed 1.5.0 artifact. Java and Kotlin clients compiled against 1.4.1 passed with both staged coordinate groups.
+
+The sample built debug and minified release APKs against each isolated coordinate group.
+
+### Serial Android instrumentation
+
+The full native suites passed all 32 tests on API 26 in 187.602 seconds and on API 35 in 433.704 seconds. This covers all four new cancellation cases, the five earlier worker tests, and the cold-start notification test. The API 26 emulator required an ADB reconnect before instrumentation.
+
+The sample passed 42 tests in 378.803 seconds on API 26, with one skip for the runtime notification permission introduced in API 33. All 43 sample tests passed in 454.986 seconds on API 35. LocalTell passed all 21 tests on API 26 in 121.312 seconds and on API 35 in 170.612 seconds. Headless Capacitor passed 2 tests on API 35 in 14.113 seconds. Logs are under `.gradle/cancel150-*-api26.log` and `.gradle/cancel150-*-api35.log`.
+
+### Isolated consumers
+
+LocalTell used archived snapshot `d71424760ab61d9b704085525f183979977ab8a9`. Its isolated dependency declarations select the candidate modules, and the external init script confirmed all four Central-coordinate hashes on the debug and release classpaths. LocalTell passed 312 JVM tests and 54 Python tests. The existing Windows symlink fixture was skipped. Lint, debug and instrumentation APKs, minified release APK, and release bundle builds passed. The geography asset matched across package formats and the symbol check reported four pre-stripped AndroidX graphics binaries.
+
+The offline encrypted validation APK is `.gradle/cancel150-validation/LocalTell-1.5.0-encrypted-debug.apk`, with SHA-256 `5d49febb8ee54df6f7b693907489a8fa687ad54cbcd0ef164965e5b9d1dd4ec9`. It uses `com.actionanand.localtell.app.debug`, versionCode 48, and the isolated encrypted Dropbox test configuration with a placeholder App Key.
+
+The isolated Capacitor 8.7.1 fixture verified the three staged Central-coordinate hashes for `dropbox-sync`, `sync-crypto`, and `sync-core`. Its debug and instrumentation APKs built successfully and its debug runtime graph contains no Compose modules.
+
+Git whitespace validation passed. The ordinary LocalTell checkout remained clean at its original commit.
+
+### Release gates
+
+Live Dropbox transfers and a representative production-signed consumer upgrade remain required. The local device matrix covers API 26 and API 35. Device behavior on API 33, 34, and 36 remains unverified.
+
 ## 1.5.0 WorkManager retry identity and lifecycle
 
 Reviewed base `67465a07c610dd619d844ceb60301d8814d73483`. Pinned artifact source `92ff14e1e408ce271f3e13d9aa455fc9ff1c3f2b` on `feature/background-backup-restore`.
