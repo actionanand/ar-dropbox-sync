@@ -665,8 +665,11 @@ class DropboxSync<T : Any> private constructor(
             runSync(binding, engine(binding, active, preferences.schedule.network), force = true)
         }
 
-    internal suspend fun performWork(generation: String, automatic: Boolean, requestId: String? = null,
-        allowRetry: Boolean = false): SyncResult<Unit> = operation(worker = true) { active ->
+    internal suspend fun performWork(generation: String, automatic: Boolean): SyncResult<Unit> =
+        performWork(generation, automatic, requestId = null, allowRetry = false)
+
+    internal suspend fun performWork(generation: String, automatic: Boolean, requestId: String?,
+        allowRetry: Boolean): SyncResult<Unit> = operation(worker = true) { active ->
         val binding = identity.binding()
         if (binding?.generation != generation) return@operation
         val settings = settings()
