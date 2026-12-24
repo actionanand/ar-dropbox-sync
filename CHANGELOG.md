@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.5.0 candidate
+
+- Enable compression by default for new Dropbox and offline manual backups. Pass `compressionEnabled = false` to keep writing the earlier uncompressed formats. Existing backups remain readable.
+- Add observable native backup operations with exact-ID cancellation and foreground Android execution for user-initiated transfers.
+- Add reusable Material progress controls with an optional timeout, and localized progress notifications for active transfers.
+- Keep encrypted Dropbox restore preview and confirmation separate, including when a transfer runs without an Activity.
+- Add validated network policies, including metered-only, and cancellable scheduled retry notifications. Keep the same operation ID for a scheduled retry and preserve unconsumed restore reports across operations.
+- Offer opt-in notification permission controls and configurable explanation text from Compose. Use Material dropdowns for backup frequency, weekday, and network policy.
+
 ## 1.4.1 candidate
 
 - Discover and authenticate an existing Dropbox backup during first connection. Continue to a guarded restore review after unlock, including in OFF mode, while keeping restore confirmation explicit.

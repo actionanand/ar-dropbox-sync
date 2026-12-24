@@ -1,6 +1,6 @@
 # Installation and compatibility
 
-For the 1.4.1 candidate, use the source or isolated Maven-local workflow in [Publishing](PUBLISHING.md) until public resolution is verified. No publisher account, signing key, App Secret or private repository credential is required to consume released artifacts.
+For the 1.5.0 candidate, use the source or isolated Maven-local workflow in [Publishing](PUBLISHING.md) until public resolution is verified. No publisher account, signing key, App Secret or private repository credential is required to consume released artifacts.
 
 For isolated sample validation, use `-PconsumeLocal` with the Central-form repository. Add `-PconsumeJitPack` to build against the JitPack-form coordinates in a separate local repository.
 
@@ -40,7 +40,7 @@ Official upstream references: [Kotlin Gradle compatibility](https://kotlinlang.o
 
 Compose transitively includes the Android facade, core and crypto. Android facade transitively includes core and crypto. Add only the entry artifact you need; do not manually add all modules. The lower-level JVM modules do not supply Android OAuth, WorkManager or UI on their own.
 
-The 1.4.1 candidate uses Maven Central group `io.github.actionanand.ar` or JitPack group `com.github.actionanand.ar-dropbox-sync`. Choose one group per application to avoid duplicate classes.
+The 1.5.0 candidate uses Maven Central group `io.github.actionanand.ar` or JitPack group `com.github.actionanand.ar-dropbox-sync`. Choose one group per application to avoid duplicate classes.
 
 ## Kotlin DSL setup (reference AGP 9)
 
@@ -101,9 +101,9 @@ kotlin {
     }
 }
 dependencies {
-    implementation("io.github.actionanand.ar:dropbox-sync-compose:1.4.1")
+    implementation("io.github.actionanand.ar:dropbox-sync-compose:1.5.0")
     // For a JitPack-only build, replace the line above with:
-    // implementation("com.github.actionanand.ar-dropbox-sync:dropbox-sync-compose:1.4.1")
+    // implementation("com.github.actionanand.ar-dropbox-sync:dropbox-sync-compose:1.5.0")
 }
 ```
 
@@ -113,7 +113,7 @@ If you use Groovy, the dependency is equivalently:
 
 ```groovy
 dependencies {
-    implementation 'io.github.actionanand.ar:dropbox-sync:1.4.1'
+    implementation 'io.github.actionanand.ar:dropbox-sync:1.5.0'
     // Or choose dropbox-sync-compose for the UI.
 }
 ```
@@ -122,7 +122,7 @@ For version catalogs (gradle/libs.versions.toml):
 
 ```toml
 [versions]
-arDropboxSync = "1.4.1"
+arDropboxSync = "1.5.0"
 
 [libraries]
 ar-dropbox-sync = { module = "io.github.actionanand.ar:dropbox-sync", version.ref = "arDropboxSync" }
@@ -145,6 +145,7 @@ These are declarations in the module build scripts, not an exhaustive resolved t
 | androidx.compose.material3:material3 | BOM-managed | Compose / API |
 | androidx.compose.material:material-icons-extended | BOM-managed | Compose / implementation |
 | androidx.lifecycle:lifecycle-runtime-compose | 2.9.4 | Compose / implementation |
+| androidx.activity:activity-compose | 1.10.1 | Compose / implementation for the optional notification permission flow |
 | Kotlin standard library | Kotlin 2.4.20 build line | Kotlin toolchain / runtime |
 
 The Dropbox Android SDK brings its own transitive dependencies including Dropbox core. Prefer Gradle's normal resolution over manually adding SDK jars. If your app already uses Dropbox, keep its Android and core SDK versions aligned. A host Compose BOM can select newer aligned dependencies; test the resulting graph rather than force-downgrading the library or using blanket exclusions. Sample-only/test dependencies and publisher plugins are not requirements of a released artifact.

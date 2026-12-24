@@ -17,7 +17,7 @@ data class ManualBackupPasswordConfig(
     val maxStoredBytes: Long,
     val maxDecodedBytes: Long,
     val passwordProtectionEnabled: Boolean = true,
-    val compressionEnabled: Boolean = false,
+    val compressionEnabled: Boolean = true,
     val passwordPolicy: PasswordPolicy = PasswordPolicy(),
     val weakPasswordTerms: Set<String> = emptySet(),
 ) {

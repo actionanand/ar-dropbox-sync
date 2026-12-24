@@ -1,6 +1,7 @@
 package com.actionanand.ar.dropboxsync
 
 import java.io.File
+import java.io.InputStream
 
 /**
  * Opt-in file codec. Snapshot, fingerprint, validation and transactional restore
@@ -32,6 +33,11 @@ interface RecoverableFileBackupRemote : FileBackupRemote {
 /** Verify the retained payload against a caller-supplied protection check before any transfer. */
 interface ProtectedFileBackupRecovery : RecoverableFileBackupRemote {
     suspend fun resumeProtected(pending: PendingBackup, isEncrypted: (File) -> Boolean): BackupFile?
+}
+
+/** Optional staging of exact stored bytes before the engine journals an upload. No provider writes occur here. */
+interface PreparedPayloadBackupRemote : ProtectedFileBackupRecovery {
+    suspend fun retainPending(pending: PendingBackup, source: InputStream)
 }
 
 /** Optional durable host bookkeeping. The callbacks identify the exact logical snapshot sent. */

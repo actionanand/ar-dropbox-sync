@@ -46,6 +46,11 @@ class LargeBackupTest {
         assertEquals(DropboxContentHash.of(retained), pending.hash)
         assertTrue(directory.root.listFiles().orEmpty().none { it.name.endsWith(".work") })
         remote.pauseUpload = false
+        val paused = engine(adapter, remote, journal = journal, requireProtection = true)
+        paused.mayResumePendingUpload = { false }
+        assertEquals(SyncError.PENDING_UPLOAD, assertFailsWith<SyncException> { paused.sync(password) }.error)
+        assertContentEquals(retained, File(directory.root, "retained").readBytes())
+        assertTrue(remote.list().isEmpty())
         val reopened = engine(adapter, remote, journal = journal, requireProtection = true)
         val uploaded = assertNotNull(reopened.sync(password).uploaded)
         assertEquals(pending.hash, uploaded.contentHash)

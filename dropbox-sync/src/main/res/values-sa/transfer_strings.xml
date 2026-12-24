@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ar_transfer_channel">प्रतिलिपिः पुनर्स्थापनं च</string>
+    <string name="ar_transfer_backup">%1$s प्रतिलिपिः</string>
+    <string name="ar_transfer_restore">%1$s पुनर्स्थापनम्</string>
+    <string name="ar_transfer_bytes">%1$s · %2$s / %3$s</string>
+    <string name="ar_transfer_cancel_restore">पुनर्स्थापनं निरस्यताम्</string>
+    <string name="ar_transfer_cancel_backup">प्रतिलिपिकार्यं निरस्यताम्</string>
+    <string name="ar_transfer_review">समीक्षायै सज्जम्</string>
+    <string name="ar_transfer_network">सञ्जालं नोपलभ्यते। संयोजने पुनः प्रयतताम्।</string>
+    <string name="ar_transfer_recovery">कार्यं स्थगितम्। समीक्षायै अथवा प्रवर्तनाय अनुप्रयोगम् उद्घाटयतु।</string>
+    <string name="ar_transfer_completed">कार्यं समाप्तम्</string>
+    <string name="ar_transfer_cancelled">कार्यं निरस्तम्</string>
+    <string name="ar_transfer_failed">कार्यं विफलम्</string>
+    <string name="ar_transfer_listing">Dropbox परीक्ष्यते</string>
+    <string name="ar_transfer_downloading">प्रतिलिपिः अवतार्यते</string>
+    <string name="ar_transfer_uploading">प्रतिलिपिः आरोप्यते</string>
+    <string name="ar_transfer_verifying">प्रतिलिपिः सत्याप्यते</string>
+    <string name="ar_transfer_restoring">प्रतिलिपिः पुनः स्थाप्यते</string>
+    <string name="ar_transfer_retention">धारणविन्यासाः प्रयुज्यन्ते</string>
+    <string name="ar_transfer_preparing">कार्यं सज्जीक्रियते</string>
+    <string name="ar_transfer_compressing">प्रतिलिपिः सङ्कोच्यते</string>
+    <string name="ar_transfer_encrypting">प्रतिलिपिः गूढीक्रियते</string>
+    <string name="ar_transfer_validating">प्रतिलिपेः वैधता परीक्ष्यते</string>
+    <string name="ar_transfer_background">पृष्ठभूमौ प्रवर्तताम्</string>
+    <string name="ar_transfer_view">प्रगतिं पश्यतु</string>
+    <string name="ar_transfer_backup_title">प्रतिलिपिकार्यस्य प्रगतिः</string>
+    <string name="ar_transfer_restore_title">पुनर्स्थापनस्य प्रगतिः</string>
+    <string name="ar_transfer_protecting">प्रतिलिपिः सङ्कोच्य गूढीक्रियते</string>
+    <string name="ar_transfer_rate_limited">Dropbox अनुरोधान् सीमयति। उपलभ्यमाने पुनः प्रयतताम्।</string>
+    <string name="ar_transfer_interrupted">कार्यं बाधितम्। सज्जे सति पुनः प्रयतताम्।</string>
+</resources>

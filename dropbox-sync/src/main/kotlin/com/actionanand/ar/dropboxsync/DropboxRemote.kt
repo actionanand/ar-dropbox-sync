@@ -26,46 +26,65 @@ internal class DropboxRemote(
     private val recoveryDirectory: File,
     private val recoveryStore: DeviceStore,
     private val account: String,
-) : ProtectedFileBackupRecovery {
+    private val checkBackoff: () -> Unit = {},
+    private val recordRetryAfter: (Long) -> Long = { it },
+) : PreparedPayloadBackupRemote {
+    init {
+        clearTemporaryBackups(privateDirectory)
+    }
+
     private fun recoveryKey(pending: PendingBackup): String = sha256(
         listOf(account, pending.path, pending.hash, pending.size.toString(), pending.fingerprint,
             pending.previous.singleOrNull { it.path.equals(pending.path, true) }?.revision.orEmpty()).joinToString("\u0000")
     )
 
     override suspend fun uploadPending(pending: PendingBackup, source: File): BackupFile {
-        val replaced = pending.previous.singleOrNull { it.path.equals(pending.path, true) }
-        if (source.length() > 350_000_000_000L) throw SyncException(SyncError.TOO_LARGE)
-        if (source.length() <= 128L * 1024 * 1024) {
-            return if (replaced == null) uploadNew(pending.path, source) else replaceIfCurrent(replaced, source)
-        }
+        source.inputStream().use { retainPending(pending, it) }
+        return resumePending(pending) ?: throw SyncException(SyncError.PENDING_UPLOAD)
+    }
+
+    override suspend fun retainPending(pending: PendingBackup, source: InputStream) {
+        if (pending.size !in 0..350_000_000_000L) throw SyncException(SyncError.TOO_LARGE)
         val key = recoveryKey(pending)
         if (!recoveryDirectory.isDirectory && !recoveryDirectory.mkdirs()) throw SyncException(SyncError.STORAGE)
-        if (source.length() > recoveryDirectory.usableSpace) throw SyncException(SyncError.STORAGE)
-        val saved = File(recoveryDirectory, key)
-        val coroutine = currentCoroutineContext()
-        var retained = false
-        try {
-            source.inputStream().use { input ->
-                saved.outputStream().use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        coroutine.ensureActive()
-                        active()
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        output.write(buffer, 0, count)
-                    }
-                    output.fd.sync()
-                }
-            }
-            recoveryStore.saveUploadState(account, org.json.JSONObject().put("source", key).put("offset", 0))
-            retained = true
-        } catch (_: IOException) {
-            throw SyncException(SyncError.STORAGE)
-        } finally {
-            if (!retained) saved.delete()
+        val previousKey = recoveryStore.uploadState(account)?.optString("source").orEmpty()
+        // The engine reaches preparation only after reconciling its existing receipt.
+        // An existing slot here can be left by a process that stopped before journaling.
+        if (previousKey.isNotEmpty()) {
+            removeRetained(previousKey)
+            recoveryStore.clearUploadState(account)
         }
-        return resumePending(pending) ?: throw SyncException(SyncError.PENDING_UPLOAD)
+        if (pending.size > recoveryDirectory.usableSpace) throw SyncException(SyncError.STORAGE)
+        val temporary = File(recoveryDirectory, "$key.preparing")
+        val coroutine = currentCoroutineContext()
+        try {
+            recoveryStore.saveUploadState(account, org.json.JSONObject().put("source", key).put("offset", 0))
+            temporary.outputStream().use { output ->
+                val buffer = ByteArray(64 * 1024)
+                var remaining = pending.size
+                while (remaining > 0) {
+                    coroutine.ensureActive()
+                    active()
+                    val count = source.read(buffer, 0, minOf(remaining, buffer.size.toLong()).toInt())
+                    if (count <= 0) throw SyncException(SyncError.INVALID_BACKUP)
+                    output.write(buffer, 0, count)
+                    remaining -= count
+                }
+                if (source.read() != -1) throw SyncException(SyncError.INVALID_BACKUP)
+                output.fd.sync()
+            }
+            coroutine.ensureActive()
+            active()
+            if (!temporary.renameTo(File(recoveryDirectory, key))) throw SyncException(SyncError.STORAGE)
+        } catch (error: Exception) {
+            try {
+                discardPending(pending)
+            } catch (cleanup: SyncException) {
+                error.addSuppressed(cleanup)
+            }
+            if (error is IOException) throw SyncException(SyncError.STORAGE)
+            throw error
+        }
     }
 
     override suspend fun resumePending(pending: PendingBackup): BackupFile? = resume(pending, null)
@@ -73,25 +92,32 @@ internal class DropboxRemote(
     override suspend fun resumeProtected(pending: PendingBackup, isEncrypted: (File) -> Boolean): BackupFile? =
         resume(pending, isEncrypted)
 
-    private suspend fun resume(pending: PendingBackup, isEncrypted: ((File) -> Boolean)?): BackupFile? = provider {
+    private suspend fun resume(pending: PendingBackup, isEncrypted: ((File) -> Boolean)?): BackupFile? = request {
         val key = recoveryKey(pending)
         val source = File(recoveryDirectory, key)
         val existing = recoveryStore.uploadState(account)
         val recorded = existing?.optString("source").orEmpty()
         if (recorded.isNotEmpty() && recorded != key) throw SyncException(SyncError.STORAGE)
         if (!source.isFile || source.length() != pending.size) {
-            if (recorded.isEmpty()) return@provider null
+            if (recorded.isEmpty()) return@request null
             throw SyncException(SyncError.STORAGE)
         }
         val coroutine = currentCoroutineContext()
-        val hash = source.inputStream().use { DropboxContentHash.of(it) { coroutine.ensureActive(); active() } }
+        val hash = try {
+            source.inputStream().use { DropboxContentHash.of(it) { coroutine.ensureActive(); active() } }
+        } catch (_: IOException) {
+            throw SyncException(SyncError.STORAGE)
+        }
         if (hash != pending.hash) throw SyncException(SyncError.INVALID_BACKUP)
         if (isEncrypted != null && !isEncrypted(source)) throw SyncException(SyncError.PENDING_UPLOAD)
+        val replaced = pending.previous.singleOrNull { it.path.equals(pending.path, true) }
+        if (pending.size <= DIRECT_UPLOAD_LIMIT) {
+            return@request if (replaced == null) uploadNew(pending.path, source) else replaceIfCurrent(replaced, source)
+        }
         val record = if (recorded == key) checkNotNull(existing)
             else org.json.JSONObject().put("source", key).put("offset", 0)
         beforeUpload()
         prepareFolders()
-        val replaced = pending.previous.singleOrNull { it.path.equals(pending.path, true) }
         if (replaced != null) verifyReplacement(replaced)
         val mode = replaced?.let { WriteMode.update(it.revision) } ?: WriteMode.ADD
         val requests = client.files()
@@ -143,22 +169,30 @@ internal class DropboxRemote(
 
     override fun discardPending(pending: PendingBackup) {
         val key = recoveryKey(pending)
-        val saved = File(recoveryDirectory, key)
-        if (saved.exists() && !saved.delete()) throw SyncException(SyncError.STORAGE)
-        recoveryStore.clearUploadState(account)
+        removeRetained(key)
+        if (recoveryStore.uploadState(account)?.optString("source") == key) recoveryStore.clearUploadState(account)
+    }
+
+    private fun removeRetained(key: String) {
+        if (!key.matches(Regex("[0-9a-f]{64}"))) throw SyncException(SyncError.STORAGE)
+        for (name in listOf(key, "$key.preparing")) {
+            val file = File(recoveryDirectory, name)
+            if (file.exists() && !file.delete()) throw SyncException(SyncError.STORAGE)
+        }
     }
     override fun temporaryBackup(): File = try {
+        if (!privateDirectory.isDirectory && !privateDirectory.mkdirs()) throw SyncException(SyncError.STORAGE)
         File.createTempFile("ar-sync-", ".work", privateDirectory)
     } catch (_: IOException) {
         throw SyncException(SyncError.STORAGE)
     }
 
-    override suspend fun list(): List<BackupFile> = provider {
+    override suspend fun list(): List<BackupFile> = request {
         active()
         var page = try {
             listingPage { client.files().listFolder(config.dropboxDirectory) }
         } catch (error: ListFolderErrorException) {
-            if (config.dropboxDirectory.isNotEmpty() && error.errorValue.isPath && error.errorValue.pathValue.isNotFound) return@provider emptyList()
+            if (config.dropboxDirectory.isNotEmpty() && error.errorValue.isPath && error.errorValue.pathValue.isNotFound) return@request emptyList()
             throw error
         }
         val result = BackupListing()
@@ -183,10 +217,8 @@ internal class DropboxRemote(
             active()
             try {
                 return request()
-            } catch (error: RateLimitException) {
-                if (error.backoffMillis > 10_000) throw error
-                delay(maxOf(error.backoffMillis, 500L shl attempt))
-            } catch (_: RetryException) {
+            } catch (error: RetryException) {
+                if (error is RateLimitException || error.backoffMillis > 0) throw error
                 delay(500L shl attempt)
             }
         }
@@ -195,7 +227,7 @@ internal class DropboxRemote(
         return request()
     }
 
-    override suspend fun download(file: BackupFile, limit: Long): ByteArray = provider {
+    override suspend fun download(file: BackupFile, limit: Long): ByteArray = request {
         if (file.size !in 0..limit) throw SyncException(SyncError.TOO_LARGE)
         if (file.size > DropboxSyncConfig.MAX_BYTES) throw SyncException(SyncError.CAPACITY_OR_ADAPTER)
         val contents = ByteArrayOutputStream(minOf(file.size, 65536).toInt())
@@ -209,7 +241,7 @@ internal class DropboxRemote(
         destination.outputStream().use { output -> downloadInto(file, output) }
     }
 
-    private suspend fun downloadInto(file: BackupFile, contents: OutputStream) = provider {
+    private suspend fun downloadInto(file: BackupFile, contents: OutputStream) = request {
         progress(BackupTransferProgress(SyncStage.DOWNLOADING, 0, file.size))
         if (!file.revision.matches(Regex("[0-9a-f]{9,128}"))) throw SyncException(SyncError.INVALID_BACKUP)
         val coroutine = currentCoroutineContext()
@@ -256,12 +288,12 @@ internal class DropboxRemote(
     override suspend fun uploadNew(path: String, source: File): BackupFile =
         source.inputStream().use { upload(path, it, source.length(), WriteMode.ADD) }
 
-    override suspend fun replaceIfCurrent(file: BackupFile, bytes: ByteArray): BackupFile = provider {
+    override suspend fun replaceIfCurrent(file: BackupFile, bytes: ByteArray): BackupFile = request {
         verifyReplacement(file)
         upload(file.path, bytes.inputStream(), bytes.size.toLong(), WriteMode.update(file.revision))
     }
 
-    override suspend fun replaceIfCurrent(file: BackupFile, source: File): BackupFile = provider {
+    override suspend fun replaceIfCurrent(file: BackupFile, source: File): BackupFile = request {
         verifyReplacement(file)
         source.inputStream().use { upload(file.path, it, source.length(), WriteMode.update(file.revision)) }
     }
@@ -273,7 +305,7 @@ internal class DropboxRemote(
             throw SyncException(SyncError.REMOTE_CHANGED)
     }
 
-    private suspend fun upload(path: String, source: InputStream, size: Long, mode: WriteMode): BackupFile = provider {
+    private suspend fun upload(path: String, source: InputStream, size: Long, mode: WriteMode): BackupFile = request {
         val coroutine = currentCoroutineContext()
         beforeUpload()
         prepareFolders()
@@ -303,7 +335,7 @@ internal class DropboxRemote(
             }
         }
         input.use {
-            if (size <= 128L * 1024 * 1024) {
+            if (size <= DIRECT_UPLOAD_LIMIT) {
                 client.files().uploadBuilder(path).withMode(mode).withAutorename(false)
                     .withStrictConflict(true).uploadAndFinish(it).file()
             } else uploadSession(path, mode, it, size)
@@ -346,7 +378,7 @@ internal class DropboxRemote(
             .uploadAndFinish(ByteArray(0).inputStream()).file()
     }
 
-    override suspend fun deleteIfCurrent(file: BackupFile) = provider {
+    override suspend fun deleteIfCurrent(file: BackupFile) = request {
         active()
         val sameDirectory = file.path.substringBeforeLast('/', missingDelimiterValue = "").equals(config.dropboxDirectory, ignoreCase = true)
         val name = file.path.substringAfterLast('/')
@@ -390,20 +422,44 @@ internal class DropboxRemote(
         val hash = contentHash ?: throw SyncException(SyncError.INVALID_BACKUP)
         return BackupFile(id, rev, path, size, hash, serverModified.time)
     }
+
+    private inline fun <T> request(action: () -> T): T {
+        checkBackoff()
+        return provider(recordRetryAfter, action)
+    }
+
+    companion object {
+        private const val DIRECT_UPLOAD_LIMIT = 128L * 1024 * 1024
+
+        // The caller owns the dataset engine lock and passes only that dataset's work directory.
+        fun clearTemporaryBackups(directory: File) {
+            directory.listFiles()?.filter { it.name.startsWith("ar-sync-") && it.name.endsWith(".work") }
+                ?.forEach { if (!it.delete()) throw SyncException(SyncError.STORAGE) }
+        }
+    }
 }
 
 internal fun sdkClient(appId: String, appKey: String, credential: Credential): DbxClientV2 =
     DbxClientV2(DbxRequestConfig(appId), DbxCredential(credential.access, credential.expires, credential.refresh, appKey))
 
-internal inline fun <T> provider(action: () -> T): T = try {
+internal inline fun <T> provider(action: () -> T): T = provider({ it }, action)
+
+internal inline fun <T> provider(recordRetryAfter: (Long) -> Long, action: () -> T): T = try {
     action()
 } catch (_: InvalidAccessTokenException) {
     throw SyncException(SyncError.AUTHORIZATION_REQUIRED)
-} catch (_: DbxOAuthException) {
-    throw SyncException(SyncError.AUTHORIZATION_REQUIRED)
+} catch (error: DbxOAuthException) {
+    throw SyncException(when (error.dbxOAuthError.error) {
+        "invalid_grant" -> SyncError.AUTHORIZATION_REQUIRED
+        "temporarily_unavailable", "server_error" -> SyncError.NETWORK
+        else -> SyncError.PROVIDER
+    })
 } catch (error: RateLimitException) {
-    throw SyncException(SyncError.RATE_LIMITED, error.backoffMillis)
-} catch (_: RetryException) {
+    throw SyncException(SyncError.RATE_LIMITED, recordRetryAfter(error.backoffMillis))
+} catch (error: RetryException) {
+    throw if (error.backoffMillis > 0) SyncException(SyncError.RATE_LIMITED, recordRetryAfter(error.backoffMillis))
+    else SyncException(SyncError.NETWORK)
+} catch (_: ServerException) {
     throw SyncException(SyncError.NETWORK)
 } catch (_: NetworkIOException) {
     throw SyncException(SyncError.NETWORK)

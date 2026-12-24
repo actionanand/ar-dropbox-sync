@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ar_transfer_channel">காப்புப்பிரதி மற்றும் மீட்டமைப்பு</string>
+    <string name="ar_transfer_backup">%1$s காப்புப்பிரதி</string>
+    <string name="ar_transfer_restore">%1$s மீட்டமைப்பு</string>
+    <string name="ar_transfer_bytes">%1$s · %2$s / %3$s</string>
+    <string name="ar_transfer_cancel_restore">மீட்டமைப்பை ரத்துசெய்</string>
+    <string name="ar_transfer_cancel_backup">காப்புப்பிரதியை ரத்துசெய்</string>
+    <string name="ar_transfer_review">மதிப்பாய்வுக்குத் தயார்</string>
+    <string name="ar_transfer_network">பிணையம் கிடைக்கவில்லை. இணைந்ததும் மீண்டும் முயல்க.</string>
+    <string name="ar_transfer_recovery">இடைநிறுத்தப்பட்டது. மதிப்பாய்வு செய்ய அல்லது தொடர செயலியைத் திறக்கவும்.</string>
+    <string name="ar_transfer_completed">செயல் முடிந்தது</string>
+    <string name="ar_transfer_cancelled">செயல் ரத்துசெய்யப்பட்டது</string>
+    <string name="ar_transfer_failed">செயல் தோல்வியடைந்தது</string>
+    <string name="ar_transfer_listing">Dropbox சரிபார்க்கப்படுகிறது</string>
+    <string name="ar_transfer_downloading">காப்புப்பிரதி பதிவிறக்கப்படுகிறது</string>
+    <string name="ar_transfer_uploading">காப்புப்பிரதி பதிவேற்றப்படுகிறது</string>
+    <string name="ar_transfer_verifying">காப்புப்பிரதி சரிபார்க்கப்படுகிறது</string>
+    <string name="ar_transfer_restoring">காப்புப்பிரதி மீட்டமைக்கப்படுகிறது</string>
+    <string name="ar_transfer_retention">தக்கவைப்பு அமைப்புகள் செயல்படுத்தப்படுகின்றன</string>
+    <string name="ar_transfer_preparing">செயல் தயாராகிறது</string>
+    <string name="ar_transfer_compressing">காப்புப்பிரதி சுருக்கப்படுகிறது</string>
+    <string name="ar_transfer_encrypting">காப்புப்பிரதி குறியாக்கப்படுகிறது</string>
+    <string name="ar_transfer_validating">காப்புப்பிரதி செல்லுபடியாகிறதா எனச் சரிபார்க்கப்படுகிறது</string>
+    <string name="ar_transfer_background">பின்னணியில் தொடர்க</string>
+    <string name="ar_transfer_view">முன்னேற்றத்தைக் காண்க</string>
+    <string name="ar_transfer_backup_title">காப்புப்பிரதி முன்னேற்றம்</string>
+    <string name="ar_transfer_restore_title">மீட்டமைப்பு முன்னேற்றம்</string>
+    <string name="ar_transfer_protecting">காப்புப்பிரதி சுருக்கப்பட்டு குறியாக்கப்படுகிறது</string>
+    <string name="ar_transfer_rate_limited">Dropbox கோரிக்கைகளைக் கட்டுப்படுத்துகிறது. கிடைக்கும்போது மீண்டும் முயல்க.</string>
+    <string name="ar_transfer_interrupted">செயல்பாடு தடைப்பட்டது. தயாரானதும் மீண்டும் முயற்சிக்கவும்.</string>
+</resources>

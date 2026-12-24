@@ -11,6 +11,33 @@ import java.io.ByteArrayOutputStream
 import java.util.UUID
 
 class SavedRestorePasswordTest {
+    @Test fun idleRestoreAndResetReviewsExpireWhenHostAuthorizationIsInvalidated() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val namespace = "review-invalidation-${UUID.randomUUID()}"
+        val scope = sha256(listOf("auth-v2", "${context.packageName}/$namespace/demo", "").joinToString("\u0000"))
+        DeviceStore(context, scope).saveBinding(Binding(null, "fixture", "Synthetic account", UUID.randomUUID().toString()))
+        val remote = ArchiveRemote()
+        val file = remote.seed("/invalidate", "Fixture".encodeToByteArray())
+        val sync = DropboxSync.initialize(context, DropboxSyncConfig("Authorization", storageNamespace = namespace,
+            managedDirectory = "/invalidate", passwordProtectionEnabled = true,
+            retentionScope = RetentionScope.MANAGED_DIRECTORY), Adapter, demonstrationRemote = remote)
+        val password = "Fixture8!".toCharArray()
+        try {
+            success(sync.refreshConnection())
+            val restore = success(sync.previewRestore(file))
+            val reset = success(sync.reviewPasswordReset())
+            assertFalse(sync.interruptBackgroundOperation())
+            assertNull(sync.state.value.restore)
+            failure(SyncError.INVALID_SELECTION, sync.restore(restore, RestoreMode.REPLACE))
+            failure(SyncError.INVALID_SELECTION, sync.confirmPasswordReset(reset, password, password))
+            success(sync.previewRestore(file))
+            assertEquals(listOf(file), remote.list())
+        } finally {
+            password.fill('\u0000')
+            sync.disconnect()
+        }
+    }
+
     @Test fun discoveryReportsOnlyTheVerifiedLockedRevisionAndRejectsAStaleUnlock() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val namespace = "discover-${UUID.randomUUID()}"

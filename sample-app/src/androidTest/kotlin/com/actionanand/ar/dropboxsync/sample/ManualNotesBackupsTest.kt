@@ -22,7 +22,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.actionanand.ar.dropboxsync.ManualBackupPasswordConfig
 import com.actionanand.ar.dropboxsync.ManualBackupPasswordManager
+import com.actionanand.ar.dropboxsync.ManualBackupResult
 import com.actionanand.ar.dropboxsync.compose.R as SyncR
+import com.actionanand.ar.dropboxsync.crypto.BackupCompression
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.UUID
@@ -137,7 +139,11 @@ class ManualNotesBackupsTest {
             compose.onNode(writeFailure).assertDoesNotExist()
             compose.onNode(save).assertDoesNotExist()
             val output = requireNotNull(context.contentResolver.openInputStream(base.buildUpon().appendPath("writable").build()))
-            assertEquals("[]", output.bufferedReader().use { it.readText() })
+            val stored = output.use { it.readBytes() }
+            assertTrue(BackupCompression.recognizes(stored))
+            val decoded = runBlocking { manager.decode(stored) }
+            assertTrue(decoded is ManualBackupResult.Success)
+            assertEquals("[]", (decoded as ManualBackupResult.Success).value.decodeToString())
         }
     }
 

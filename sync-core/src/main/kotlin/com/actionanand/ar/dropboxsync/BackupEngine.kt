@@ -60,6 +60,8 @@ class BackupEngine<T : Any>(
     private val active: () -> Unit,
     private val stage: (SyncStage) -> Unit = {},
 ) {
+    /** A host may pause retransmission while still allowing verification of a possible remote commit. */
+    var mayResumePendingUpload: (PendingBackup) -> Boolean = { true }
     private data class Inspection<T>(
         val files: List<BackupFile>,
         val latest: BackupFile?,
@@ -85,6 +87,9 @@ class BackupEngine<T : Any>(
     }
 
     suspend fun check(password: CharArray?): ChangeCheck = inspect(password).check
+
+    /** Optional advisory stage callback. No payload data or estimates are emitted. */
+    var onPayloadStage: (BackupPayloadStage) -> Unit = {}
 
     /** Reports the revision that requires a password after its public framing has been checked. */
     suspend fun check(password: CharArray?, onPasswordRequired: (BackupFile) -> Unit): ChangeCheck =
@@ -131,7 +136,7 @@ class BackupEngine<T : Any>(
         val targetPassword = newPassword ?: password
         val logical = fingerprint(inspection.local)
         checkpoint(SyncStage.VERIFYING)
-        return withPayload(inspection.local, logical, targetPassword) { size, hash, upload ->
+        return withPayload(inspection.local, logical, targetPassword) { payload ->
             val name = if (config.singleBackupMode) config.fixedBackupName else
                 "${config.backupFilePrefix}-${System.currentTimeMillis()}-${UUID.randomUUID()}.${config.backupFileExtension}"
             val path = "${config.dropboxDirectory}/$name"
@@ -140,14 +145,31 @@ class BackupEngine<T : Any>(
             } else null
             // A fixed-name file other than the reviewed head must not be silently overwritten.
             if (replaced != null && replaced != inspection.latest) fail(SyncError.REMOTE_CHANGED)
-            if (list() != inspection.files) fail(SyncError.REMOTE_CHANGED)
-            if (fingerprint(adapter.snapshot()) != logical) fail(SyncError.LOCAL_CHANGED)
-            val pending = PendingBackup(path, hash, size, logical,
+            val pending = PendingBackup(path, payload.hash, payload.size, logical,
                 inspection.files, rotation = newPassword != null)
-            (adapter as? BackupUploadObserver)?.onUploadStarted(logical)
-            save(journal.read().copy(pending = pending))
-            checkpoint(SyncStage.UPLOADING)
-            val uploaded = upload(pending, replaced)
+            try {
+                payload.retain?.invoke(pending)
+                if (list() != inspection.files) fail(SyncError.REMOTE_CHANGED)
+                if (fingerprint(adapter.snapshot()) != logical) fail(SyncError.LOCAL_CHANGED)
+                (adapter as? BackupUploadObserver)?.onUploadStarted(logical)
+                // Mark the transfer before a receipt can survive cancellation. From here
+                // the host must pause any remaining pending bytes on deliberate cancellation.
+                checkpoint(SyncStage.UPLOADING)
+                save(journal.read().copy(pending = pending))
+            } catch (error: Exception) {
+                if (payload.retain != null) {
+                    // A failed journal write can be ambiguous. Keep the bytes if the receipt survived it.
+                    try {
+                        if (journal.read().pending == null) (remote as PreparedPayloadBackupRemote).discardPending(pending)
+                    } catch (cleanup: SyncException) {
+                        error.addSuppressed(cleanup)
+                    }
+                }
+                throw error
+            }
+            currentCoroutineContext().ensureActive()
+            active()
+            val uploaded = payload.upload(pending, replaced)
             requireReceipt(pending, uploaded)
             val withReceipt = pending.copy(receipt = uploaded)
             save(journal.read().copy(pending = withReceipt))
@@ -167,11 +189,30 @@ class BackupEngine<T : Any>(
             BackupOutcome(ChangeCheck(decision, uploaded), uploaded, cleanupWarning)        }
     }
 
+    private class UploadPayload(
+        val size: Long,
+        val hash: String,
+        val retain: (suspend (PendingBackup) -> Unit)?,
+        val upload: suspend (PendingBackup, BackupFile?) -> BackupFile,
+    )
+
+    private fun preparedPayload(
+        size: Long, hash: String, resumable: Boolean, source: () -> java.io.InputStream,
+        upload: suspend (PendingBackup, BackupFile?) -> BackupFile,
+    ): UploadPayload {
+        val recovery = (remote as? PreparedPayloadBackupRemote)?.takeIf { resumable }
+            ?: return UploadPayload(size, hash, null, upload)
+        return UploadPayload(size, hash, { pending -> source().use { recovery.retainPending(pending, it) } }) { pending, _ ->
+            recovery.resumePending(pending) ?: fail(SyncError.PENDING_UPLOAD)
+        }
+    }
+
     private suspend fun <R> withPayload(
         snapshot: T, logical: String, password: CharArray?,
         resumable: Boolean = true,
-        action: suspend (Long, String, suspend (PendingBackup, BackupFile?) -> BackupFile) -> R,
+        action: suspend (UploadPayload) -> R,
     ): R {
+        onPayloadStage(BackupPayloadStage.PREPARING)
         val transport = remote as? FileBackupRemote
         if (adapter is FileBackupDataAdapter<T>) {
             if (transport == null) fail(SyncError.CAPACITY_OR_ADAPTER)
@@ -185,6 +226,7 @@ class BackupEngine<T : Any>(
                     return@withTemporary withCompressedFile(transport, file, password, resumable, action)
                 }
                 if (password != null && file.length() > DropboxSyncConfig.MAX_BYTES - PasswordEnvelope.V1_OVERHEAD_BYTES) {
+                    onPayloadStage(BackupPayloadStage.ENCRYPTING)
                     val streaming = protection as? StreamingBackupProtection ?: fail(SyncError.CAPACITY_OR_ADAPTER)
                     val coroutine = currentCoroutineContext()
                     return@withTemporary withTemporary(transport) { encrypted ->
@@ -196,6 +238,7 @@ class BackupEngine<T : Any>(
                     }
                 }
                 if (password != null) {
+                    onPayloadStage(BackupPayloadStage.ENCRYPTING)
                     val plaintext = file.readBytes()
                     val encrypted = try { protection.encode(plaintext, password) } finally { plaintext.fill(0) }
                     validateArraySize(encrypted.size.toLong())
@@ -205,6 +248,8 @@ class BackupEngine<T : Any>(
             }
         }
         val data = adapter.encode(snapshot)
+        if (config.compressionEnabled) onPayloadStage(if (password == null) BackupPayloadStage.COMPRESSING else BackupPayloadStage.PROTECTING)
+        else if (password != null) onPayloadStage(BackupPayloadStage.ENCRYPTING)
         if (!config.compressionEnabled) validateArraySize(data.size.toLong())
         validateDecodedSize(data.size.toLong(), compressed = config.compressionEnabled)
         val checkpoint = payloadCheckpoint()
@@ -219,17 +264,19 @@ class BackupEngine<T : Any>(
         }
         validateArraySize(payload.size.toLong())
         if (fingerprint(validated(adapter.decode(data))) != logical) fail(SyncError.INVALID_BACKUP)
-        return action(payload.size.toLong(), DropboxContentHash.of(payload.inputStream(), checkpoint)) { pending, replaced ->
+        val hash = DropboxContentHash.of(payload.inputStream(), checkpoint)
+        return action(preparedPayload(payload.size.toLong(), hash, resumable, payload::inputStream) { pending, replaced ->
             if (replaced == null) remote.uploadNew(pending.path, payload) else remote.replaceIfCurrent(replaced, payload)
-        }
+        })
     }
 
     private suspend fun <R> withCompressedFile(
         transport: FileBackupRemote, source: File, password: CharArray?, resumable: Boolean,
-        action: suspend (Long, String, suspend (PendingBackup, BackupFile?) -> BackupFile) -> R,
+        action: suspend (UploadPayload) -> R,
     ): R {
         val checkpoint = payloadCheckpoint()
         val limit = config.effectiveMaxBackupBytes
+        onPayloadStage(BackupPayloadStage.COMPRESSING)
         return withTemporary(transport) { frame ->
             compression {
                 source.inputStream().use { input ->
@@ -237,6 +284,7 @@ class BackupEngine<T : Any>(
                 }
             }
             if (password == null) return@withTemporary submitFile(transport, frame, resumable, action)
+            onPayloadStage(BackupPayloadStage.ENCRYPTING)
             withTemporary(transport) { encrypted ->
                 compression {
                     frame.inputStream().use { input ->
@@ -251,13 +299,13 @@ class BackupEngine<T : Any>(
     }
 
     private suspend fun <R> submitFile(transport: FileBackupRemote, file: java.io.File, resumable: Boolean,
-        action: suspend (Long, String, suspend (PendingBackup, BackupFile?) -> BackupFile) -> R,
+        action: suspend (UploadPayload) -> R,
     ): R {
         validateSize(file.length())
-        return action(file.length(), hashFile(file)) { pending, replaced ->
+        return action(preparedPayload(file.length(), hashFile(file), resumable, file::inputStream) { pending, replaced ->
             if (resumable && transport is RecoverableFileBackupRemote) transport.uploadPending(pending, file)
             else if (replaced == null) transport.uploadNew(pending.path, file) else transport.replaceIfCurrent(replaced, file)
-        }
+        })
     }
 
     /** Review only exact revisions in the configured filename identity and retention scope. */
@@ -338,13 +386,13 @@ class BackupEngine<T : Any>(
             if (adapter.isEmpty(snapshot)) fail(SyncError.LOCAL_CHANGED)
             val logical = fingerprint(snapshot)
             checkpoint(SyncStage.VERIFYING)
-            withPayload(snapshot, logical, password, resumable = false) { size, hash, upload ->
+            withPayload(snapshot, logical, password, resumable = false) { payload ->
                 if (list() != state.reviewed) fail(SyncError.REMOTE_CHANGED)
                 if (fingerprint(validated(adapter.snapshot())) != logical) fail(SyncError.LOCAL_CHANGED)
-                val attempt = PendingBackup(state.recoveryPath, hash, size, logical, emptyList())
+                val attempt = PendingBackup(state.recoveryPath, payload.hash, payload.size, logical, emptyList())
                 record(state.copy(attempted = attempt))
                 checkpoint(SyncStage.UPLOADING)
-                val receipt = upload(attempt, null)
+                val receipt = payload.upload(attempt, null)
                 requireReceipt(attempt, receipt)
                 verifyPasswordResetRecovery(receipt, attempt, password)
                 files = list()
@@ -524,9 +572,11 @@ class BackupEngine<T : Any>(
         var persisted = pending
         val candidate = if (existing == previous && pending.receipt == null) {
             if (files != pending.previous) fail(SyncError.REMOTE_CHANGED)
+            if (!mayResumePendingUpload(pending)) fail(SyncError.PENDING_UPLOAD)
             val recovery = remote as? RecoverableFileBackupRemote ?: fail(SyncError.PENDING_UPLOAD)
             if (fingerprint(validated(adapter.snapshot())) != pending.fingerprint) fail(SyncError.LOCAL_CHANGED)
             if (pending.rotation && pendingPassword == null) fail(SyncError.PASSWORD_REQUIRED)
+            checkpoint(SyncStage.UPLOADING)
             val resumed = if (config.passwordProtectionEnabled) {
                 val guarded = recovery as? ProtectedFileBackupRecovery ?: fail(SyncError.PENDING_UPLOAD)
                 guarded.resumeProtected(pending, ::encryptedPrefix)
@@ -677,12 +727,14 @@ class BackupEngine<T : Any>(
     private suspend fun canPrune(file: BackupFile, password: CharArray?): Boolean {
         return try {
             if (adapter is FileBackupDataAdapter<T>) withVerifiedFile(file) { source ->
+                onPayloadStage(BackupPayloadStage.VALIDATING)
                 if (encryptedPrefix(source) != (password != null)) false else {
                     readDecodedFile(source, password)
                     true
                 }
             } else {
                 val bytes = readVerified(file)
+                onPayloadStage(BackupPayloadStage.VALIDATING)
                 // Preserve snapshots protected by a different password or protection mode.
                 if (arrayEncrypted(bytes) != (password != null)) false else {
                     readDecodedArray(bytes, password)

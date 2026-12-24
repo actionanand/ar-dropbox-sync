@@ -1,5 +1,7 @@
 # Configuration
 
+Background transfer presentation, notification preferences and authorization use the optional `BackupOperationOptions` passed to `DropboxSync.configureOperations`. See the [background configuration reference](BACKGROUND-OPERATIONS.md#android-backup-and-restore-operations).
+
 | Setting | Default and behavior |
 | --- | --- |
 | `appName` | Required display name. It has no effect on remote paths or storage. |
@@ -16,12 +18,12 @@
 | `retentionEnabled` | True. Set false to disable retention and fixed-name replacement regardless of count. |
 | `retentionScope` | `OWNED_ONLY` (default): only exact device-owned receipts. `MANAGED_DIRECTORY`: opt in to retaining the newest matching, valid backups across installations/devices in a dedicated non-root app-controlled directory. |
 | `maxBackupBytes` | Omitted, null, zero and negative values mean no application limit on stored backups. A positive limit covers the whole file, including framing and encryption overhead. ByteArray and ARDS v1 paths also have a 64 MiB capacity boundary. |
-| `compressionEnabled` | False. Opt in to GZIP for new uploads, before encryption when a password is active. Restore always detects the stored format. |
+| `compressionEnabled` | True. New uploads use GZIP before encryption when a password is active. Use `false` for uncompressed writes. Restore detects the stored format. |
 | `maxDecodedBackupBytes` | Optional positive limit on original encoded bytes for writes and restores. When omitted, the compressed format uses the lesser of the stored limit and 1 GiB. ByteArray adapters also enforce their 64 MiB boundary. |
 | `passwordProtectionEnabled` | False. Set true for password setup and rotation. Previously configured password protection and explicit encrypted restore remain supported. |
 | `defaultLanguage` | `DropboxLanguage.ENGLISH`; used only when the primary host locale is unsupported. |
 | `minimumPasswordLength` | Legacy optional minimum for new passwords, measured in UTF-16 code units. When a `PasswordPolicy` is supplied, both configurations apply. |
-| `initialSchedule` | Manual, 03:00 local time, Sunday, any connected network. Saved user choices take precedence on subsequent starts. |
+| `initialSchedule` | Manual, 03:00 local time, Sunday, and any Android-validated default network. Alternatives include metered only, unmetered only, and Wi-Fi only. Saved user choices take precedence on subsequent starts. |
 | `storageNamespace` | `default`. Use a stable unique namespace per instance. |
 | `legacy` | Optional `LegacyStorageMapping` passed to initialization for in-place migration. |
 | `demonstrationRemote` | Optional injected transport, isolated from live credentials and scope. Intended for testing and demonstration. |

@@ -65,6 +65,7 @@
     <string name="ar_dropbox_progress">Dropbox operation in progress</string>
     <string name="ar_dropbox_password_validating">Validating password and preparing backup. Please wait.</string>
     <string name="ar_dropbox_authorizing">Waiting for Dropbox authorization</string>
+    <string name="ar_dropbox_unverified">The saved Dropbox connection could not be verified yet.</string>
     <string name="ar_dropbox_last_success">Last successful sync</string>
     <string name="ar_dropbox_local_changes">Local changes pending</string>
     <string name="ar_dropbox_unknown_account">Dropbox account</string>
@@ -168,4 +169,10 @@
     <string name="ar_dropbox_backup_found_help">Would you like to restore your data from this Dropbox backup?</string>
     <string name="ar_dropbox_sync_restore">Sync &amp; Restore</string>
     <string name="ar_dropbox_restore_later">Later</string>
+    <string name="ar_dropbox_metered">Metered networks only</string>
+    <string name="ar_dropbox_network_unavailable">Waiting for a network allowed by your backup settings</string>
+    <string name="ar_dropbox_notification_enable">Enable notifications</string>
+    <string name="ar_dropbox_notification_settings">Notification settings</string>
+    <string name="ar_dropbox_notification_title">Enable notifications for %1$s</string>
+    <string name="ar_dropbox_notification_description">See backup and restore progress and cancel eligible transfers from a notification.</string>
 </resources>

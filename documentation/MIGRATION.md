@@ -1,5 +1,13 @@
 # Upgrading an existing Android backup implementation
 
+## Upgrading to 1.5.0
+
+New Dropbox and offline manual backups default to compression. Existing consumers that omit `compressionEnabled` get the new default, including consumers compiled against 1.4.1. Existing explicit `compressionEnabled = false` settings continue to write uncompressed files. Set that value in your cloud or manual configuration if older readers depend on uncompressed writes.
+
+Restore still recognizes raw files, ARGZ and ARDS v1–v3. Changing the write flag alone leaves unchanged snapshots and backup history in place. A prepared upload retains its original bytes when it resumes. [Format support](BACKUP-PROTOCOL.md)
+
+`BackupNetwork.METERED` is appended after the three existing values. Persisted schedule names continue to work. An exhaustive source `when` over `BackupNetwork` needs the new branch when recompiled. Code compiled against an earlier release should avoid receiving `METERED` until its network switch is updated. Custom operation observers should also handle `INTERRUPTED` and `DISCOVERY`. The default `CONNECTED` policy now requires Android-validated internet. Notification permission remains host-managed by default. Protected hosts should invalidate prepared reviews on lock, logout, PIN change, or dataset replacement. [Background integration](BACKGROUND-OPERATIONS.md)
+
 ## Upgrading to the 1.3.0 candidate
 
 The write option defaults to false. Existing raw and ARDS v1/v2 backups remain readable. Opting in affects new backups. It does not rewrite history or trigger a backup of unchanged data. A retained upload resumes with its recorded bytes. Existing application schemas, naming mappings, credentials and schedules continue to apply.

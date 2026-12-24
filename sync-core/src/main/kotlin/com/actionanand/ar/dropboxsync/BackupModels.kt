@@ -29,7 +29,7 @@ data class DropboxSyncConfig(
     /** Opt in only for a dedicated app-controlled subdirectory. */
     val retentionScope: RetentionScope = RetentionScope.OWNED_ONLY,
     /** Compress new backups. Restore always recognizes compression, regardless of this option. */
-    val compressionEnabled: Boolean = false,
+    val compressionEnabled: Boolean = true,
     /** Logical payload ceiling in bytes, separate from the stored-file ceiling. */
     val maxDecodedBackupBytes: Long? = null,
 ) {
@@ -58,7 +58,7 @@ data class DropboxSyncConfig(
         backupFileExtension, retentionCount, retentionEnabled, maxBackupBytes,
         passwordProtectionEnabled, initialSchedule, storageNamespace, minimumPasswordLength,
         appFolderName, defaultLanguage, retentionScope,
-        compressionEnabled = false, maxDecodedBackupBytes = null,
+        compressionEnabled = true, maxDecodedBackupBytes = null,
     )
 
     @Deprecated("Binary compatibility with 1.2.1", level = DeprecationLevel.HIDDEN)
@@ -157,7 +157,7 @@ fun DropboxSyncConfig.resolveLanguage(hostLanguageTag: String?): DropboxLanguage
 enum class RetentionScope { OWNED_ONLY, MANAGED_DIRECTORY }
 
 enum class BackupFrequency { OFF, MANUAL, DAILY, WEEKLY }
-enum class BackupNetwork { CONNECTED, UNMETERED, WIFI }
+enum class BackupNetwork { CONNECTED, UNMETERED, WIFI, METERED }
 
 data class BackupSchedule(
     val frequency: BackupFrequency = BackupFrequency.MANUAL,
@@ -188,6 +188,7 @@ data class RestoreReport(val changed: Boolean, val summary: String, val syncBase
 enum class RestoreMode { REPLACE, MERGE }
 enum class SyncDecision { CURRENT, UPLOAD, RESTORE_AVAILABLE, CONFLICT }
 enum class SyncStage { IDLE, LISTING, DOWNLOADING, UPLOADING, VERIFYING, RESTORING, RETENTION }
+enum class BackupPayloadStage { PREPARING, COMPRESSING, ENCRYPTING, PROTECTING, VALIDATING }
 enum class SyncError {
     DISABLED, DISCONNECTED, MISSING_APP_KEY, CALLBACK_CONFIGURATION, AUTHORIZATION_REQUIRED,
     AUTHORIZATION_CANCELLED, STORAGE, NETWORK, RATE_LIMITED, QUOTA, PERMISSION, PROVIDER,
