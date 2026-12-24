@@ -89,7 +89,7 @@ internal class RunningBackup(
     val detached: Boolean,
     val authorized: () -> Boolean,
     val notificationId: Int,
-    val cancelQueuedRetry: (() -> Unit)?,
+    val recordCancellation: ((waiting: Boolean) -> Unit)?,
     val terminal: CompletableDeferred<BackupOperationState?>,
     val scheduledRetry: ScheduledRetry? = null,
 ) : AbstractCoroutineContextElement(Key) {
@@ -123,8 +123,9 @@ internal class BackupOperations(private val context: Context, private val scope:
     @Synchronized
     fun claim(type: BackupOperationType, generation: String?, detached: Boolean,
         authorized: () -> Boolean = { true }, retryId: String? = null,
-        cancelQueuedRetry: (() -> Unit)? = null, scheduledRetry: ScheduledRetry? = null): RunningBackup? {
-        if (running != null) return null
+        recordCancellation: ((waiting: Boolean) -> Unit)? = null, scheduledRetry: ScheduledRetry? = null,
+        mayClaim: () -> Boolean = { true }): RunningBackup? {
+        if (running != null || !mayClaim()) return null
         val previous = waiting?.takeIf { it.id == retryId }
         waiting?.takeIf { it !== previous }?.let {
             if (scheduledRetry == null) return null
@@ -133,7 +134,7 @@ internal class BackupOperations(private val context: Context, private val scope:
         }
         clearWaiting()
         val item = RunningBackup(retryId ?: UUID.randomUUID().toString(), generation, options, detached, authorized,
-            previous?.notificationId ?: nextNotificationId.getAndIncrement(), cancelQueuedRetry,
+            previous?.notificationId ?: nextNotificationId.getAndIncrement(), recordCancellation,
             previous?.terminal ?: CompletableDeferred(), scheduledRetry)
         if (previous != null) item.uploadStarted = previous.uploadStarted
         running = item
@@ -202,7 +203,9 @@ internal class BackupOperations(private val context: Context, private val scope:
     }
 
     private fun cancelWaiting(item: RunningBackup, interrupted: Boolean) {
-        item.cancelQueuedRetry?.invoke()
+        item.recordCancellation?.invoke(true)
+        item.interrupted = interrupted
+        item.cancellationRequested = true
         endWaiting(item, cancelled = !interrupted, showTerminal = true)
     }
 
@@ -246,8 +249,9 @@ internal class BackupOperations(private val context: Context, private val scope:
 
     private fun cancel(item: RunningBackup, interrupted: Boolean): Boolean {
         if (item.cancellationRequested || !interrupted && item.commitStarted) return false
-        item.cancellationRequested = true
+        if (!interrupted) item.recordCancellation?.invoke(false)
         item.interrupted = interrupted
+        item.cancellationRequested = true
         mutable.value = requireNotNull(mutable.value).copy(canCancel = false)
         // Complete the platform start handshake even if the user cancels the
         // starting dialog. No engine work may start for that operation.

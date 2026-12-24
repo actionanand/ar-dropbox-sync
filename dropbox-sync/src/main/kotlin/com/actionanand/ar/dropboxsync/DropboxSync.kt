@@ -699,14 +699,15 @@ class DropboxSync<T : Any> private constructor(
         }
         val retryId = requestId?.let { sha256("$it/$generation/${window ?: 0}") }
         val cancellationKey = requestId?.let { "cancelled-$it" }
-        if (retryId != null && workerCancellations.getString(cancellationKey, null) == retryId) {
+        fun retryCancelled() = retryId != null && workerCancellations.getString(cancellationKey, null) == retryId
+        suspend fun skipCancelledRetry() {
             retireAttempt()
             if (window != null) {
                 writeSettings(settings.copy(window = window, retryAt = 0))
                 scheduler.configure(settings.schedule, generation)
             }
-            return@operation
         }
+        if (retryCancelled()) return@operation skipCancelledRetry()
         if (backupPasswordMissing(binding)) {
             retireAttempt()
             if (automatic) scheduler.configure(settings.schedule, binding.generation)
@@ -722,17 +723,20 @@ class DropboxSync<T : Any> private constructor(
         // Do not rely on a screen's connection state being published on cold start.
         var retainedUpload: String? = null
         val tracked = operations.claim(BackupOperationType.SCHEDULED_BACKUP, generation, detached = false,
-            authorized = { epoch.get() == ownerEpoch }, retryId = retryId, cancelQueuedRetry = retryId?.let { id ->
-                {
+            authorized = { epoch.get() == ownerEpoch }, retryId = retryId, recordCancellation = retryId?.let { id ->
+                { waiting ->
                     val edit = workerCancellations.edit().putString(cancellationKey, id)
-                    retainedUpload?.let { edit.putString("upload-${binding.account}", it) }
+                    if (waiting) retainedUpload?.let { edit.putString("upload-${binding.account}", it) }
                     edit.apply()
                 }
             }, scheduledRetry = requestId?.let {
                 ScheduledRetry(it, window?.let { SyncPolicy.nextWindow(settings.schedule, clock)?.toInstant()?.toEpochMilli() },
                     workManagerId?.let { work -> { scheduler.awaitWorkEnd(work) } })
-            })
-            ?: fail(SyncError.BUSY)
+            }, mayClaim = { !retryCancelled() })
+        if (tracked == null) {
+            if (retryCancelled()) return@operation skipCancelledRetry()
+            fail(SyncError.BUSY)
+        }
         engineOperation = tracked
         operations.observeScheduled(tracked) { interrupted ->
             operations.requestCancellation(tracked.id, interrupted)
@@ -740,8 +744,9 @@ class DropboxSync<T : Any> private constructor(
         var outcome: SyncResult<Unit>? = null
         val workerActive = {
             active()
+            val authorized = tracked.options.isAuthorized()
             if (tracked.cancellationRequested) fail(SyncError.AUTHORIZATION_CANCELLED)
-            if (!tracked.options.isAuthorized()) fail(SyncError.SESSION_CHANGED)
+            if (!authorized) fail(SyncError.SESSION_CHANGED)
         }
         try {
             workerActive()
@@ -779,7 +784,6 @@ class DropboxSync<T : Any> private constructor(
             } else if (automatic && retryable) {
                 scheduler.configure(settings.schedule, binding.generation, retrying = true)
             }
-            throw error
         } finally {
             try {
                 if (tracked.uploadStarted) {
@@ -789,6 +793,11 @@ class DropboxSync<T : Any> private constructor(
                 operations.finish(tracked, outcome, scheduledRetry = allowRetry && retryId != null &&
                     (outcome as? SyncResult.Failure)?.error in retryableErrors)
             }
+        }
+        (outcome as? SyncResult.Failure)?.let {
+            // Cancellation can arrive while the retryable failure is being finalized.
+            if (tracked.cancellationRequested && !tracked.interrupted) fail(SyncError.AUTHORIZATION_CANCELLED)
+            throw SyncException(it.error, it.retryAfterMillis)
         }
     }
 

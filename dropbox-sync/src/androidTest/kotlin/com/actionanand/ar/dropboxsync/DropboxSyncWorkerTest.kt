@@ -27,9 +27,11 @@ import java.time.ZonedDateTime
 import java.util.UUID
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -38,6 +40,125 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DropboxSyncWorkerTest {
+    @Test fun cancellationAfterTheInitialMarkerCheckPreventsRetryClaim() = runBlocking {
+        fixture { f -> assertCancellationAroundClaim(f, afterClaim = false) }
+    }
+
+    @Test fun cancellationImmediatelyAfterRetryClaimPreventsProviderAccess() = runBlocking {
+        fixture { f -> assertCancellationAroundClaim(f, afterClaim = true) }
+    }
+
+    private suspend fun assertCancellationAroundClaim(f: Fixture, afterClaim: Boolean) = coroutineScope {
+        f.enableNotifications()
+        val request = f.request()
+        f.remote.listBlocked = true
+        assertEquals(Result.retry(), f.run(request))
+        val id = f.sync.operationState.value!!.id
+        val cancel = f.notificationAction(id).second
+        val calls = f.remote.listCalls
+        f.remote.listBlocked = false
+
+        // The first authorization check is after the fast marker lookup. The
+        // second runs on the claimed attempt before it reaches the provider.
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val checks = AtomicInteger()
+        val checkpoint = if (afterClaim) 2 else 1
+        val options = f.sync.operationOptions
+        f.sync.configureOperations(BackupOperationOptions(isAuthorized = {
+            if (checks.incrementAndGet() == checkpoint) {
+                entered.complete(Unit)
+                runBlocking { withTimeout(10_000) { release.await() } }
+            }
+            true
+        }))
+        val dispatch = async { f.run(request, attempt = 1) }
+        try {
+            withTimeout(10_000) { entered.await() }
+            assertEquals(if (afterClaim) BackupOperationStatus.RUNNING else BackupOperationStatus.WAITING_FOR_NETWORK,
+                f.sync.operationState.value!!.status)
+            cancel.send()
+            if (afterClaim) {
+                withTimeout(10_000) { f.sync.operationState.first { it?.canCancel == false } }
+            } else {
+                f.awaitStatus(BackupOperationStatus.CANCELLED)
+            }
+        } finally {
+            release.complete(Unit)
+        }
+        assertEquals(if (afterClaim) Result.failure() else Result.success(), dispatch.await())
+        f.sync.configureOperations(options)
+        f.awaitStatus(BackupOperationStatus.CANCELLED)
+        assertEquals(Result.success(), f.run(request, attempt = 2))
+        assertEquals(calls, f.remote.listCalls)
+        assertEquals(0, f.remote.uploadCalls)
+        assertEquals(Result.success(), f.run(f.request()))
+        assertEquals(1, f.remote.uploadCalls)
+    }
+
+    @Test fun activeCancellationAtLostUploadReplySuppressesRetryButAllowsCommitVerification() = runBlocking {
+        fixture { f ->
+            val request = f.request()
+            val failedReply = CompletableDeferred<Unit>()
+            val releaseFailure = CompletableDeferred<Unit>()
+            f.remote.loseUploadReply = true
+            f.remote.onLostReply = {
+                failedReply.complete(Unit)
+                withTimeout(10_000) { releaseFailure.await() }
+            }
+            val dispatch = async { f.run(request) }
+            try {
+                withTimeout(10_000) { failedReply.await() }
+                assertTrue(f.sync.cancelOperation(f.sync.operationState.value!!.id))
+            } finally {
+                releaseFailure.complete(Unit)
+            }
+            assertEquals(Result.failure(), dispatch.await())
+            f.awaitStatus(BackupOperationStatus.RECOVERY_REQUIRED)
+            val pending = f.dataset.journal(Fixture.ACCOUNT).read().pending!!
+            val calls = f.remote.listCalls
+            assertEquals(Result.success(), f.run(request, attempt = 1))
+            assertEquals(calls, f.remote.listCalls)
+            assertEquals(Result.failure(), f.run(f.request()))
+            assertEquals(pending, f.dataset.journal(Fixture.ACCOUNT).read().pending)
+            assertEquals(1, f.remote.uploadCalls)
+            assertEquals(0, f.remote.resumeCalls)
+
+            f.remote.exposeCommit()
+            assertEquals(Result.success(), f.run(f.request()))
+            assertNull(f.dataset.journal(Fixture.ACCOUNT).read().pending)
+            assertEquals(1, f.remote.uploadCalls)
+            assertEquals(0, f.remote.resumeCalls)
+        }
+    }
+
+    @Test fun rejectedCancellationDuringVerificationDoesNotBlockTheSameRequest() = runBlocking {
+        fixture { f ->
+            val request = f.request()
+            val verifying = CompletableDeferred<Unit>()
+            val resume = CompletableDeferred<Unit>()
+            f.remote.beforeDownload = {
+                verifying.complete(Unit)
+                withTimeout(10_000) { resume.await() }
+                throw SyncException(SyncError.NETWORK)
+            }
+            val dispatch = async { f.run(request) }
+            try {
+                withTimeout(10_000) { verifying.await() }
+                assertEquals(SyncStage.VERIFYING, f.sync.operationState.value!!.stage)
+                assertFalse(f.sync.cancelOperation(f.sync.operationState.value!!.id))
+            } finally {
+                resume.complete(Unit)
+            }
+            assertEquals(Result.retry(), dispatch.await())
+            f.remote.beforeDownload = {}
+            assertEquals(Result.success(), f.run(request, attempt = 1))
+            assertNull(f.dataset.journal(Fixture.ACCOUNT).read().pending)
+            assertEquals(1, f.remote.uploadCalls)
+            assertEquals(0, f.remote.resumeCalls)
+        }
+    }
+
     @Test fun actualRequestIdsKeepRetriesTogetherAndSeparateQueuedBackups() = runBlocking {
         fixture { f ->
             f.enableNotifications()
@@ -306,6 +427,8 @@ class DropboxSyncWorkerTest {
         var listBlocked = false
         var listGate: CompletableDeferred<Unit>? = null
         var loseUploadReply = false
+        var onLostReply: suspend () -> Unit = {}
+        var beforeDownload: suspend () -> Unit = {}
         var listCalls = 0
         var uploadCalls = 0
         var resumeCalls = 0
@@ -325,7 +448,11 @@ class DropboxSyncWorkerTest {
             this.bytes = bytes.copyOf()
             val receipt = BackupFile("fixture", "1", path, bytes.size.toLong(), DropboxContentHash.of(bytes), 1)
             committed = receipt
-            if (loseUploadReply) throw SyncException(SyncError.NETWORK)
+            if (loseUploadReply) {
+                val failure = SyncException(SyncError.NETWORK)
+                onLostReply()
+                throw failure
+            }
             exposeCommit()
             return receipt
         }
@@ -334,7 +461,10 @@ class DropboxSyncWorkerTest {
             exposeCommit()
             return committed
         }
-        override suspend fun download(file: BackupFile, limit: Long): ByteArray = bytes.copyOf()
+        override suspend fun download(file: BackupFile, limit: Long): ByteArray {
+            beforeDownload()
+            return bytes.copyOf()
+        }
         override fun discardPending(pending: PendingBackup) = Unit
         override fun temporaryBackup(): File = error("Unexpected file staging")
         override suspend fun downloadTo(file: BackupFile, limit: Long, destination: File) = error("Unexpected file download")
