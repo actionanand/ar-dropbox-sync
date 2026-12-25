@@ -89,7 +89,8 @@ private fun LocalizedDropboxSyncPanel(
         LocalLayoutDirection provides if (localized.resources.configuration.layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL)
             LayoutDirection.Rtl else LayoutDirection.Ltr,
     ) {
-        key(sync, activity, biometricPolicy) {
+        // Saved restore review state belongs to the sync session across Activity recreation.
+        key(sync) {
             DropboxSyncPanelContent(sync, activity, modifier, label, errorLabel, onRestore, showEnableControl,
                 biometricPolicy, hostAuthorization)
         }
@@ -129,7 +130,7 @@ private fun DropboxSyncPanelContent(
     var restoreNotice by remember(generation) { mutableStateOf<RestoreReport?>(null) }
     var pending by remember(generation, resetPending) { mutableStateOf(false) }
     var keepLocal by remember(generation, resetPending) { mutableStateOf<ConflictTicket?>(null) }
-    var passwordAction by remember(generation, state.connection, state.enabled) { mutableStateOf<PasswordAction?>(null) }
+    var passwordAction by remember(generation, state.connection, state.enabled, biometricPolicy) { mutableStateOf<PasswordAction?>(null) }
     var syncAfterUnlock by remember(generation, state.connection, state.enabled) { mutableStateOf<Boolean?>(null) }
     var unlockRevision by remember(generation) { mutableStateOf<BackupFile?>(null) }
     var discovering by remember(generation) { mutableStateOf(false) }
@@ -138,12 +139,13 @@ private fun DropboxSyncPanelContent(
     var passwordSubmitting by remember(generation) { mutableStateOf(false) }
     var passwordFailure by remember(passwordAction) { mutableStateOf<SyncError?>(null) }
     var restoreInitialFailure by remember { mutableStateOf<SyncError?>(null) }
-    var resetReview by remember(generation, state.connection, state.enabled) { mutableStateOf<PasswordResetReview?>(null) }
-    var confirmedReset by remember(generation, state.connection, state.enabled) { mutableStateOf<PasswordResetReview?>(null) }
-    var biometricHost by remember(generation) { mutableStateOf<BackupAuthorization?>(null) }
-    var biometricProof by remember(generation) { mutableStateOf<BiometricResetAuthorization?>(null) }
-    var biometricBusy by remember(generation) { mutableStateOf(false) }
-    var biometricMessage by remember(generation) { mutableStateOf<Int?>(null) }
+    var resetReview by remember(generation, state.connection, state.enabled, biometricPolicy) { mutableStateOf<PasswordResetReview?>(null) }
+    var confirmedReset by remember(generation, state.connection, state.enabled, biometricPolicy) { mutableStateOf<PasswordResetReview?>(null) }
+    val activeBiometricPolicy by rememberUpdatedState(biometricPolicy)
+    var biometricHost by remember(generation, biometricPolicy) { mutableStateOf<BackupAuthorization?>(null) }
+    var biometricProof by remember(generation, biometricPolicy) { mutableStateOf<BiometricResetAuthorization?>(null) }
+    var biometricBusy by remember(generation, biometricPolicy) { mutableStateOf(false) }
+    var biometricMessage by remember(generation, biometricPolicy) { mutableStateOf<Int?>(null) }
     DisposableEffect(biometricProof) {
         val proof = biometricProof
         onDispose { proof?.close() }
@@ -313,7 +315,7 @@ private fun DropboxSyncPanelContent(
         scope.launch {
             try {
                 val result = sync.reviewPasswordReset()
-                if (result is SyncResult.Success && currentConnection(expected)) {
+                if (result is SyncResult.Success && currentConnection(expected) && activeBiometricPolicy === biometricPolicy) {
                     biometricHost = host
                     resetReview = result.value
                 }
@@ -674,7 +676,7 @@ private fun DropboxSyncPanelContent(
                             val result = sync.authenticateBiometricReset(activity, biometricPolicy, host, reviewed,
                                 biometricTitle, cancelLabel)
                             if (result is BiometricResetAuthentication.Verified) {
-                                if (currentConnection(expected)) {
+                                    if (currentConnection(expected) && activeBiometricPolicy === biometricPolicy) {
                                     biometricProof = result.authorization
                                     confirmedReset = reviewed
                                     passwordAction = PasswordAction.RESET
