@@ -1,6 +1,6 @@
 # Installation and compatibility
 
-For the 1.5.0 candidate, use the source or isolated Maven-local workflow in [Publishing](PUBLISHING.md) until public resolution is verified. No publisher account, signing key, App Secret or private repository credential is required to consume released artifacts.
+Version **1.5.0** is published on [Maven Central](https://central.sonatype.com/artifact/io.github.actionanand.ar/dropbox-sync-compose/1.5.0) and [JitPack](https://jitpack.io/#actionanand/ar-dropbox-sync). Use the dependency coordinates below. No publisher account, signing key, App Secret or private repository credential is required to consume released artifacts.
 
 For isolated sample validation, use `-PconsumeLocal` with the Central-form repository. Add `-PconsumeJitPack` to build against the JitPack-form coordinates in a separate local repository.
 
@@ -36,11 +36,11 @@ Official upstream references: [Kotlin Gradle compatibility](https://kotlinlang.o
 | dropbox-sync-compose | AAR | Ready-to-use Material 3 UI plus Android facade |
 | dropbox-sync | AAR | Android facade, OAuth, scheduling and storage; no Compose required |
 | sync-core | JAR | Snapshot engine, adapter and policy types |
-| sync-crypto | JAR | Password encryption primitives |
+| sync-crypto | JAR | Password encryption and backup compression codecs |
 
 Compose transitively includes the Android facade, core and crypto. Android facade transitively includes core and crypto. Add only the entry artifact you need; do not manually add all modules. The lower-level JVM modules do not supply Android OAuth, WorkManager or UI on their own.
 
-The 1.5.0 candidate uses Maven Central group `io.github.actionanand.ar` or JitPack group `com.github.actionanand.ar-dropbox-sync`. Choose one group per application to avoid duplicate classes.
+Version 1.5.0 uses Maven Central group `io.github.actionanand.ar` or JitPack group `com.github.actionanand.ar-dropbox-sync`. Choose one group per application to avoid duplicate classes.
 
 ## Kotlin DSL setup (reference AGP 9)
 
