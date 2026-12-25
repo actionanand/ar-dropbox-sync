@@ -15,6 +15,7 @@ dependencies {
     // Consumer manifests declare the SDK callback activity and need its class for Android lint.
     api("com.dropbox.core:dropbox-android-sdk:7.1.0")
     implementation("androidx.work:work-runtime-ktx:2.10.5")
+    implementation("androidx.biometric:biometric:1.1.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     testImplementation(kotlin("test-junit"))
     androidTestImplementation("androidx.test.ext:junit:1.3.0")

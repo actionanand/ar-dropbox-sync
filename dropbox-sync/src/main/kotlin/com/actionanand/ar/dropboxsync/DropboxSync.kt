@@ -96,8 +96,8 @@ class DropboxSync<T : Any> private constructor(
     private val resetting = MutableStateFlow(false)
     /** True when the connected account has an unfinished, explicitly confirmed reset. */
     val passwordResetPending = resetting.asStateFlow()
-    private var resetReview: PasswordResetReview? = null
-    private var resetReviewEpoch: Long? = null
+    @Volatile private var resetReview: PasswordResetReview? = null
+    @Volatile private var resetReviewEpoch: Long? = null
 
     // UI prompt history belongs to the application-scoped instance, not an Activity/composition.
     private val offeredRestore = AtomicReference<Pair<String, BackupFile>?>(null)
@@ -493,6 +493,18 @@ class DropboxSync<T : Any> private constructor(
         }
     }
 
+    fun startPasswordResetWithBiometrics(
+        review: PasswordResetReview, value: CharArray, confirmation: CharArray,
+        confirmed: Boolean, authorization: BiometricResetAuthorization,
+    ): SyncResult<BackupOperationHandle<PasswordResetOutcome>> {
+        if (!confirmed) return SyncResult.Failure(SyncError.INVALID_SELECTION)
+        val password = value.copyOf()
+        val repeated = confirmation.copyOf()
+        return start(BackupOperationType.PASSWORD_RESET, { password.fill('\u0000'); repeated.fill('\u0000') }) {
+            confirmPasswordResetWithBiometrics(review, password, repeated, confirmed, authorization)
+        }
+    }
+
     private fun <R> start(
         type: BackupOperationType, release: () -> Unit = {}, action: suspend () -> SyncResult<R>,
     ): SyncResult<BackupOperationHandle<R>> {
@@ -661,12 +673,43 @@ class DropboxSync<T : Any> private constructor(
      */
     suspend fun confirmPasswordReset(
         review: PasswordResetReview, password: CharArray? = null, confirmation: CharArray? = null,
+    ): SyncResult<PasswordResetOutcome> = confirmReset(review, password, confirmation, null)
+
+    fun biometricResetAvailability(activity: Activity, policy: BiometricResetPolicy?): BiometricResetAvailability =
+        BackupBiometrics.availability(activity, policy, BiometricBackupScope.DROPBOX,
+            config.passwordProtectionEnabled && connectionSession.value != null &&
+                (state.value.password != PasswordStatus.NOT_CONFIGURED || state.value.backups.isNotEmpty() ||
+                    state.value.change?.remote != null),
+            state.value.busy || operations.blocks(null) || resetting.value)
+
+    suspend fun authenticateBiometricReset(activity: Activity, policy: BiometricResetPolicy, host: BackupAuthorization,
+        review: PasswordResetReview, title: String, cancelLabel: String): BiometricResetAuthentication =
+        BackupBiometrics.authenticate(activity, policy, BiometricBackupScope.DROPBOX, host, this, review,
+            config.passwordProtectionEnabled && (state.value.password != PasswordStatus.NOT_CONFIGURED ||
+                review.state.reviewed.isNotEmpty()), state.value.busy || operations.blocks(null) || resetting.value,
+            title, cancelLabel) { biometricReviewIsCurrent(review) }
+
+    suspend fun confirmPasswordResetWithBiometrics(review: PasswordResetReview, password: CharArray,
+        confirmation: CharArray, confirmed: Boolean, authorization: BiometricResetAuthorization): SyncResult<PasswordResetOutcome> {
+        if (!confirmed) return SyncResult.Failure(SyncError.INVALID_SELECTION)
+        return confirmReset(review, password, confirmation, authorization)
+    }
+
+    private fun biometricReviewIsCurrent(review: PasswordResetReview): Boolean =
+        review === resetReview && resetReviewEpoch == epoch.get() && review.generation == connectionSession.value &&
+            operations.options.isAuthorized() && isNetworkEligible(state.value.schedule.network)
+
+    private suspend fun confirmReset(
+        review: PasswordResetReview, password: CharArray?, confirmation: CharArray?, biometric: BiometricResetAuthorization?,
     ): SyncResult<PasswordResetOutcome> = operation(reflectPasswordFailure = false, type = BackupOperationType.PASSWORD_RESET) { active ->
-        withPasswordResetEngine(active) { binding, engine ->
+        biometric?.check(this, review)
+        val authorized = { active(); biometric?.host?.check(); Unit }
+        withPasswordResetEngine(authorized) { binding, engine ->
             if (review !== resetReview || review.generation != binding.generation || resetReviewEpoch != epoch.get())
                 fail(SyncError.INVALID_SELECTION)
             val account = binding.account
             val previous = store.passwordReset(account)
+            if (biometric != null && previous != null) fail(SyncError.INVALID_SELECTION)
             if (store.rotationPending(account) || store.journal(account).read().pending != null) fail(SyncError.PENDING_UPLOAD)
             if (engine.list() != review.state.reviewed) fail(SyncError.REMOTE_CHANGED)
             if (previous == null) {
@@ -676,11 +719,19 @@ class DropboxSync<T : Any> private constructor(
             } else if (password != null || confirmation != null) {
                 fail(SyncError.INVALID_SELECTION)
             }
-            active()
+            try {
+                active()
+                if (biometric == null) store.savePasswordReset(account, review.state)
+                else store.savePasswordReset(account, review.state) { replace ->
+                    biometric.consume(this, review) { active(); replace() }
+                }
+            } catch (error: Exception) {
+                if (biometric != null) store.discardUnacceptedResetPassword(account)
+                throw error
+            }
             resetReview = null
-            store.savePasswordReset(account, review.state)
             resetting.value = true
-            runPasswordReset(binding, engine, review.state, active)
+            runPasswordReset(binding, engine, review.state, authorized, biometric?.host)
         }
     }
 
@@ -702,6 +753,7 @@ class DropboxSync<T : Any> private constructor(
 
     private suspend fun runPasswordReset(
         binding: Binding, engine: BackupEngine<T>, initial: PasswordResetState, active: () -> Unit,
+        authorization: BackupAuthorization? = null,
     ): PasswordResetOutcome {
         val account = binding.account
         val password = store.resetPassword(account) ?: fail(SyncError.STORAGE)
@@ -712,7 +764,10 @@ class DropboxSync<T : Any> private constructor(
                 state = next
             }
             active()
-            store.savePassword(account, password)
+            if (authorization == null) store.savePassword(account, password)
+            else store.saveGuardedPassword(account, password) { replace ->
+                authorization.commit { active(); replace() }
+            }
             store.setEncryptionPending(account, false)
             engine.finishPasswordReset(state)
             clearPreview()
@@ -1294,6 +1349,8 @@ class DropboxSync<T : Any> private constructor(
                         SyncResult.Success(action(active)).also { outcome = it }
                     } catch (error: CancellationException) {
                         throw error
+                    } catch (_: BackupAuthorizationRevoked) {
+                        failure(SyncException(SyncError.AUTHORIZATION_CANCELLED), reflectPasswordFailure).also { outcome = it }
                     } catch (error: SyncException) {
                         if (error.error == SyncError.AUTHORIZATION_REQUIRED) synchronized(connectionPublication) {
                             if (token == epoch.get() && operations.options.isAuthorized()) {

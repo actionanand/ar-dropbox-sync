@@ -1,0 +1,56 @@
+# File-based manual backups in 1.6.0
+
+Use `ManualBackupPasswordManager.encodeFile` to prepare an offline export and `decodeFileForRestore` to verify and unpack a selected file. Both suspend functions take an app-readable, caller-owned local file and use the same configuration and Keystore-backed manual credential as the byte-array API. Password protection and compression default to on. Continue using your app's payload schema and file extension.
+
+Choose separate `maxDecodedBytes` and `maxStoredBytes` limits, and allow space for envelope and compression overhead. Private cache may temporarily hold a source snapshot, compression frame, output and validation scratch files. Pick limits that fit the supported devices. The host should finish writing the source snapshot before handing it to the library. The library checks for detectable changes while staging the source, rejects unsafe paths and never modifies the caller's file.
+
+```kotlin
+import com.actionanand.ar.dropboxsync.BackupAuthorization
+import com.actionanand.ar.dropboxsync.ManualBackupFileResult
+import com.actionanand.ar.dropboxsync.ManualBackupPasswordManager
+import java.io.File
+
+suspend fun prepareManualBackup(
+    manager: ManualBackupPasswordManager,
+    snapshot: File,
+    authorization: BackupAuthorization?,
+    receive: (ManualBackupFileResult) -> Unit,
+) {
+    receive(manager.encodeFile(snapshot, authorization))
+}
+
+suspend fun prepareManualRestore(
+    manager: ManualBackupPasswordManager,
+    selected: File,
+    originalPassword: CharArray?,
+    authorization: BackupAuthorization?,
+    receive: (ManualBackupFileResult) -> Unit,
+) {
+    try {
+        receive(manager.decodeFileForRestore(selected, originalPassword, authorization))
+    } finally {
+        originalPassword?.fill('\u0000')
+    }
+}
+
+fun copyVerifiedBackup(ready: ManualBackupFileResult.Success, destination: java.io.OutputStream) {
+    ready.prepared.use { prepared ->
+        prepared.useFile { file -> file.inputStream().use { it.copyTo(destination) } }
+    }
+}
+```
+
+- On `Success`, the host owns the `PreparedManualBackup` handle. Keep it open while saving, sharing or validating a preview. Borrow its file only within `useFile` and close the handle on success, replacement, cancellation, route disposal or abandonment. A previously borrowed name does not grant continuing authorization. Run blocking provider I/O away from the main thread.
+- On `PasswordPrompt`, keep the same caller-owned selected snapshot for one retry with the original password. A missing or unreadable saved credential is recoverable. A historical password is scoped to that attempt and never saved. `Failure` reports storage, unsupported format, size or another operation failure. Cancellation propagates as coroutine cancellation. `AuthorizationRevoked` requires a fresh host action.
+- Authentication and container verification are distinct from application restore. Validate your payload, make a preview, keep it tied to the snapshot and dataset, and recheck your host authorization and local revision inside the confirmed application transaction.
+- The progress callback runs during I/O and reports actual preparation, compression, encryption or validation stages. The suspend result supplies completion or failure. It is safe to display indeterminate progress. Cancellation and revocation discard staged output. File operations are interactive and process-local. The next staging session in a new process removes abandoned workspaces after checking their file leases.
+
+New file-based writes use raw, ARGZ, or the existing record-based ARDS v2 or v3 formats. Record-based files and ARGZ use bounded buffers. The storage and decoded limits, the format's record count and available device storage still apply. Legacy ARDS v1 uses single-record authenticated decryption and the existing whole-array decoder. The file API limits this fallback to a stored size of 64 MiB, and v1 can still need substantial heap below that size. The byte-array API retains its existing limits and behavior.
+
+## Android document providers and Capacitor
+
+Use Android's Storage Access Framework in the foreground. Copy a selected content URI to private native staging with a byte limit while the grant is valid. Pass that local file to the manager. Write verified exports to the document provider only after selection, or share using a narrowly scoped FileProvider URI with a temporary read grant. Keep a shared copy until the receiver has finished with it. Treat denied, revoked, missing and unavailable provider access separately from password outcomes. A cancelled or failed provider write may leave a partial destination document, so use provider cleanup where permitted.
+
+A native Capacitor plugin can retain staging and prepared handles in a host-generation-scoped registry. Send JavaScript opaque operation references, stages and typed outcomes. Keep paths, grants, credential proofs and bulk data on the native side. Clear the registry when the WebView or dataset is replaced. The native file API has no WebView transport ceiling. A WebView-side export and staging limit still applies wherever your application uses that path.
+
+[Offline manual backup basics](MANUAL-BACKUPS.md) · [Host authorization and biometric reset](BIOMETRIC-RESET.md)

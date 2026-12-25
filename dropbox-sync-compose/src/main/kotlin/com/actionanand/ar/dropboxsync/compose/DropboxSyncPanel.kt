@@ -53,6 +53,28 @@ fun DropboxSyncPanel(
     errorLabel: ((SyncError) -> String?)? = null,
     onRestore: (RestoreReport) -> Unit = {},
     showEnableControl: Boolean = true,
+) = LocalizedDropboxSyncPanel(sync, activity, modifier, label, errorLabel, onRestore, showEnableControl, null, null)
+
+/** Opt in to native biometric password recovery with the host's current authorization. */
+@Composable
+fun DropboxSyncPanel(
+    sync: DropboxSync<*>,
+    activity: Activity,
+    biometricPolicy: BiometricResetPolicy,
+    hostAuthorization: () -> BackupAuthorization?,
+    modifier: Modifier = Modifier,
+    label: @Composable (Int) -> String = { stringResource(it) },
+    errorLabel: ((SyncError) -> String?)? = null,
+    onRestore: (RestoreReport) -> Unit = {},
+    showEnableControl: Boolean = true,
+) = LocalizedDropboxSyncPanel(sync, activity, modifier, label, errorLabel, onRestore, showEnableControl,
+    biometricPolicy, hostAuthorization)
+
+@Composable
+private fun LocalizedDropboxSyncPanel(
+    sync: DropboxSync<*>, activity: Activity, modifier: Modifier, label: @Composable (Int) -> String,
+    errorLabel: ((SyncError) -> String?)?, onRestore: (RestoreReport) -> Unit, showEnableControl: Boolean,
+    biometricPolicy: BiometricResetPolicy?, hostAuthorization: (() -> BackupAuthorization?)?,
 ) {
     val hostContext = LocalContext.current
     val hostConfiguration = LocalConfiguration.current
@@ -67,7 +89,10 @@ fun DropboxSyncPanel(
         LocalLayoutDirection provides if (localized.resources.configuration.layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL)
             LayoutDirection.Rtl else LayoutDirection.Ltr,
     ) {
-        key(sync) { DropboxSyncPanelContent(sync, activity, modifier, label, errorLabel, onRestore, showEnableControl) }
+        key(sync, activity, biometricPolicy) {
+            DropboxSyncPanelContent(sync, activity, modifier, label, errorLabel, onRestore, showEnableControl,
+                biometricPolicy, hostAuthorization)
+        }
     }
 }
 
@@ -81,6 +106,8 @@ private fun DropboxSyncPanelContent(
     errorLabel: ((SyncError) -> String?)?,
     onRestore: (RestoreReport) -> Unit,
     showEnableControl: Boolean,
+    biometricPolicy: BiometricResetPolicy?,
+    hostAuthorization: (() -> BackupAuthorization?)?,
 ) {
     val state by sync.state.collectAsStateWithLifecycle()
     val resetPending by sync.passwordResetPending.collectAsStateWithLifecycle()
@@ -113,6 +140,14 @@ private fun DropboxSyncPanelContent(
     var restoreInitialFailure by remember { mutableStateOf<SyncError?>(null) }
     var resetReview by remember(generation, state.connection, state.enabled) { mutableStateOf<PasswordResetReview?>(null) }
     var confirmedReset by remember(generation, state.connection, state.enabled) { mutableStateOf<PasswordResetReview?>(null) }
+    var biometricHost by remember(generation) { mutableStateOf<BackupAuthorization?>(null) }
+    var biometricProof by remember(generation) { mutableStateOf<BiometricResetAuthorization?>(null) }
+    var biometricBusy by remember(generation) { mutableStateOf(false) }
+    var biometricMessage by remember(generation) { mutableStateOf<Int?>(null) }
+    DisposableEffect(biometricProof) {
+        val proof = biometricProof
+        onDispose { proof?.close() }
+    }
     var passwordReview by remember(generation, state.connection, state.enabled, resetPending) { mutableStateOf<RestoreReview?>(null) }
     var advanced by remember { mutableStateOf(false) }
     var listed by remember(generation, state.connection, state.enabled, resetPending) { mutableStateOf(false) }
@@ -138,7 +173,7 @@ private fun DropboxSyncPanelContent(
         if (generation == null || sync.connectionGeneration.value != generation) return@LaunchedEffect
 
         if (finished.type == BackupOperationType.PREVIEW && finished.status == BackupOperationStatus.REVIEW_REQUIRED &&
-            !preparingReview && !passwordSubmitting && passwordAction == null) {
+            !preparingReview && !passwordSubmitting && !biometricBusy && passwordAction == null) {
             sync.state.value.restore?.let { visibleTicketId = it.id }
         }
     }
@@ -253,6 +288,8 @@ private fun DropboxSyncPanelContent(
         restoreInitialFailure = null
         syncAfterUnlock = null
         confirmedReset = null
+        biometricHost = null
+        biometricProof = null
     }
 
     fun reviewReset() {
@@ -263,10 +300,33 @@ private fun DropboxSyncPanelContent(
         }
     }
 
+    fun reviewBiometricReset() {
+        dismissPassword()
+        biometricMessage = null
+        val host = hostAuthorization?.invoke()
+        if (host == null) {
+            biometricMessage = R.string.ar_biometric_expired
+            return
+        }
+        val expected = generation
+        biometricBusy = true
+        scope.launch {
+            try {
+                val result = sync.reviewPasswordReset()
+                if (result is SyncResult.Success && currentConnection(expected)) {
+                    biometricHost = host
+                    resetReview = result.value
+                }
+            } finally {
+                biometricBusy = false
+            }
+        }
+    }
+
     suspend fun discover(automatic: Boolean = true) {
         val expected = sync.connectionGeneration.value
         if (!sync.isNetworkEligible(sync.state.value.schedule.network) || !currentConnection(expected) || discovering || explicitSync || preparingReview ||
-            visibleTicketId != null || passwordAction != null || passwordSubmitting || restoreNotice != null ||
+            visibleTicketId != null || passwordAction != null || passwordSubmitting || biometricBusy || restoreNotice != null ||
             schedule != null || pendingSelection != null || resetReview != null || keepLocal != null ||
             sync.state.value.password in setOf(PasswordStatus.ROTATION_PENDING, PasswordStatus.ENCRYPTION_PENDING)) return
         discovering = true
@@ -388,6 +448,14 @@ private fun DropboxSyncPanelContent(
                     if (action == PasswordAction.UPDATE) {
                         TextButton(::reviewReset, enabled = cloudReady) { Text(label(R.string.ar_dropbox_forgot_password)) }
                     }
+                }
+                if (!resetPending && biometricPolicy != null) {
+                    val availability = resetAvailability(biometricPolicy, cloudReady && !biometricBusy) {
+                        sync.biometricResetAvailability(activity, biometricPolicy)
+                    }
+                    BiometricResetAction(availability,
+                        ::reviewBiometricReset, label)
+                    biometricMessage?.let { Text(label(it), color = MaterialTheme.colorScheme.error) }
                 }
                 review?.remote?.let { file ->
                     TextButton({ scope.launch { discover(automatic = false) } }, enabled = cloudReady && !discovering) {
@@ -573,8 +641,11 @@ private fun DropboxSyncPanelContent(
             confirmButton = { TextButton({ restoreNotice = null }) { Text(label(R.string.ar_dropbox_ok)) } })
     }
     resetReview?.let { reviewed ->
+        val biometricTitle = label(R.string.ar_biometric_verify)
+        val cancelLabel = label(R.string.ar_dropbox_cancel)
+        val dismiss = { resetReview = null; biometricHost = null }
         AlertDialog(
-            onDismissRequest = { resetReview = null },
+            onDismissRequest = dismiss,
             title = { Text(label(R.string.ar_dropbox_reset_title)) },
             text = {
                 Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
@@ -594,7 +665,29 @@ private fun DropboxSyncPanelContent(
             },
             confirmButton = { TextButton({
                 resetReview = null
-                if (resetPending) sync.startPasswordReset(reviewed)
+                val host = biometricHost
+                if (host != null && biometricPolicy != null && !resetPending) {
+                    val expected = generation
+                    biometricBusy = true
+                    scope.launch {
+                        try {
+                            val result = sync.authenticateBiometricReset(activity, biometricPolicy, host, reviewed,
+                                biometricTitle, cancelLabel)
+                            if (result is BiometricResetAuthentication.Verified) {
+                                if (currentConnection(expected)) {
+                                    biometricProof = result.authorization
+                                    confirmedReset = reviewed
+                                    passwordAction = PasswordAction.RESET
+                                } else result.authorization.close()
+                            } else {
+                                biometricHost = null
+                                biometricMessage = result.message()
+                            }
+                        } finally {
+                            biometricBusy = false
+                        }
+                    }
+                } else if (resetPending) sync.startPasswordReset(reviewed)
                 else {
                     confirmedReset = reviewed
                     passwordAction = PasswordAction.RESET
@@ -602,7 +695,7 @@ private fun DropboxSyncPanelContent(
             }, enabled = cloudReady) {
                 Text(label(if (resetPending) R.string.ar_dropbox_reset_confirm else R.string.ar_dropbox_reset_continue))
             } },
-            dismissButton = { TextButton({ resetReview = null }) { Text(label(R.string.ar_dropbox_cancel)) } },
+            dismissButton = { TextButton(dismiss) { Text(label(R.string.ar_dropbox_cancel)) } },
         )
     }
     passwordAction?.takeUnless { passwordSubmitting && operation?.active == true }?.let { action ->
@@ -631,7 +724,13 @@ private fun DropboxSyncPanelContent(
                             PasswordAction.SET -> sync.startPasswordSetup(value, confirmation).awaitOperation()
                             PasswordAction.UPDATE -> sync.startPasswordUnlock(value, unlockRevision).awaitOperation()
                             PasswordAction.CHANGE -> sync.startPasswordRotation(old, value, confirmation).awaitOperation()
-                            PasswordAction.RESET -> confirmedReset?.let { sync.startPasswordReset(it, value, confirmation).awaitOperation() }
+                            PasswordAction.RESET -> confirmedReset?.let { reviewed ->
+                                val proof = biometricProof
+                                if (proof != null) sync.startPasswordResetWithBiometrics(reviewed, value, confirmation,
+                                    confirmed = true, authorization = proof).awaitOperation()
+                                else if (biometricHost == null) sync.startPasswordReset(reviewed, value, confirmation).awaitOperation()
+                                else SyncResult.Failure(SyncError.INVALID_SELECTION)
+                            }
                             PasswordAction.RESTORE -> passwordReview?.let { review ->
                                 val preview = sync.startRestorePreview(review.file, value, review.requireCurrent).awaitOperation()
                                 if (currentConnection(expected) && passwordReview == review) {
@@ -654,8 +753,11 @@ private fun DropboxSyncPanelContent(
                             syncAfterUnlock = null
                             recordDiscoveryResult(result)
                         } else if (action == PasswordAction.RESET && (result is SyncResult.Success || sync.passwordResetPending.value)) {
-                            passwordAction = null
-                            confirmedReset = null
+                            dismissPassword()
+                        } else if (action == PasswordAction.RESET && biometricHost != null &&
+                            result is SyncResult.Failure && result.error != SyncError.PASSWORD_POLICY) {
+                            dismissPassword()
+                            biometricMessage = result.error.resource()
                         } else if (result is SyncResult.Failure && !(action == PasswordAction.CHANGE &&
                                 sync.state.value.password == PasswordStatus.ROTATION_PENDING) && !(action == PasswordAction.SET &&
                                 sync.state.value.password == PasswordStatus.ENCRYPTION_PENDING)) {

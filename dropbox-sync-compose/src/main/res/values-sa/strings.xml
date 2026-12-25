@@ -176,4 +176,11 @@
     <string name="ar_dropbox_notification_settings">सूचनाविन्यासाः</string>
     <string name="ar_dropbox_notification_title">%1$s कृते सूचनाः सक्रियाः कुरु</string>
     <string name="ar_dropbox_notification_description">प्रतिलिपेः पुनर्स्थापनस्य च प्रगतिं पश्यतु। सम्भवे सूचनातः स्थानान्तरणं निरस्यतु।</string>
+    <string name="ar_biometric_reset">जैवमित्या पुनः स्थापयतु</string>
+    <string name="ar_biometric_verify">सुरक्षाप्रतेः कूटशब्दं पुनः स्थापयितुं स्वपरिचयं प्रमाणयतु</string>
+    <string name="ar_biometric_disabled">अनुप्रयोगस्य सुरक्षाविन्यासेषु जैवमितीयपुनर्प्राप्तिः निष्क्रिया अस्ति।</string>
+    <string name="ar_biometric_unavailable">सुदृढं जैवमितीयप्रमाणनम् अनुपलब्धम् अथवा अपञ्जीकृतम् अस्ति।</string>
+    <string name="ar_biometric_cancelled">जैवमितीयप्रमाणनं निरस्तम्।</string>
+    <string name="ar_biometric_failed">जैवमितीयप्रमाणनं विफलम् अवरुद्धं वा। उपलब्धे पुनः प्रयतताम्।</string>
+    <string name="ar_biometric_expired">प्रमाणनस्य अवधिः समाप्ता। जैवमितीयपुनर्प्राप्तिं पुनः आरभताम्।</string>
 </resources>

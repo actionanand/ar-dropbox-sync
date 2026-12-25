@@ -164,6 +164,14 @@ internal class DeviceStore(private val context: Context, private val scope: Stri
         decodePassword(openSecret("manual-password-$slot", record.copyOfRange(1, record.size), manualAlias(slot)))
     }
 
+    fun hasManualPasswordRecord(): Boolean = File(root, "manual-password").exists()
+
+    fun manualPasswordRevision(): Pair<Long, Long>? = try {
+        Os.stat(File(root, "manual-password").path).let { it.st_dev to it.st_ino }
+    } catch (_: android.system.ErrnoException) {
+        null
+    }
+
     fun saveManualPassword(password: CharArray, reset: Boolean,
         replace: (File, File) -> Unit = { from, to -> Os.rename(from.path, to.path) },
     ) = guarded {
@@ -175,17 +183,21 @@ internal class DeviceStore(private val context: Context, private val scope: Stri
         if (reset) keyStore().deleteEntry(keyAlias)
         withEncodedPassword(password) { bytes ->
             val sealed = byteArrayOf(slot.toByte()) + sealSecret("manual-password-$slot", bytes, keyAlias)
-            val staged = File.createTempFile("manual-password-", ".new", root)
-            try {
-                staged.outputStream().use {
-                    it.write(sealed)
-                    it.fd.sync()
-                }
-                replace(staged, File(root, "manual-password"))
-            } finally {
-                staged.delete()
-            }
+            replaceStaged("manual-password", sealed, replace)
         }
+    }
+
+    private fun replaceStaged(name: String, bytes: ByteArray, replace: (File, File) -> Unit) {
+        val destination = file(name).baseFile
+        check(root.isDirectory || root.mkdirs() || root.isDirectory)
+        val staged = File.createTempFile("$name-", ".new", root)
+        try {
+            staged.outputStream().use {
+                it.write(bytes)
+                it.fd.sync()
+            }
+            replace(staged, destination)
+        } finally { staged.delete() }
     }
 
     private fun readManualSlotForReset(): Int? {
@@ -211,6 +223,17 @@ internal class DeviceStore(private val context: Context, private val scope: Stri
     fun resetPassword(account: String): CharArray? = readPassword("reset-password-$account")
     fun saveResetPassword(account: String, password: CharArray) = writePassword("reset-password-$account", password)
 
+    fun discardUnacceptedResetPassword(account: String) = guarded { file("reset-password-$account").delete() }
+
+    fun saveGuardedPassword(account: String, password: CharArray, commit: (() -> Unit) -> Unit) = guarded {
+        val name = "password-$account"
+        withEncodedPassword(password) { bytes ->
+            replaceStaged(name, sealSecret(name, bytes, alias)) { staged, destination ->
+                commit { Os.rename(staged.path, destination.path) }
+            }
+        }
+    }
+
     fun passwordReset(account: String): PasswordResetState? = guarded {
         val bytes = readBytes("reset-$account", limit = Int.MAX_VALUE) ?: return@guarded null
         val json = JSONObject(bytes.toString(Charsets.UTF_8))
@@ -229,7 +252,7 @@ internal class DeviceStore(private val context: Context, private val scope: Stri
         ).withVerifiedDeletions(json.optJSONArray("verifiedDeletions")?.files().orEmpty())
     }
 
-    fun savePasswordReset(account: String, state: PasswordResetState) = guarded {
+    fun savePasswordReset(account: String, state: PasswordResetState, commit: ((() -> Unit) -> Unit)? = null) = guarded {
         val attempt = state.attempted?.let {
             JSONObject().put("hash", it.hash).put("size", it.size).put("fingerprint", it.fingerprint)
         }
@@ -237,7 +260,10 @@ internal class DeviceStore(private val context: Context, private val scope: Stri
             .put("reviewed", state.reviewed.json()).put("candidates", state.candidates.json())
             .put("attempted", attempt).put("recovery", state.recovery?.json()).put("deleting", state.deleting?.json())
             .put("verifiedDeletions", state.verifiedDeletions.json())
-        writeBytes("reset-$account", json.toString().toByteArray(Charsets.UTF_8), limit = Int.MAX_VALUE)
+        val name = "reset-$account"
+        val bytes = json.toString().toByteArray(Charsets.UTF_8)
+        if (commit == null) writeBytes(name, bytes, limit = Int.MAX_VALUE)
+        else replaceStaged(name, bytes) { staged, destination -> commit { Os.rename(staged.path, destination.path) } }
     }
 
     fun clearPasswordReset(account: String) = guarded {
@@ -370,6 +396,10 @@ internal class DeviceStore(private val context: Context, private val scope: Stri
 
     private inline fun <T> guarded(action: () -> T): T = try {
         action()
+    } catch (error: kotlinx.coroutines.CancellationException) {
+        throw error
+    } catch (error: BackupAuthorizationRevoked) {
+        throw error
     } catch (_: Exception) {
         throw SyncException(SyncError.STORAGE)
     }

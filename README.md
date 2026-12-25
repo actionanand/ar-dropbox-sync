@@ -6,6 +6,8 @@ AR Dropbox Sync is an Android library for backing up and restoring application s
 
 **Configuration reference:** [Defaults at a glance](#defaults-in-150) · [All cloud options](documentation/CONFIGURATION.md) · [Background transfers and notifications](documentation/BACKGROUND-OPERATIONS.md) · [Manual backups](documentation/MANUAL-BACKUPS.md) · [Password rules](documentation/ENCRYPTION.md)
 
+The unpublished **1.6.0** candidate adds [file-based manual backups and restores](documentation/FILE-MANUAL-BACKUPS.md) and [optional biometric password reset](documentation/BIOMETRIC-RESET.md). Existing apps can keep their current setup. Password protection and compression remain on by default for new manual backups.
+
 ## Choose a module
 
 | Module | Use it for |

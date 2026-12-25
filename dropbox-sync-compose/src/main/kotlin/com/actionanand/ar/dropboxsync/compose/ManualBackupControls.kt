@@ -17,6 +17,11 @@ import com.actionanand.ar.dropboxsync.ManualBackupPasswordState
 import com.actionanand.ar.dropboxsync.ManualBackupRestoreResult
 import com.actionanand.ar.dropboxsync.ManualBackupRestoreResult.PasswordPrompt
 import com.actionanand.ar.dropboxsync.ManualBackupResult
+import com.actionanand.ar.dropboxsync.AuthorizedBackupPasswordResult
+import com.actionanand.ar.dropboxsync.BackupAuthorization
+import com.actionanand.ar.dropboxsync.BiometricResetAuthentication
+import com.actionanand.ar.dropboxsync.BiometricResetAuthorization
+import com.actionanand.ar.dropboxsync.BiometricResetPolicy
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -40,7 +45,30 @@ fun ManualBackupControls(
     onRestoreDecoded: (ByteArray) -> Unit,
     modifier: Modifier = Modifier,
     label: @Composable (Int) -> String = { stringResource(it) },
-) = key(manager) {
+) = ManualBackupControlsContent(manager, createPayload, onBackupReady, readBackup, onRestoreDecoded, modifier, label)
+
+@Composable
+fun ManualBackupControls(
+    manager: ManualBackupPasswordManager,
+    activity: android.app.Activity,
+    biometricPolicy: BiometricResetPolicy?,
+    hostAuthorization: () -> BackupAuthorization?,
+    createPayload: suspend () -> ByteArray,
+    onBackupReady: (ByteArray) -> Unit,
+    readBackup: suspend () -> ByteArray?,
+    onRestoreDecoded: (ByteArray) -> Unit,
+    modifier: Modifier = Modifier,
+    label: @Composable (Int) -> String = { stringResource(it) },
+) = ManualBackupControlsContent(manager, createPayload, onBackupReady, readBackup, onRestoreDecoded,
+    modifier, label, activity, biometricPolicy, hostAuthorization)
+
+@Composable
+private fun ManualBackupControlsContent(
+    manager: ManualBackupPasswordManager, createPayload: suspend () -> ByteArray, onBackupReady: (ByteArray) -> Unit,
+    readBackup: suspend () -> ByteArray?, onRestoreDecoded: (ByteArray) -> Unit, modifier: Modifier,
+    label: @Composable (Int) -> String, activity: android.app.Activity? = null, biometricPolicy: BiometricResetPolicy? = null,
+    hostAuthorization: (() -> BackupAuthorization?)? = null,
+) = key(manager, activity, biometricPolicy) {
     val scope = rememberCoroutineScope()
     val payload by rememberUpdatedState(createPayload)
     val openBackup by rememberUpdatedState(readBackup)
@@ -54,6 +82,13 @@ fun ManualBackupControls(
     var resumeCreation by remember { mutableStateOf(false) }
     var pendingRestore by remember { mutableStateOf<ByteArray?>(null) }
     var restoreInUse by remember { mutableStateOf<ByteArray?>(null) }
+    var biometric by remember { mutableStateOf<BiometricResetAuthorization?>(null) }
+    var biometricMessage by remember { mutableStateOf<Int?>(null) }
+    var passwordHost by remember { mutableStateOf<BackupAuthorization?>(null) }
+    DisposableEffect(biometric) {
+        val proof = biometric
+        onDispose { proof?.close() }
+    }
 
     fun clearRestore() {
         pendingRestore?.takeUnless { it === restoreInUse }?.fill(0)
@@ -76,12 +111,23 @@ fun ManualBackupControls(
         }
     }
 
+    fun openPasswordAction(requested: ManualPasswordAction, host: BackupAuthorization?): Boolean {
+        if (hostAuthorization != null && host == null) {
+            biometricMessage = R.string.ar_biometric_expired
+            return false
+        }
+        biometricMessage = null
+        passwordHost = host
+        action = requested
+        return true
+    }
+
     suspend fun create() {
+        val host = hostAuthorization?.invoke()
         if (manager.config.passwordProtectionEnabled) {
             refreshPasswordState()
             if (status == ManualBackupPasswordState.NOT_CONFIGURED) {
-                resumeCreation = true
-                action = ManualPasswordAction.SET
+                resumeCreation = openPasswordAction(ManualPasswordAction.SET, host)
             }
             if (status != ManualBackupPasswordState.CONFIGURED) return
         }
@@ -91,8 +137,7 @@ fun ManualBackupControls(
                 is ManualBackupResult.Success -> backupReady(result.value)
                 is ManualBackupResult.Failure -> {
                     if (result.error == ManualBackupError.SETUP_REQUIRED) {
-                        resumeCreation = true
-                        action = ManualPasswordAction.SET
+                        resumeCreation = openPasswordAction(ManualPasswordAction.SET, host)
                     } else error = result.error
                 }
             }
@@ -150,6 +195,9 @@ fun ManualBackupControls(
     }
 
     fun dismiss() {
+        biometric?.close()
+        biometric = null
+        passwordHost = null
         action = null
         error = null
         resumeCreation = false
@@ -183,7 +231,8 @@ fun ManualBackupControls(
                 TextButton({
                     if (busy || action != null) return@TextButton
                     error = null
-                    action = if (configured) ManualPasswordAction.CHANGE else ManualPasswordAction.SET
+                    openPasswordAction(if (configured) ManualPasswordAction.CHANGE else ManualPasswordAction.SET,
+                        hostAuthorization?.invoke())
                 }, enabled = available) {
                     Text(label(if (configured) R.string.ar_manual_change else R.string.ar_manual_set))
                 }
@@ -192,13 +241,35 @@ fun ManualBackupControls(
                 TextButton({
                     if (busy || action != null) return@TextButton
                     error = null
-                    action = ManualPasswordAction.CONFIRM_RESET
+                    openPasswordAction(ManualPasswordAction.CONFIRM_RESET, hostAuthorization?.invoke())
                 }, enabled = available) {
                     Text(label(R.string.ar_manual_reset))
                 }
             }
+            if (activity != null && biometricPolicy != null) {
+                val effective = resetAvailability(biometricPolicy, available) {
+                    manager.biometricResetAvailability(activity, biometricPolicy)
+                }
+                val title = label(R.string.ar_biometric_verify)
+                val cancel = label(R.string.ar_dropbox_cancel)
+                BiometricResetAction(effective, {
+                    runAction {
+                        biometricMessage = null
+                        val host = hostAuthorization?.invoke()
+                        if (host == null) biometricMessage = R.string.ar_biometric_expired
+                        else when (val result = manager.authenticateBiometricReset(activity, biometricPolicy, host, title, cancel)) {
+                            is BiometricResetAuthentication.Verified -> {
+                                biometric = result.authorization
+                                action = ManualPasswordAction.CONFIRM_RESET
+                            }
+                            else -> biometricMessage = result.message()
+                        }
+                    }
+                }, label)
+            }
         }
         if (action == null) error?.let { Text(label(it.manualResource()), color = MaterialTheme.colorScheme.error) }
+        if (action == null) biometricMessage?.let { Text(label(it), color = MaterialTheme.colorScheme.error) }
     }
 
     val requested = action
@@ -233,11 +304,33 @@ fun ManualBackupControls(
                             withBackupAccess {
                                 if (requested == ManualPasswordAction.RESTORE) restore(next)
                                 else {
-                                    val result = when (requested) {
+                                    val proof = biometric
+                                    val host = passwordHost
+                                    val guarded = when {
+                                        proof != null -> manager.resetPasswordWithBiometrics(next, confirmation, true, proof)
+                                        host != null -> when (requested) {
+                                            ManualPasswordAction.SET -> manager.setPassword(next, confirmation, host)
+                                            ManualPasswordAction.CHANGE -> manager.changePassword(current, next, confirmation, host)
+                                            ManualPasswordAction.RESET -> manager.resetPassword(next, confirmation, true, host)
+                                            else -> kotlin.error("Unexpected password action")
+                                        }
+                                        hostAuthorization != null -> AuthorizedBackupPasswordResult.AuthorizationRevoked
+                                        else -> null
+                                    }
+                                    val result = when (guarded) {
+                                        AuthorizedBackupPasswordResult.Committed -> ManualBackupResult.Success(Unit)
+                                        is AuthorizedBackupPasswordResult.Failure -> ManualBackupResult.Failure(guarded.error)
+                                        AuthorizedBackupPasswordResult.AuthorizationRevoked -> {
+                                            dismiss()
+                                            biometricMessage = R.string.ar_biometric_expired
+                                            return@withBackupAccess
+                                        }
+                                        null -> when (requested) {
                                         ManualPasswordAction.SET -> manager.setPassword(next, confirmation)
                                         ManualPasswordAction.CHANGE -> manager.changePassword(current, next, confirmation)
                                         ManualPasswordAction.RESET -> manager.resetPassword(next, confirmation, confirmed = true)
                                         else -> kotlin.error("Unexpected password action")
+                                        }
                                     }
                                     when (result) {
                                         is ManualBackupResult.Success -> {

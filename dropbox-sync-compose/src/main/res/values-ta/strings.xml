@@ -176,4 +176,11 @@
     <string name="ar_dropbox_notification_settings">அறிவிப்பு அமைப்புகள்</string>
     <string name="ar_dropbox_notification_title">%1$s பயன்பாட்டிற்கு அறிவிப்புகளை இயக்கு</string>
     <string name="ar_dropbox_notification_description">காப்புப்பிரதி மற்றும் மீட்டமைப்பின் முன்னேற்றத்தைப் பார்க்கவும். இயன்றபோது அறிவிப்பிலிருந்தே பரிமாற்றத்தை ரத்துசெய்யவும்.</string>
+    <string name="ar_biometric_reset">உயிரளவியல் மூலம் மீட்டமை</string>
+    <string name="ar_biometric_verify">காப்புப்பிரதி கடவுச்சொல்லை மீட்டமைக்க அடையாளத்தைச் சரிபார்க்கவும்</string>
+    <string name="ar_biometric_disabled">செயலியின் பாதுகாப்பு அமைப்புகளில் உயிரளவியல் மீட்பு முடக்கப்பட்டுள்ளது.</string>
+    <string name="ar_biometric_unavailable">வலுவான உயிரளவியல் சரிபார்ப்பு கிடைக்கவில்லை அல்லது பதிவு செய்யப்படவில்லை.</string>
+    <string name="ar_biometric_cancelled">உயிரளவியல் சரிபார்ப்பு ரத்துசெய்யப்பட்டது.</string>
+    <string name="ar_biometric_failed">உயிரளவியல் சரிபார்ப்பு தோல்வியுற்றது அல்லது பூட்டப்பட்டுள்ளது. கிடைக்கும்போது மீண்டும் முயலவும்.</string>
+    <string name="ar_biometric_expired">சரிபார்ப்பின் காலம் முடிந்தது. உயிரளவியல் மீட்பை மீண்டும் தொடங்கவும்.</string>
 </resources>

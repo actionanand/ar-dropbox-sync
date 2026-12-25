@@ -234,6 +234,77 @@ class ProviderRecoveryLifecycleTest {
         }
     }
 
+    @Test fun biometricResetStillRequiresCurrentReviewAndExplicitConsent() = runBlocking {
+        fixture(protected = true) { f ->
+            val sync = f.open()
+            val account = f.binding.account
+            val old = "Synthetic-cloud-42".toCharArray()
+            val next = "Synthetic-cloud-57".toCharArray()
+            val host = BackupAuthorizationCoordinator().authorize()
+            val policy = BiometricResetPolicy(true)
+            f.store.savePassword(account, old)
+            fun grant(review: PasswordResetReview) =
+                BiometricResetAuthorization.issue(host, policy, requireNotNull(policy.begin()), sync, review) { true }
+
+            val review = (sync.reviewPasswordReset() as SyncResult.Success).value
+            grant(review).use { proof ->
+                val calls = f.remoteCalls()
+                assertEquals(SyncResult.Failure(SyncError.INVALID_SELECTION),
+                    sync.confirmPasswordResetWithBiometrics(review, next, next, false, proof))
+                assertEquals(calls, f.remoteCalls())
+                f.remote.seed("/Backup-new.backup", "Synthetic competing backup".encodeToByteArray())
+                assertEquals(SyncResult.Failure(SyncError.REMOTE_CHANGED),
+                    sync.confirmPasswordResetWithBiometrics(review, next, next, true, proof))
+                assertNull(f.store.passwordReset(account))
+                assertArrayEquals(old, f.store.password(account))
+            }
+
+            val fresh = (sync.reviewPasswordReset() as SyncResult.Success).value
+            grant(fresh).use { proof ->
+                policy.updateEnabled(false)
+                policy.updateEnabled(true)
+                val calls = f.remoteCalls()
+                assertEquals(SyncResult.Failure(SyncError.AUTHORIZATION_CANCELLED),
+                    sync.confirmPasswordResetWithBiometrics(fresh, next, next, true, proof))
+                assertEquals(calls, f.remoteCalls())
+                assertNull(f.store.passwordReset(account))
+                assertArrayEquals(old, f.store.password(account))
+            }
+            assertEquals(1, f.remote.files.size)
+        }
+    }
+
+    @Test fun biometricCloudResetKeepsDurableRecoveryAndDoesNotAcceptTheGrantAgain() = runBlocking {
+        fixture(protected = true) { f ->
+            val sync = f.open()
+            val account = f.binding.account
+            val old = "Synthetic-cloud-42".toCharArray()
+            val next = "Synthetic-cloud-57".toCharArray()
+            f.store.savePassword(account, old)
+            val review = (sync.reviewPasswordReset() as SyncResult.Success).value
+            val coordinator = BackupAuthorizationCoordinator()
+            val host = coordinator.authorize()
+            val policy = BiometricResetPolicy(true)
+            BiometricResetAuthorization.issue(host, policy, requireNotNull(policy.begin()), sync, review) { true }.use { proof ->
+                f.remote.onUpload = { f.throttle(3) }
+                assertEquals(rateLimit(3_000), sync.confirmPasswordResetWithBiometrics(review, next, next, true, proof))
+                assertNotNull(f.store.passwordReset(account))
+                assertArrayEquals(old, f.store.password(account))
+                val calls = f.remoteCalls()
+                assertEquals(SyncResult.Failure(SyncError.AUTHORIZATION_CANCELLED),
+                    sync.confirmPasswordResetWithBiometrics(review, next, next, true, proof))
+                assertEquals(calls, f.remoteCalls())
+            }
+            coordinator.revoke()
+            f.remote.onUpload = null
+            f.time.addAndGet(3_000)
+            assertTrue(sync.resumePasswordReset() is SyncResult.Success)
+            assertNull(f.store.passwordReset(account))
+            assertArrayEquals(next, f.store.password(account))
+            assertEquals(1, f.remote.files.size)
+        }
+    }
+
     @Test fun cancellingScheduledRetryAndChangingItsScheduleLeaveTheProviderDeadlineInForce() = runBlocking {
         fixture { f ->
             val next = ZonedDateTime.now().plusHours(1)

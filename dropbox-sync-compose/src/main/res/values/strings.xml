@@ -175,4 +175,11 @@
     <string name="ar_dropbox_notification_settings">Notification settings</string>
     <string name="ar_dropbox_notification_title">Enable notifications for %1$s</string>
     <string name="ar_dropbox_notification_description">See backup and restore progress and cancel eligible transfers from a notification.</string>
+    <string name="ar_biometric_reset">Reset with biometrics</string>
+    <string name="ar_biometric_verify">Verify identity to reset the backup password</string>
+    <string name="ar_biometric_disabled">Biometric recovery is disabled in the app security settings.</string>
+    <string name="ar_biometric_unavailable">Strong biometrics are unavailable or have not been enrolled.</string>
+    <string name="ar_biometric_cancelled">Biometric verification cancelled.</string>
+    <string name="ar_biometric_failed">Biometric verification failed or is locked. Try again when it is available.</string>
+    <string name="ar_biometric_expired">Verification expired. Start biometric recovery again.</string>
 </resources>

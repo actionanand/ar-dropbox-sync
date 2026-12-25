@@ -26,6 +26,8 @@ Keep the dataset namespace stable across upgrades. The manager works offline ind
 
 ## Native API
 
+The 1.6.0 candidate also supports [file-based offline export and restore](FILE-MANUAL-BACKUPS.md) and [optional guarded credential changes and native biometric reset](BIOMETRIC-RESET.md). Existing byte-array integrations can keep their current API.
+
 - Use `passwordState()` to detect a usable configured credential or a typed storage failure. After collecting a new password and confirmation, call `setPassword(password, confirmation)` and resume the pending export once it succeeds.
 - Use `encode(originalPayload)` to produce bytes for an existing save or share flow. Protected writes report `SETUP_REQUIRED` before setup and `STORAGE` if the vault cannot be read. They fail closed.
 - Use `decodeForRestore(selectedFileBytes)` to read raw, ARGZ and ARDS v1, v2 or v3. A `PasswordPrompt` identifies when to offer the original password for the same file. An inaccessible saved credential has its own reason. Public framing and size checks run before opening the vault. Raw and ARGZ use no saved credential. A bad password or altered authenticated bytes can produce the same authentication failure.

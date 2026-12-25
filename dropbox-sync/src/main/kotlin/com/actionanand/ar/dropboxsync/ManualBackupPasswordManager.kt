@@ -3,6 +3,8 @@ package com.actionanand.ar.dropboxsync
 import android.content.Context
 import com.actionanand.ar.dropboxsync.crypto.BackupCompression
 import com.actionanand.ar.dropboxsync.crypto.PasswordEnvelope
+import java.io.File
+import java.nio.file.Files
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -58,11 +60,17 @@ sealed interface ManualBackupRestoreResult {
  * caller owns the returned bytes and must validate the application schema before offering a restore.
  * Keep input buffers available until the suspend call completes.
  */
-class ManualBackupPasswordManager(context: Context, config: ManualBackupPasswordConfig) {
+class ManualBackupPasswordManager internal constructor(
+    context: Context, config: ManualBackupPasswordConfig,
+    private val onStaged: (() -> Unit)?, private val onCommitted: (() -> Unit)?,
+) {
+    constructor(context: Context, config: ManualBackupPasswordConfig) : this(context, config, null, null)
     val config = config.copy(weakPasswordTerms = java.util.Collections.unmodifiableSet(config.weakPasswordTerms.toSet()))
     private val scope = manualPasswordScope(context.packageName, config.datasetNamespace)
     private val store = DeviceStore(context.applicationContext, scope)
     private val mutex = locks[(scope.hashCode() and Int.MAX_VALUE) % locks.size]
+    private val fileDirectory = File(context.applicationContext.cacheDir, "ar-manual-files-$scope")
+    private val appDataDirectory = context.applicationContext.dataDir
 
     suspend fun passwordState(): ManualBackupResult<ManualBackupPasswordState> = operation {
         locked {
@@ -72,38 +80,100 @@ class ManualBackupPasswordManager(context: Context, config: ManualBackupPassword
         }
     }
 
-    suspend fun setPassword(password: CharArray, confirmation: CharArray): ManualBackupResult<Unit> = operation { check ->
-        validateNewPassword(password, confirmation)
-        locked {
-            withSavedPassword { if (it != null) fail(ManualBackupError.ALREADY_CONFIGURED) }
-            check()
-            store.saveManualPassword(password, reset = false)
-        }
-    }
+    suspend fun setPassword(password: CharArray, confirmation: CharArray): ManualBackupResult<Unit> =
+        mutatePassword(password, confirmation)
 
     suspend fun changePassword(current: CharArray, password: CharArray, confirmation: CharArray): ManualBackupResult<Unit> =
-        operation { check ->
-            validateNewPassword(password, confirmation)
-            locked {
-                withSavedPassword { saved ->
-                    if (saved == null) fail(ManualBackupError.SETUP_REQUIRED)
-                    if (!passwordsEqual(saved, current)) fail(ManualBackupError.CURRENT_PASSWORD_INCORRECT)
-                }
-                check()
-                store.saveManualPassword(password, reset = false)
-            }
-        }
+        mutatePassword(password, confirmation, current = current)
 
     /** Call only after explicit consent. Existing backup files retain their original passwords. */
     suspend fun resetPassword(password: CharArray, confirmation: CharArray, confirmed: Boolean): ManualBackupResult<Unit> =
-        operation { check ->
-            if (!confirmed) fail(ManualBackupError.RESET_CONFIRMATION_REQUIRED)
-            validateNewPassword(password, confirmation)
-            locked {
-                check()
-                store.saveManualPassword(password, reset = true)
-            }
+        mutatePassword(password, confirmation, reset = confirmed)
+
+    suspend fun setPassword(password: CharArray, confirmation: CharArray, authorization: BackupAuthorization):
+        AuthorizedBackupPasswordResult = authorizedMutation { mutatePassword(password, confirmation, authorization = authorization) }
+
+    suspend fun changePassword(current: CharArray, password: CharArray, confirmation: CharArray,
+        authorization: BackupAuthorization): AuthorizedBackupPasswordResult =
+        authorizedMutation { mutatePassword(password, confirmation, current = current, authorization = authorization) }
+
+    suspend fun resetPassword(password: CharArray, confirmation: CharArray, confirmed: Boolean,
+        authorization: BackupAuthorization): AuthorizedBackupPasswordResult =
+        authorizedMutation { mutatePassword(password, confirmation, reset = confirmed, authorization = authorization) }
+
+    fun biometricResetAvailability(activity: android.app.Activity, policy: BiometricResetPolicy?): BiometricResetAvailability =
+        BackupBiometrics.availability(activity, policy, BiometricBackupScope.MANUAL,
+            config.passwordProtectionEnabled && store.hasManualPasswordRecord(), mutex.isLocked)
+
+    suspend fun authenticateBiometricReset(activity: android.app.Activity, policy: BiometricResetPolicy,
+        host: BackupAuthorization, title: String, cancelLabel: String): BiometricResetAuthentication {
+        val revision = store.manualPasswordRevision()
+        return BackupBiometrics.authenticate(activity, policy, BiometricBackupScope.MANUAL, host, this, null,
+            config.passwordProtectionEnabled && revision != null, mutex.isLocked, title, cancelLabel) {
+            revision != null && store.manualPasswordRevision() == revision
         }
+    }
+
+    suspend fun resetPasswordWithBiometrics(password: CharArray, confirmation: CharArray, confirmed: Boolean,
+        authorization: BiometricResetAuthorization): AuthorizedBackupPasswordResult =
+        authorizedMutation {
+            authorization.check(this, null)
+            mutatePassword(password, confirmation, reset = confirmed, authorization = authorization.host,
+                commitReset = { replace -> authorization.consume(this, null, replace) })
+        }
+
+    private suspend fun authorizedMutation(action: suspend () -> ManualBackupResult<Unit>): AuthorizedBackupPasswordResult =
+        try {
+            when (val result = action()) {
+                is ManualBackupResult.Success -> AuthorizedBackupPasswordResult.Committed
+                is ManualBackupResult.Failure -> AuthorizedBackupPasswordResult.Failure(result.error)
+            }
+        } catch (_: BackupAuthorizationRevoked) {
+            AuthorizedBackupPasswordResult.AuthorizationRevoked
+        }
+
+    private suspend fun mutatePassword(
+        password: CharArray, confirmation: CharArray, current: CharArray? = null, reset: Boolean? = null,
+        authorization: BackupAuthorization? = null, commitReset: ((() -> Unit) -> Unit)? = null,
+    ): ManualBackupResult<Unit> {
+        var committed = false
+        try {
+            return operation { check ->
+                authorization?.check()
+                if (reset == false) fail(ManualBackupError.RESET_CONFIRMATION_REQUIRED)
+                validateNewPassword(password, confirmation)
+                locked {
+                    authorization?.check()
+                    if (reset == null) withSavedPassword { saved ->
+                        if (current == null) {
+                            if (saved != null) fail(ManualBackupError.ALREADY_CONFIGURED)
+                        } else {
+                            if (saved == null) fail(ManualBackupError.SETUP_REQUIRED)
+                            if (!passwordsEqual(saved, current)) fail(ManualBackupError.CURRENT_PASSWORD_INCORRECT)
+                        }
+                    }
+                    check()
+                    store.saveManualPassword(password, reset = reset == true) { staged, authoritative ->
+                        onStaged?.invoke()
+                        val replace = {
+                            check()
+                            android.system.Os.rename(staged.path, authoritative.path)
+                            committed = true
+                        }
+                        when {
+                            commitReset != null -> commitReset(replace)
+                            authorization != null -> authorization.commit(replace)
+                            else -> replace()
+                        }
+                        onCommitted?.invoke()
+                    }
+                }
+            }
+        } catch (error: CancellationException) {
+            if (committed) return ManualBackupResult.Success(Unit)
+            throw error
+        }
+    }
 
     suspend fun encode(payload: ByteArray): ManualBackupResult<ByteArray> = operation { check ->
         if (payload.size.toLong() > config.maxDecodedBytes) fail(ManualBackupError.TOO_LARGE)
@@ -145,6 +215,93 @@ class ManualBackupPasswordManager(context: Context, config: ManualBackupPassword
                 result.error == ManualBackupError.STORAGE && accessingSavedPassword ->
                     ManualBackupRestoreResult.PasswordPrompt.SAVED_PASSWORD_UNAVAILABLE
                 else -> ManualBackupRestoreResult.Failure(result.error)
+            }
+        }
+    }
+
+    /** Prepare a verified private file from a stable, caller-owned local snapshot. Close the result after save/share. */
+    suspend fun encodeFile(source: File, authorization: BackupAuthorization? = null,
+        progress: (BackupPayloadStage) -> Unit = {}): ManualBackupFileResult =
+        processFile(authorization, progress) { files, check, output, _ ->
+            val input = files.snapshot(source, config.maxDecodedBytes)
+            val fingerprint = input.inputStream().use { DropboxContentHash.of(it, check) }
+            val saved = if (config.passwordProtectionEnabled)
+                locked { store.manualPassword() ?: fail(ManualBackupError.SETUP_REQUIRED) } else null
+            try {
+                files.encode(input, output, saved)
+                progress(BackupPayloadStage.VALIDATING)
+                val verified = if (!config.passwordProtectionEnabled && !config.compressionEnabled) output else {
+                    File(output.parentFile, "verify").also {
+                        val header = files.prefix(output)
+                        try { files.decode(output, header, it, saved) } finally { header.fill(0) }
+                    }
+                }
+                if (verified.inputStream().use { DropboxContentHash.of(it, check) } != fingerprint)
+                    fail(ManualBackupError.INVALID_BACKUP)
+            } finally { saved?.fill('\u0000') }
+        }
+
+    /** Stage, authenticate and decode a selected file without applying the host's data. */
+    suspend fun decodeFileForRestore(source: File, password: CharArray? = null, authorization: BackupAuthorization? = null,
+        progress: (BackupPayloadStage) -> Unit = {}): ManualBackupFileResult =
+        processFile(authorization, progress) { files, _, output, readingVault ->
+            val input = files.snapshot(source, config.maxStoredBytes)
+            val header = files.prefix(input)
+            try {
+                val encrypted = PasswordEnvelope.recognizes(header)
+                if (encrypted) files.validateEncrypted(header, input.length())
+                val saved = if (encrypted && password == null) {
+                    readingVault(true)
+                    locked { store.manualPassword() }.also { readingVault(false) }
+                } else null
+                try {
+                    val secret = password ?: saved
+                    if (encrypted && secret == null) fail(ManualBackupError.PASSWORD_REQUIRED)
+                    progress(BackupPayloadStage.VALIDATING)
+                    files.decode(input, header, output, secret)
+                } finally { saved?.fill('\u0000') }
+            } finally { header.fill(0) }
+        }
+
+    private suspend fun processFile(
+        authorization: BackupAuthorization?, progress: (BackupPayloadStage) -> Unit,
+        action: suspend (ManualBackupFiles, () -> Unit, File, (Boolean) -> Unit) -> Unit,
+    ): ManualBackupFileResult {
+        var workspace: File? = null
+        var published = false
+        var readingVault = false
+        try {
+            return when (val result = operation { ensureActive ->
+                val check = { ensureActive(); authorization?.check(); Unit }
+                check()
+                val root = fileDirectory.canonicalFile
+                val directory = Files.createTempDirectory(ManualBackupWorkspace.open(root).toPath(), "operation-").toFile()
+                workspace = directory
+                val output = File(directory, "verified")
+                action(ManualBackupFiles(config, directory, check, progress, root, appDataDirectory),
+                    check, output) { readingVault = it }
+                for (file in directory.listFiles().orEmpty()) if (file != output) Files.delete(file.toPath())
+                check()
+                PreparedManualBackup(output, authorization)
+            }) {
+                is ManualBackupResult.Success -> ManualBackupFileResult.Success(result.value).also { published = true }
+                is ManualBackupResult.Failure -> when {
+                    result.error == ManualBackupError.PASSWORD_REQUIRED ->
+                        ManualBackupFileResult.PasswordPrompt(ManualBackupRestoreResult.PasswordPrompt.MISSING_PASSWORD)
+                    result.error == ManualBackupError.INCORRECT_PASSWORD_OR_TAMPERED ->
+                        ManualBackupFileResult.PasswordPrompt(ManualBackupRestoreResult.PasswordPrompt.INCORRECT_PASSWORD_OR_TAMPERED)
+                    result.error == ManualBackupError.STORAGE && readingVault ->
+                        ManualBackupFileResult.PasswordPrompt(ManualBackupRestoreResult.PasswordPrompt.SAVED_PASSWORD_UNAVAILABLE)
+                    else -> ManualBackupFileResult.Failure(result.error)
+                }
+            }
+        } catch (_: BackupAuthorizationRevoked) {
+            return ManualBackupFileResult.AuthorizationRevoked
+        } finally {
+            if (!published) workspace?.let { directory ->
+                try { removeManualWorkspace(directory) } catch (_: java.io.IOException) {
+                    // A dead process's lease lets the next process retry cleanup.
+                }
             }
         }
     }
@@ -213,6 +370,10 @@ class ManualBackupPasswordManager(context: Context, config: ManualBackupPassword
         } catch (error: SyncException) {
             ManualBackupResult.Failure(ManualBackupError.STORAGE)
         } catch (error: java.io.IOException) {
+            ManualBackupResult.Failure(ManualBackupError.STORAGE)
+        } catch (error: android.system.ErrnoException) {
+            ManualBackupResult.Failure(ManualBackupError.STORAGE)
+        } catch (error: SecurityException) {
             ManualBackupResult.Failure(ManualBackupError.STORAGE)
         } catch (error: PasswordEnvelope.Failure) {
             ManualBackupResult.Failure(when (error.reason) {
