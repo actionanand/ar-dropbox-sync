@@ -259,13 +259,12 @@ class ProviderRecoveryLifecycleTest {
                 assertArrayEquals(old, f.store.password(account))
             }
 
-            val fresh = (sync.reviewPasswordReset() as SyncResult.Success).value
-            grant(fresh).use { proof ->
+            grant(review).use { proof ->
                 policy.updateEnabled(false)
                 policy.updateEnabled(true)
                 val calls = f.remoteCalls()
                 assertEquals(SyncResult.Failure(SyncError.AUTHORIZATION_CANCELLED),
-                    sync.confirmPasswordResetWithBiometrics(fresh, next, next, true, proof))
+                    sync.confirmPasswordResetWithBiometrics(review, next, next, true, proof))
                 assertEquals(calls, f.remoteCalls())
                 assertNull(f.store.passwordReset(account))
                 assertArrayEquals(old, f.store.password(account))
