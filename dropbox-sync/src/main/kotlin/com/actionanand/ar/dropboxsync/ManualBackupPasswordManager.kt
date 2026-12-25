@@ -221,8 +221,9 @@ class ManualBackupPasswordManager internal constructor(
 
     /** Prepare a verified private file from a stable, caller-owned local snapshot. Close the result after save/share. */
     suspend fun encodeFile(source: File, authorization: BackupAuthorization? = null,
+        inputProgress: (copied: Long, total: Long) -> Unit = { _, _ -> },
         progress: (BackupPayloadStage) -> Unit = {}): ManualBackupFileResult =
-        processFile(authorization, progress) { files, check, output, _ ->
+        processFile(authorization, inputProgress, progress) { files, check, output, _ ->
             val input = files.snapshot(source, config.maxDecodedBytes)
             val fingerprint = input.inputStream().use { DropboxContentHash.of(it, check) }
             val saved = if (config.passwordProtectionEnabled)
@@ -243,8 +244,9 @@ class ManualBackupPasswordManager internal constructor(
 
     /** Stage, authenticate and decode a selected file without applying the host's data. */
     suspend fun decodeFileForRestore(source: File, password: CharArray? = null, authorization: BackupAuthorization? = null,
+        inputProgress: (copied: Long, total: Long) -> Unit = { _, _ -> },
         progress: (BackupPayloadStage) -> Unit = {}): ManualBackupFileResult =
-        processFile(authorization, progress) { files, _, output, readingVault ->
+        processFile(authorization, inputProgress, progress) { files, _, output, readingVault ->
             val input = files.snapshot(source, config.maxStoredBytes)
             val header = files.prefix(input)
             try {
@@ -264,7 +266,8 @@ class ManualBackupPasswordManager internal constructor(
         }
 
     private suspend fun processFile(
-        authorization: BackupAuthorization?, progress: (BackupPayloadStage) -> Unit,
+        authorization: BackupAuthorization?, inputProgress: (copied: Long, total: Long) -> Unit,
+        progress: (BackupPayloadStage) -> Unit,
         action: suspend (ManualBackupFiles, () -> Unit, File, (Boolean) -> Unit) -> Unit,
     ): ManualBackupFileResult {
         var workspace: File? = null
@@ -278,7 +281,7 @@ class ManualBackupPasswordManager internal constructor(
                 val directory = Files.createTempDirectory(ManualBackupWorkspace.open(root).toPath(), "operation-").toFile()
                 workspace = directory
                 val output = File(directory, "verified")
-                action(ManualBackupFiles(config, directory, check, progress, root, appDataDirectory),
+                action(ManualBackupFiles(config, directory, check, progress, root, appDataDirectory, inputProgress),
                     check, output) { readingVault = it }
                 for (file in directory.listFiles().orEmpty()) if (file != output) Files.delete(file.toPath())
                 check()

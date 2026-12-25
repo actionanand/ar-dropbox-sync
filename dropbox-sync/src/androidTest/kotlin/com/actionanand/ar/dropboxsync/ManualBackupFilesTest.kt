@@ -29,7 +29,14 @@ class ManualBackupFilesTest {
                 datasetNamespace = UUID.randomUUID().toString(), passwordProtectionEnabled = protect,
                 compressionEnabled = compress))
             if (protect) assertTrue(manager.setPassword(old, old) is ManualBackupResult.Success)
-            val backup = prepared(manager.encodeFile(input))
+            val copied = mutableListOf<Long>()
+            val backup = prepared(manager.encodeFile(input, inputProgress = { processed, total ->
+                assertEquals(payload.size.toLong(), total)
+                copied.add(processed)
+            }))
+            assertEquals(0L, copied.first())
+            assertEquals(payload.size.toLong(), copied.last())
+            assertTrue(copied.zipWithNext().all { (first, second) -> first < second })
             val path = backup.useFile { it }
             try {
                 assertEquals(path.length(), backup.sizeBytes)

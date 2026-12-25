@@ -53,6 +53,7 @@ internal class ManualBackupFiles(
     private val progress: (BackupPayloadStage) -> Unit,
     private val stagingRoot: File = workspace,
     private val appDataDirectory: File? = null,
+    private val inputProgress: (copied: Long, total: Long) -> Unit = { _, _ -> },
 ) {
     fun snapshot(source: File, limit: Long): File {
         progress(BackupPayloadStage.PREPARING)
@@ -84,12 +85,14 @@ internal class ManualBackupFiles(
                 val buffer = ByteArray(64 * 1024)
                 try {
                     var remaining = before.size()
+                    inputProgress(0L, before.size())
                     while (remaining > 0) {
                         checkpoint()
                         val count = input.read(buffer, 0, minOf(remaining, buffer.size.toLong()).toInt())
                         if (count <= 0) throw IOException("Source changed during preparation")
                         output.write(buffer, 0, count)
                         remaining -= count
+                        inputProgress(before.size() - remaining, before.size())
                     }
                     if (input.read() != -1) throw IOException("Source changed during preparation")
                 } finally { buffer.fill(0) }
