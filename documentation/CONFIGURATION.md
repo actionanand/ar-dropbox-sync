@@ -147,7 +147,7 @@ Use the coordinated `sync-crypto` dependency for sizing. `frameAllowance` covers
 - Namespace: 1–64 ASCII letters, digits, underscores or hyphens. Keep stable across upgrades.
 - Prefix: 1–64 ASCII letters/digits/underscore/hyphen, starting with an alphanumeric. Extension: 1–16 ASCII alphanumerics, no dot.
 - Directory: at most 240 characters; each nonempty segment 1–64 ASCII letters/digits/underscore/dot/hyphen, starts with alphanumeric, underscore or hyphen; no trailing dot or traversal segments. Root disallows managed-directory retention.
-- Size: 1,024 through 67,108,864 bytes inclusive if explicitly configured. Includes stored encryption overhead.
+- Stored size: `maxBackupBytes` accepts a positive byte limit (including framing and encryption overhead); null or nonpositive means no application-configured ceiling. The 64 MiB boundary applies to byte-array/ARDS v1 paths, not file-backed streaming uploads. Format, provider and available storage constraints still apply. A positive `maxDecodedBackupBytes` is a separate logical payload ceiling. See [File-backed backups](FILE-BACKUPS.md).
 - Minimum password length: null or positive; measured in UTF-16 code units. See [encryption](ENCRYPTION.md) for technical limits.
 - App Folder name: display only, nonblank, no slash, backslash or control character; not . or ...
 
