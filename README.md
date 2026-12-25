@@ -2,7 +2,7 @@
 
 AR Dropbox Sync is an Android library for backing up and restoring application snapshots. Your app defines the data, validates restored files, and applies changes in a local transaction. The library handles Dropbox authorization, backup comparison, verified transfers, scheduling, retention, and optional password protection. You can use the Material 3 Compose controls or build your own UI around the native API.
 
-**Version 1.5.0 is an unpublished candidate.** Use 1.4.1 for the published release or follow the isolated Maven repository instructions to try 1.5.0 locally. [Candidate installation](documentation/PUBLISHING.md#local-validation) · [Test report](documentation/TEST-REPORT.md)
+**Latest published release: 1.5.0** — available from Maven Central and JitPack. Apache-2.0 licensed. [Release notes](https://github.com/actionanand/ar-dropbox-sync/releases/tag/1.5.0) · [Installation and compatibility](documentation/INSTALLATION.md) · [Test report](documentation/TEST-REPORT.md)
 
 ## Choose a module
 
@@ -15,9 +15,9 @@ AR Dropbox Sync is an Android library for backing up and restoring application s
 
 Android **API 26** or newer is required for the Android modules. The reference build uses compileSdk 36, JDK 17, Kotlin 2.4.20, AGP 9.3.1, and Gradle 9.5.0. [Installation and compatibility](documentation/INSTALLATION.md)
 
-### Gradle
+### Install from Maven Central (recommended)
 
-Use `google()` and `mavenCentral()` in `dependencyResolutionManagement.repositories`. Add one entry module at a version available in your selected repository. The examples below use the candidate version.
+Keep `google()` and `mavenCentral()` in `dependencyResolutionManagement.repositories` in `settings.gradle.kts`. Add one entry module in the app's `build.gradle.kts`:
 
 ```kotlin
 dependencies {
@@ -25,7 +25,17 @@ dependencies {
 }
 ```
 
-For a headless Android integration, replace `dropbox-sync-compose` with `dropbox-sync`. For JitPack, add its repository and use the JitPack group for the module you choose.
+For a custom UI, Capacitor Android bridge or offline manual backups without Compose:
+
+```kotlin
+dependencies {
+    implementation("io.github.actionanand.ar:dropbox-sync:1.5.0")
+}
+```
+
+### Install from JitPack (alternative)
+
+Keep `google()` and `mavenCentral()` and add the following inside the existing repository block in `settings.gradle.kts`:
 
 ```kotlin
 maven("https://jitpack.io") {
@@ -33,12 +43,26 @@ maven("https://jitpack.io") {
 }
 ```
 
-| Distribution | Group | Example artifact |
-| --- | --- | --- |
-| Maven Central | `io.github.actionanand.ar` | `io.github.actionanand.ar:dropbox-sync:1.5.0` |
-| JitPack | `com.github.actionanand.ar-dropbox-sync` | `com.github.actionanand.ar-dropbox-sync:dropbox-sync:1.5.0` |
+Then choose one dependency in the app's `build.gradle.kts`:
 
-[Gradle setup](documentation/INSTALLATION.md) · [Maven Central](https://central.sonatype.com/namespace/io.github.actionanand.ar) · [JitPack](https://jitpack.io/#actionanand/ar-dropbox-sync)
+```kotlin
+dependencies {
+    implementation("com.github.actionanand.ar-dropbox-sync:dropbox-sync-compose:1.5.0")
+    // Without Compose, replace the line above with:
+    // implementation("com.github.actionanand.ar-dropbox-sync:dropbox-sync:1.5.0")
+}
+```
+
+Use one registry's artifact group per application, not both. The entry module resolves the necessary core and crypto modules transitively; there is no need to install all four manually.
+
+| Published module | Maven Central | JitPack |
+| --- | --- | --- |
+| `dropbox-sync-compose` | [Artifact](https://central.sonatype.com/artifact/io.github.actionanand.ar/dropbox-sync-compose/1.5.0) | [POM](https://jitpack.io/com/github/actionanand/ar-dropbox-sync/dropbox-sync-compose/1.5.0/dropbox-sync-compose-1.5.0.pom) |
+| `dropbox-sync` | [Artifact](https://central.sonatype.com/artifact/io.github.actionanand.ar/dropbox-sync/1.5.0) | [POM](https://jitpack.io/com/github/actionanand/ar-dropbox-sync/dropbox-sync/1.5.0/dropbox-sync-1.5.0.pom) |
+| `sync-core` | [Artifact](https://central.sonatype.com/artifact/io.github.actionanand.ar/sync-core/1.5.0) | [POM](https://jitpack.io/com/github/actionanand/ar-dropbox-sync/sync-core/1.5.0/sync-core-1.5.0.pom) |
+| `sync-crypto` | [Artifact](https://central.sonatype.com/artifact/io.github.actionanand.ar/sync-crypto/1.5.0) | [POM](https://jitpack.io/com/github/actionanand/ar-dropbox-sync/sync-crypto/1.5.0/sync-crypto-1.5.0.pom) |
+
+[Complete Gradle setup](documentation/INSTALLATION.md) · [Maven Central namespace](https://central.sonatype.com/namespace/io.github.actionanand.ar) · [JitPack project](https://jitpack.io/#actionanand/ar-dropbox-sync)
 
 ## Dropbox quick start
 
@@ -145,7 +169,7 @@ fun initializeManualBackups(context: Context): ManualBackupPasswordManager =
 
 Use `ManualBackupControls` for Compose, or call `encode()` for an export and `decodeForRestore()` for a selected file. If a historical encrypted file requires its original password, use that password for the current restore. The host supplies document access, a restore preview, and the data transaction. [Offline manual integration](documentation/MANUAL-BACKUPS.md)
 
-## Defaults in this checkout
+## Defaults in 1.5.0
 
 | Setting | Default | How to change it |
 | --- | --- | --- |
