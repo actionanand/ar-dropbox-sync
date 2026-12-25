@@ -1,5 +1,120 @@
 # Validation history
 
+## 1.6.0 file-based manual backups and biometric recovery
+
+Implementation source `39db178937bf34746dff931e11354348b67b9196` on `feature/file-based-manual-backup`, based on `9f14caf7d309b7df6c8dd39a8973e4a14deff311`. The report is kept in a separate documentation commit.
+
+### Contracts under validation
+
+- The existing byte-array manual APIs, password policy, Keystore credential scopes, Dropbox operation ownership, compression default and portable formats remain available. The new manual file APIs use verified private output with explicit close and reuse the existing raw, ARGZ and ARDS codecs. ARDS v2 and v3 use bounded record-based processing. Legacy v1 retains its whole-array authenticated decoder, capped at 64 MiB stored on the new file path.
+- Guarded password mutations capture the original coordinator token. The credential mutex and cross-process file lock are acquired before the authorization monitor. Validation, Keystore work and fsync happen before the short coordinated rename. Cancelling or revoking before rename leaves the previous record authoritative. If rename wins, guarded completion reports the committed result.
+- Biometric recovery is optional. AndroidX Biometric 1.1.0 uses a resumed `FragmentActivity` and `BIOMETRIC_STRONG`. A grant is bound to one native request, the original host authorization and exact credential target. Dropbox also binds the account generation and reviewed backup set. The grant expires after 60 seconds, is single-use and is invalidated by lifecycle exit or disabling the host preference. The Compose panel keys saved restore reviews to the sync session and keeps biometric prompts and grants in transient state.
+- A manual reset changes future manual exports. A Dropbox reset retains explicit review, confirmation, revision-conditional deletions and verified backup creation. Its durable journal acceptance is the first local commit. Network work runs outside the host authorization lock and committed remote work remains recoverable through the existing resume path. Existing ordinary reset methods stay available.
+
+| Host, device or operation state | Biometric reset action |
+| --- | --- |
+| Policy absent, scope excluded or no credential eligible for reset | Hidden |
+| Host preference disabled | Visible and disabled |
+| Strong authentication unavailable or not enrolled | Visible and disabled |
+| Conflicting operation active | Visible and disabled |
+| Eligible host and device in the active foreground | Native prompt, followed by the existing password flow after verification |
+| Authentication canceled, failed or locked out | No credential change. A new eligible request or existing recovery flow is available. |
+
+[File ownership and Capacitor handoff](FILE-MANUAL-BACKUPS.md) · [Biometric API and examples](BIOMETRIC-RESET.md)
+
+<details>
+<summary>Changed files</summary>
+
+```text
+README.md
+documentation/BIOMETRIC-RESET.md
+documentation/FILE-MANUAL-BACKUPS.md
+documentation/MANUAL-BACKUPS.md
+documentation/TEST-REPORT.md
+dropbox-sync-compose/src/main/kotlin/com/actionanand/ar/dropboxsync/compose/BiometricResetAction.kt
+dropbox-sync-compose/src/main/kotlin/com/actionanand/ar/dropboxsync/compose/DropboxSyncPanel.kt
+dropbox-sync-compose/src/main/kotlin/com/actionanand/ar/dropboxsync/compose/ManualBackupControls.kt
+dropbox-sync-compose/src/main/res/values-sa/strings.xml
+dropbox-sync-compose/src/main/res/values-ta/strings.xml
+dropbox-sync-compose/src/main/res/values/strings.xml
+dropbox-sync/build.gradle.kts
+dropbox-sync/src/androidTest/kotlin/com/actionanand/ar/dropboxsync/ManualAuthorizationTest.kt
+dropbox-sync/src/androidTest/kotlin/com/actionanand/ar/dropboxsync/ManualBackupFilesTest.kt
+dropbox-sync/src/androidTest/kotlin/com/actionanand/ar/dropboxsync/ProviderRecoveryLifecycleTest.kt
+dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/BackupAuthorization.kt
+dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/BiometricBackupReset.kt
+dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/DeviceStore.kt
+dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/DropboxSync.kt
+dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/ManualBackupFiles.kt
+dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/ManualBackupPasswordManager.kt
+dropbox-sync/src/test/kotlin/com/actionanand/ar/dropboxsync/LargeManualBackupFilesTest.kt
+gradle.properties
+```
+
+</details>
+
+### Isolated Maven artifacts and binary compatibility
+
+Final candidate repositories are `.gradle/backup160-central` and `.gradle/backup160-jitpack`. All 40 entries in `.gradle/backup160-SHA256SUMS` verified. The final manifest SHA-256 is `87aea339f3906585349fc1f05a7e6819d2aa9c39f19efc914d3ef590dd948ef8`. Each coordinate group's 41 archived Kotlin sources matched `39db178937bf34746dff931e11354348b67b9196` byte for byte. The Compose artifacts were restaged after the Activity recreation correction. All 30 other artifact entries matched the initial manifest byte for byte. The primary packages, POM dependencies, module metadata, source archives and Javadoc archives were checked. Offline Dokka emitted warnings about external package lists and produced the Javadoc archives.
+
+| Module | Maven Central-coordinate SHA-256 | JitPack-coordinate SHA-256 |
+| --- | --- | --- |
+| `sync-core` | `88d2884670f718c32980ff3548ab1a590a9eeb073ab549aabbb649f93612b67d` | `93f273a12d8c351c6e60c7ecd85cf30d474916ea16e6afe12b7775ee057d36c5` |
+| `sync-crypto` | `3911dc784fb2b48b9fbc58464b11777eb2cb653b1d3cb7341afc357322065860` | `f9d1215dcb6f8a14082eabe0f0187c8803eddee95e90cf73b6a00224608777c0` |
+| `dropbox-sync` | `853533137bc17b9c8aabe420bafdf5a7c9a4573c7ae7edbc523341cfae434317` | `853533137bc17b9c8aabe420bafdf5a7c9a4573c7ae7edbc523341cfae434317` |
+| `dropbox-sync-compose` | `e033946963ac01a2be9e5b9da740bb2aad218f52850fb34310bb419c004a8b1e` | `e033946963ac01a2be9e5b9da740bb2aad218f52850fb34310bb419c004a8b1e` |
+
+The ABI comparison against the actual published Maven Central 1.5.0 binaries retained 341 checked public JVM descriptors across 22 classes. The two Maven Central-coordinate JVM JARs matched the corresponding published 1.5.0 binaries byte for byte. A Java client compiled against published 1.5.0 linked and round-tripped an encrypted backup with both candidate coordinate groups.
+
+The sample consumer assembled debug and minified release against both restaged coordinate groups. Compose and sample lint passed after the Activity recreation correction. The isolated headless Capacitor build resolved the candidate `dropbox-sync`, `sync-core` and `sync-crypto` binaries at 1.6.0 and verified their primary hashes against the final Central-coordinate entries above. Its debug runtime dependency graph had no Compose modules.
+
+The isolated LocalTell source is `9c1b8031511a89eb3fa3ceda7e8a4ae3c6bf4fc5`. Its final debug and release runtime classpaths matched all four Central-coordinate hashes. Its JVM suite had 323 passes, one symlink-test skip and zero failures across 324 tests. Its 54 Python host tests passed. The new Kotlin documentation examples compiled in the isolated debug source set. Lint, debug APK and instrumentation APK builds, the minified release APK and the release bundle completed. The geography artifact matched across all package types. The native-symbol check reported missing embedded symbols for four AndroidX graphics library variants.
+
+The isolated LocalTell validation APK is `.gradle/backup160-validation/LocalTell-1.6.0-encrypted-debug.apk`, SHA-256 `181136162f87aa9c04e939d2fc8aaf5dd7738fe88ebe94af8022a643fb6959ba`. Both installed packages matched that hash.
+
+### Native biometric validation
+
+The verified headless Capacitor APK opened AndroidX BiometricPrompt on API 35 in an enrolled emulator. The emulator's fingerprint HAL recorded one rejected scan and one accepted scan. The focused instrumentation test passed in 36.186 seconds and verified that a successful prompt could commit one manual password reset, that the grant could not be reused, and that a historical backup still decoded only with its original password. The system redacted the biometric window in the screen capture. The test used an emulated sensor. The cloud reset regression tests use test-issued grants and a scripted provider.
+
+The headless API 35 suite completed in 125.692 seconds. It had four passes and one assumption skip for the separately executed sensor test. The actual Android manual manager compressed, encrypted and restored a 135,266,304-byte synthetic file with matching fingerprints. The stored file was 135,309,746 bytes. Export and restore took 51.622 seconds. This was a native file round trip through the Maven artifact, with no bulk data in the WebView.
+
+The final Compose AAR contains all seven new biometric labels in English, Tamil and Sanskrit. The environment supplied API 26 and API 35 emulator images. API 33, 34 and 36 instrumentation remains unexecuted.
+
+### JVM, memory and build results
+
+The repository `test lint assembleDebug assembleRelease` run completed. The 109 JVM tests comprised 75 core tests, 21 crypto tests and 13 Android-library JVM tests. The existing 11 large Dropbox tests and both new large manual file tests passed on separate reruns with a 96 MiB JVM heap.
+
+| Restricted-heap manual file case | Original and restored bytes | Stored bytes | Elapsed | Test workspace bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Compressed and encrypted | 135,266,304 | 104,980,318 | 10.437 s | 585,470,208 |
+| Uncompressed and encrypted | 135,266,304 | 135,268,429 | 6.592 s | 405,801,037 |
+
+Both manual cases verified matching content hashes. Test workspace bytes include the fixture source and intermediate codec outputs. The heap restriction applies to the JVM tests. Peak Android process memory was not measured.
+
+### Serial Android device results
+
+| Suite | API 35 | API 26 |
+| --- | --- | --- |
+| Native library, corrected suite | 63 passed in 755.271 s | 63 passed in 512.921 s |
+| Sample Compose and Android UI | 43 passed in 577.033 s | 42 passed and one API 33+ notification check skipped in 475.479 s |
+| Isolated LocalTell | 22 passed in 216.936 s | 21 passed and one API 33+ notification check skipped in 234.011 s |
+
+The native runs used test-only correction `c448d6bae48589386ff5b9f2ffb1929acff0f6ef` and the production native sources that are byte-identical at the final implementation commit. The test APK SHA-256 is `848105cc8c1699d9fd8a8f2f0578be909a99ffc2a156739c3c2c55b6fd8e0a51`.
+
+The staged JitPack sample app has SHA-256 `e5b286c8d879e76c1bb4393092db67e3d0f2d230397583dda8bd9dbaf403199d`. The installed packages on both emulators matched this hash. The unchanged precompiled sample test APK has SHA-256 `db4299c224cc1cc41a49e8c2d86fad4d4d5cb2f006b10025c24b6dfe45bc643e`. A DEX definition check confirmed that the app supplies the candidate Dropbox panel and the test APK does not define a shadow copy. The final API 35 run passed the Change Password reset case that timed out in the preliminary run.
+
+### Preliminary device runs and corrections
+
+- The preliminary native runs on API 35 and API 26 each passed 62 of 63 tests. The new Dropbox test incorrectly expected a fresh reset review to accept a competing backup outside the deletion scope. The engine correctly rejected that review. Test-only commit `c448d6bae48589386ff5b9f2ffb1929acff0f6ef` keeps the competing backup in place and checks the revoked grant against the original review.
+- The first API 35 Compose run passed 42 of 43 tests. The existing Change Password reset test timed out after 20 seconds waiting for the initial restore dialog, before exercising password reset. The preliminary API 26 Compose run passed 42 tests, including that case, with the expected API 33+ notification skip. The cause of the API 35 timeout is unconfirmed.
+- The first focused biometric attempt stopped at JUnit class validation because an isolated fixture method inferred a non-void return type. Its signature was corrected before retrying Android's prompt. No library or artifact change was needed.
+- The first combined Windows Gradle invocation reached lint while a second invocation rewrote debug Kotlin classes. Lint reported a missing class file. The serial lint runs completed, including the Compose and sample rerun after the Activity recreation correction.
+- An additional sample test APK rebuild failed when the JVM could not allocate native memory. The sample test sources did not change. The staged JitPack candidate app can run those precompiled tests.
+
+### Release gates
+
+Live Dropbox against an authorized isolated account, a representative production-signed LocalTell upgrade, physical-device biometric verification and independent Angular Backup UI suite validation remain open before publication. The emulated sensor run covers a matching and a nonmatching fingerprint. Device-specific lockout, enrollment changes and the full native prompt lifecycle matrix still need validation. The provider and grant tests use synthetic inputs and no live Dropbox account.
+
 ## 1.5.0 Provider backoff across cloud operations
 
 Reviewed base `00b0be5c0148b0d3607aaa7ef73392199042d5d1`. Artifact source `2682ee88813f54ea38d56c0137650a059413fd21` on `feature/background-backup-restore`.
