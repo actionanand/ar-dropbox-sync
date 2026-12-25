@@ -4,6 +4,8 @@ AR Dropbox Sync is an Android library for backing up and restoring application s
 
 **Latest published release: 1.5.0** — available from Maven Central and JitPack. Apache-2.0 licensed. [Release notes](https://github.com/actionanand/ar-dropbox-sync/releases/tag/1.5.0) · [Installation and compatibility](documentation/INSTALLATION.md) · [Test report](documentation/TEST-REPORT.md)
 
+**Configuration reference:** [Defaults at a glance](#defaults-in-150) · [All cloud options](documentation/CONFIGURATION.md) · [Background transfers and notifications](documentation/BACKGROUND-OPERATIONS.md) · [Manual backups](documentation/MANUAL-BACKUPS.md) · [Password rules](documentation/ENCRYPTION.md)
+
 ## Choose a module
 
 | Module | Use it for |
