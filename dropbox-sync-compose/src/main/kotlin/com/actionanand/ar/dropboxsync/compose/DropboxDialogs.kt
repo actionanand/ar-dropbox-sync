@@ -121,19 +121,24 @@ internal fun WeekdaySelector(selected: DayOfWeek, locale: Locale, enabled: Boole
 internal fun <T> Choice(tag: String, title: String?, value: T, choices: List<T>, enabled: Boolean = true,
     onChange: (T) -> Unit, label: @Composable (T) -> String) {
     var expanded by remember { mutableStateOf(false) }
+    var anchorWidth by remember { mutableIntStateOf(0) }
+    val menuWidth = with(LocalDensity.current) { anchorWidth.toDp() }
     Column {
         title?.let { Text(it, style = MaterialTheme.typography.labelLarge) }
         Box {
-            OutlinedButton({ expanded = !expanded }, enabled = enabled, modifier = Modifier.fillMaxWidth().testTag(tag)) {
+            OutlinedButton({ expanded = !expanded }, enabled = enabled,
+                modifier = Modifier.fillMaxWidth().onSizeChanged { anchorWidth = it.width }.testTag(tag)) {
                 Text(label(value), Modifier.weight(1f))
                 Icon(Icons.Default.ArrowDropDown, contentDescription = null)
             }
-            DropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
+            DropdownMenu(expanded = expanded && enabled && anchorWidth > 0,
+                onDismissRequest = { expanded = false },
+                modifier = Modifier.width(menuWidth).testTag("$tag-menu")) {
                 choices.forEachIndexed { index, option ->
                     val isSelected = option == value
                     DropdownMenuItem(text = { Text(label(option)) },
                         onClick = { expanded = false; onChange(option) },
-                        modifier = Modifier.testTag("$tag-option-$index").semantics { selected = isSelected },
+                        modifier = Modifier.fillMaxWidth().testTag("$tag-option-$index").semantics { selected = isSelected },
                         trailingIcon = if (isSelected) ({ Icon(Icons.Default.Check, contentDescription = null) }) else null)
                 }
             }

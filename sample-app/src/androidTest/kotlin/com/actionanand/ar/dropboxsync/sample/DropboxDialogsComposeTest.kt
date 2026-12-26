@@ -3,6 +3,7 @@ package com.actionanand.ar.dropboxsync.sample
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.view.KeyEvent
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -573,14 +574,20 @@ class DropboxDialogsComposeTest {
                     } }
                     val settings = labels.getString(SyncR.string.ar_dropbox_schedule_settings)
                     awaitNode(hasText(settings) and isEnabled())
+                    compose.onNodeWithTag("ar-dropbox-panel-mode").performScrollTo().performClick()
+                    assertDropdownMatchesControl("ar-dropbox-panel-mode")
+                    instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                    compose.onNodeWithTag("ar-dropbox-panel-mode-menu").assertDoesNotExist()
                     compose.onNodeWithText(settings).performScrollTo().performClick()
                     compose.onNodeWithTag("ar-dropbox-mode").performScrollTo().performClick()
+                    assertDropdownMatchesControl("ar-dropbox-mode")
                     compose.onNodeWithTag("ar-dropbox-mode-option-3").performScrollTo().performClick()
                     compose.onNodeWithTag("ar-dropbox-schedule-time").performScrollTo().performClick()
                     awaitNode(hasText(labels.getString(SyncR.string.ar_dropbox_time)))
                     save(labels).performClick()
                     awaitNode(hasTestTag("ar-dropbox-network"))
                     compose.onNodeWithTag("ar-dropbox-network").performScrollTo().performClick()
+                    assertDropdownMatchesControl("ar-dropbox-network")
                     compose.onNodeWithTag("ar-dropbox-network-option-2").performScrollTo().performClick()
                     save(labels).assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick) { it() }
                     compose.waitUntil(timeoutMillis = 20_000) {
@@ -983,6 +990,14 @@ class DropboxDialogsComposeTest {
         createConfigurationContext(Configuration(resources.configuration).apply { setLocale(Locale.forLanguageTag(tag)) })
 
     private fun save(labels: Context) = compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_save))
+
+    private fun assertDropdownMatchesControl(tag: String) {
+        val controlWidth = compose.onNodeWithTag(tag).fetchSemanticsNode().size.width
+        assertEquals("Dropdown background width for $tag", controlWidth,
+            compose.onNodeWithTag("$tag-menu").fetchSemanticsNode().size.width)
+        assertEquals("Dropdown option width for $tag", controlWidth,
+            compose.onNodeWithTag("$tag-option-0").fetchSemanticsNode().size.width)
+    }
 
     private fun edit(tag: String, input: String) {
         compose.onNodeWithTag(tag).performScrollTo().performTextReplacement(input)
