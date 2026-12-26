@@ -1,5 +1,83 @@
 # Validation history
 
+## 1.6.0 final authorization, biometric lifecycle and dropdown pass
+
+Reviewed base `8473218dfed267bd028838a7d133ddf8e7ea1eb0`. Production source `4a31cf1695ed00abb70b2bff29dd3b5212f37765` on `feature/file-based-manual-backup`. This report is recorded separately from the artifact source.
+
+| Changed files | Behavior |
+| --- | --- |
+| `dropbox-sync/…/BackupAuthorization.kt`, `ManualBackupPasswordManager.kt` | Add guarded byte-array encoding and restore decoding. Recheck the original token during processing and before handing back the result. Clear undelivered bytes on cancellation or revocation. |
+| `dropbox-sync-compose/…/ManualBackupControls.kt` and its English, Tamil and Sanskrit `strings.xml` | Guard snapshot and document callbacks, historical password retries, output delivery and setup continuation with the original token. |
+| `dropbox-sync/…/BiometricBackupReset.kt` | Release a verified proof when dispatch discards it, and detach the lifecycle observer when the proof is consumed. Keep the existing strong native prompt and cloud reset protocol. |
+| `dropbox-sync-compose/…/DropboxDialogs.kt` | Clear open menu state when the control is disabled. Preserve the measured width, option rows and selected icon. |
+| `ManualAuthorizationTest.kt`, `DropboxDialogsComposeTest.kt` | Cover committed setup, revocation across delayed host callbacks, historical retries and the shared dropdowns. |
+| `documentation/BIOMETRIC-RESET.md`, `documentation/MANUAL-BACKUPS.md`, `documentation/TEST-REPORT.md` | Document configuration and guarded APIs, and record candidate validation. |
+
+The file-based codecs and the Dropbox background engine did not change in this pass. Legacy ARDS v1 retains its 64 MiB stored ceiling on the file API. A consumed biometric proof still leaves any accepted cloud reset in the existing durable recovery journal.
+
+Both focused API 35 Compose tests passed in 43.180 seconds. They exercised revocation with suspended snapshot and document selection callbacks, retired historical-password retries, a successful fresh restore, all four dropdown controls, Android Back, disabled and re-enabled menu state, and the existing language and theme combinations. The Android debug and instrumentation APK builds succeeded.
+
+<details>
+<summary>Exact changed paths</summary>
+
+```text
+documentation/BIOMETRIC-RESET.md
+documentation/MANUAL-BACKUPS.md
+documentation/TEST-REPORT.md
+dropbox-sync-compose/src/main/kotlin/com/actionanand/ar/dropboxsync/compose/DropboxDialogs.kt
+dropbox-sync-compose/src/main/kotlin/com/actionanand/ar/dropboxsync/compose/ManualBackupControls.kt
+dropbox-sync-compose/src/main/res/values-sa/strings.xml
+dropbox-sync-compose/src/main/res/values-ta/strings.xml
+dropbox-sync-compose/src/main/res/values/strings.xml
+dropbox-sync/src/androidTest/kotlin/com/actionanand/ar/dropboxsync/ManualAuthorizationTest.kt
+dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/BackupAuthorization.kt
+dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/BiometricBackupReset.kt
+dropbox-sync/src/main/kotlin/com/actionanand/ar/dropboxsync/ManualBackupPasswordManager.kt
+sample-app/src/androidTest/kotlin/com/actionanand/ar/dropboxsync/sample/DropboxDialogsComposeTest.kt
+```
+
+</details>
+
+### Final candidate artifacts
+
+All 40 files in `.gradle/final160-SHA256SUMS` verified. The manifest SHA-256 is `3fc263229617260d1a4cf8a543185e2c173a93edee11ed5d05680e2e70061ef3`. Both isolated repositories contain four primary binaries with their POMs, Gradle module metadata, sources and Javadoc archives. Each coordinate group includes 41 Kotlin source files that matched the pinned production commit byte for byte, including the shared dropdown and guarded authorization code.
+
+| Module | Central-coordinate SHA-256 | JitPack-coordinate SHA-256 |
+| --- | --- | --- |
+| `sync-core` | `88d2884670f718c32980ff3548ab1a590a9eeb073ab549aabbb649f93612b67d` | `93f273a12d8c351c6e60c7ecd85cf30d474916ea16e6afe12b7775ee057d36c5` |
+| `sync-crypto` | `3911dc784fb2b48b9fbc58464b11777eb2cb653b1d3cb7341afc357322065860` | `f9d1215dcb6f8a14082eabe0f0187c8803eddee95e90cf73b6a00224608777c0` |
+| `dropbox-sync` | `24d0813e8e0c5bfad45a6408ddcb08f9cc12e419ff11829922b8eea66ec63223` | `24d0813e8e0c5bfad45a6408ddcb08f9cc12e419ff11829922b8eea66ec63223` |
+| `dropbox-sync-compose` | `011234a899df4b4bd3e62da4197affde2cbb41e6d8cbc8260916a5ceabca50bb` | `011234a899df4b4bd3e62da4197affde2cbb41e6d8cbc8260916a5ceabca50bb` |
+
+The ABI audit retained 341 checked public JVM descriptors in 22 classes against the actual published 1.5.0 binaries. A Java client compiled against 1.5.0 restored its encrypted test payload with each staged coordinate group.
+
+The sample debug and minified release builds passed against both coordinate groups. The isolated LocalTell checkout used `9c1b8031511a89eb3fa3ceda7e8a4ae3c6bf4fc5`. Its debug and release runtime classpaths matched all four Central-coordinate checksums. Lint, the debug and instrumentation APKs, the minified release APK and the release bundle built successfully. The LocalTell JVM suite had 323 passes and one symlink-test skip. All 54 Python host tests passed. Its debug validation APK is `.gradle/final160-validation/LocalTell-1.6.0-encrypted-debug.apk`, SHA-256 `ee83c6519d58c4a95c71e93667e4cf2d177b0dc8fd05735f183fa74b05b5e55f`. The native symbol check reported missing embedded symbols for four AndroidX graphics library variants.
+
+The headless Capacitor debug and instrumentation builds resolved the three native 1.6.0 modules and matched their Central-coordinate hashes. Its runtime graph contained no Compose modules. An initial isolated fixture compile attempted to access a runtime-only codec dependency. Replacing that fixture call with the public restore API fixed compilation with the same artifacts.
+
+The repository `test lint assembleDebug assembleRelease` invocation succeeded. Its JVM suites recorded 109 passes with zero failures or skips across 75 core, 21 crypto and 13 Android-library cases. The 21 crypto tests also passed on a forced rerun.
+
+The 96 MiB heap runs passed all 11 large Dropbox tests and both manual file cases. Each manual case restored 135,266,304 bytes with a matching fingerprint. Compressed encrypted output was 104,980,318 bytes and the round trip took 17.893 seconds. Uncompressed encrypted output was 135,268,429 bytes and took 11.429 seconds.
+
+### Device results
+
+| Suite | API 35 | API 26 |
+| --- | --- | --- |
+| Native library | 64 passed in 368.727 s | 64 passed in 316.744 s |
+| Sample Compose and Android UI | 44 passed in 549.400 s | 43 passed and one API 33+ notification test skipped in 481.210 s |
+| Isolated LocalTell | 22 passed in 150.345 s | 21 passed and one API 33+ notification test skipped in 134.701 s |
+| Headless Capacitor | 4 passed, 2 opt-in native prompt cases skipped in 38.175 s | Not run |
+
+The two supplemental regressions ran separately from the full suites. The delayed vault test passed in 4.129 seconds on API 35 and 3.788 seconds on API 26. The dropdown test passed on both APIs after sending a touchscreen-source event and waiting for dismissal. It also verified Activity recreation, a 1.35 font scale, and the anchor width after rotating to landscape. The final focused times were 6.159 seconds on API 35 and 4.624 seconds on API 26. The first supplemental installation hit a debug-signature mismatch. Reinstalling only synthetic library and sample test packages on the disposable emulators resolved it. The initial injected outside tap left the popup open on API 26. The test input and wait changed before the successful rerun. Production popup behavior was unchanged between those runs.
+
+The headless fixture round-tripped an incompressible 135,266,304-byte file through the real Android manual manager. The stored file was 135,309,746 bytes and the matching restore took 14.061 seconds including export. The focused enrolled-emulator AndroidX prompt test passed in 17.329 seconds. The fingerprint HAL recorded one rejected and one accepted scan. The test verified a single-use manual reset and old-backup restoration using the original password. A separate 10.331-second native prompt test confirmed that backgrounding and Activity recreation canceled pending authentication, freed prompt ownership and preserved the credential. The first enrollment driver ran before Android Settings had an accessibility root. The retry waited for the confirmation window and enrolled a synthetic fingerprint.
+
+The isolated LocalTell APK installed on API 26 and API 35 matched the verified APK hash. The ordinary LocalTell checkout was untouched.
+
+### Release gates
+
+Live Dropbox with an authorized isolated account, physical biometric verification, a representative production-signed upgrade and independent Angular Backup UI validation remain open. Dedicated physical low-memory measurement and API 33, 34 and 36 instrumentation were unavailable. Device-specific biometric lockout and enrollment changes remain unverified on physical devices.
+
 ## 1.6.0 file-based manual backups and biometric recovery
 
 Implementation source `39db178937bf34746dff931e11354348b67b9196` on `feature/file-based-manual-backup`, based on `9f14caf7d309b7df6c8dd39a8973e4a14deff311`. The report is kept in a separate documentation commit.
