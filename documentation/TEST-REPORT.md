@@ -1,5 +1,89 @@
 # Validation history
 
+## 1.6.0 candidate authorization handoff
+
+Production source `796b79aae776fb329bebc7713b39ac73370d1ea6` on `feature/file-based-manual-backup`. The reviewed baseline was `37250a15061896c3273281fe5772dd8d56cc7c2f`. Tests and documentation are committed separately.
+
+- **High, fixed.** `ManualBackupPasswordManager.kt` verified the host token on the I/O dispatcher, but a result could wait for delivery while the host revoked that token. File encoding and decoding now recheck cancellation and the original generation before delivering a prepared file, password prompt or failure. The unpublished workspace is removed on revocation or cancellation. File operations check the original token after acquiring the saved-password vault lock. The byte path also checks caller cancellation before delivery and wipes an undelivered result.
+- **Medium, fixed.** `ManualBackupFiles.kt` left a prepared handle borrowable if cleanup deleted the file and then failed to remove its directory. A close attempt now retires the handle immediately, and a later close can retry deletion.
+- `ManualBackupFilesTest.kt` queues the I/O continuation until the test revokes the token or cancels the coroutine. Against the reviewed production code on API 35, three of nine file tests failed as expected. Encoded and historical decoded results were delivered after revocation, and partially closed output was still borrowable. The final test set also covers password prompts, storage failures, an immediate new unlock, vault contention and retained credentials.
+- Existing Compose delivery and historical retries retain the captured host token. Native biometric proofs remain tied to the host generation, policy, target and review. Dropbox reset acceptance guards the durable local transition and allows existing recovery to preserve a reset that has already committed. The file guide documents host checks during export and final restore, private staging and the effect of already-open external streams.
+
+### Repository build and static checks
+
+The full `test lint assembleDebug assembleRelease` rerun passed in 12 minutes 13 seconds. It ran 109 JVM tests across `sync-core` (75), `sync-crypto` (21) and `dropbox-sync` (13). During the first run, the 256 MiB encrypted round trip returned `STORAGE` while the host was running out of space. The full rerun after storage recovery passed. The sample also built debug and minified release against each isolated coordinate set. The translation validator checked all 184 Tamil and 184 Sanskrit resources. Git whitespace validation passed against the reviewed baseline.
+
+The separate 96 MiB Java heap runs passed all 11 large Dropbox tests and both manual file tests. The manual tests each restored 135,266,304 bytes. Compressed encryption produced 104,980,318 bytes in 14.549 seconds with 585,470,208 peak workspace bytes. Uncompressed encryption produced 135,268,429 bytes in 10.343 seconds with 405,801,037 peak workspace bytes. These restricted-heap fixtures differ from the cross-version compression fixtures below.
+
+### Local artifact and ABI checks
+
+Built `sync-core`, `sync-crypto`, `dropbox-sync` and `dropbox-sync-compose` at version `1.6.0` in isolated local repositories for `io.github.actionanand.ar` and `com.github.actionanand.ar-dropbox-sync`. Both source sets contained 41 Kotlin files that matched the production commit byte for byte. Verified all 40 manifest entries, covering the primary binaries, POMs, Gradle metadata, sources and Javadoc. The manifest is `.gradle/handoff160-SHA256SUMS`, with SHA-256 `3c29b03dfb12a1ae947335ccaa9d915ee135233862e26bfeb43126eee2cb1819`.
+
+| Module | Maven Central coordinate SHA-256 | JitPack coordinate SHA-256 |
+| --- | --- | --- |
+| `sync-core` | `88d2884670f718c32980ff3548ab1a590a9eeb073ab549aabbb649f93612b67d` | `93f273a12d8c351c6e60c7ecd85cf30d474916ea16e6afe12b7775ee057d36c5` |
+| `sync-crypto` | `3911dc784fb2b48b9fbc58464b11777eb2cb653b1d3cb7341afc357322065860` | `f9d1215dcb6f8a14082eabe0f0187c8803eddee95e90cf73b6a00224608777c0` |
+| `dropbox-sync` | `00196a4febbd8dfbf8e4d16dba2242424c6552234dbb6941d96688353e64c17f` | `00196a4febbd8dfbf8e4d16dba2242424c6552234dbb6941d96688353e64c17f` |
+| `dropbox-sync-compose` | `011234a899df4b4bd3e62da4197affde2cbb41e6d8cbc8260916a5ceabca50bb` | `011234a899df4b4bd3e62da4197affde2cbb41e6d8cbc8260916a5ceabca50bb` |
+
+The `javap -public -s` comparison retained all 341 public JVM descriptors across the 22 checked classes in the published 1.5.0 API. An existing Java client compiled against published 1.5.0 linked and restored its encrypted fixture against both staged coordinate sets.
+
+### Android instrumentation
+
+The full native runs passed 70 tests on API 26 in 325.914 seconds and 70 on API 35 in 324.502 seconds. The sample's full API 35 run passed all 45 tests in 586.794 seconds. Two separately run API 35 Compose cases also passed, covering delayed manual authorization, historical passwords and schedule/network menus. Installation required replacing an earlier debug-signed copy of the synthetic native test package on the disposable API 35 emulator.
+
+The first full API 26 sample run had 42 passes, one Android 13 notification-permission assumption skip and two failures. `protectedManualControlsRetireDelayedRequestsAndHistoricalPassword` hit an off-main-thread Android dialog construction from the Compose test clock. It passed the focused retry in 13.254 seconds. `firstConnectionUnlocksAndOffersRestoreWithoutAnotherSync` timed out waiting for the second review prompt. A complete rerun on the same APK, with the competing Android compression run stopped, passed 44 tests in 500.958 seconds with the same platform skip. Both previously failing cases passed in that run.
+
+### Isolated LocalTell build
+
+Built LocalTell at `9c1b8031511a89eb3fa3ceda7e8a4ae3c6bf4fc5` with an external Gradle initialization script and the exact candidate binaries. All four resolved SHA-256 values matched the stage in both debug and release runtime configurations. The host configuration keeps its existing `.bklt` format and production settings. The encrypted debug APK uses `com.actionanand.localtell.app.debug`, version `1.0.39-debug` (50), and `/localtell-library-test-backups`.
+
+The LocalTell JVM suite reported 323 passes and one skip, and the host Python suite passed 54 tests. The JVM skip requires Windows symlink creation privileges. Lint, debug APK, instrumentation APK, minified release APK and release AAB built successfully. The initial AAB packaging stopped because the host disk filled. Packaging completed after reclaiming generated staging data. The debug signer certificate SHA-256 was `f4886b98a6fbcd50589fea6c0d2f50a427a2eb10943aea15716228983bfaf8ff`.
+
+The full LocalTell runs passed 22 tests on API 35 in 214.894 seconds and 22 on API 26 in 151.657 seconds. The suite exercised the actual manual Backup & Restore screen and original-password recovery, saved-password reuse, credential isolation, transactional restore, backup bounds and sync settings. Dropdown and host authorization cases were exercised in the sample and native library suites. The LocalTell snapshot does not enable biometric reset, which is exercised separately in the headless Android fixture. The geography asset hash matched across both APKs and the AAB. The native-symbol check emitted warnings for the already packaged `libandroidx.graphics.path.so` on four ABIs.
+
+APK `.gradle/handoff160-validation/LocalTell-1.6.0-encrypted-debug.apk`, SHA-256 `69f19fefdcaba7737854db7cc7c8aa6eb20357481688a7bd7e8477b6d32caebf`. This validation build uses a synthetic Dropbox key. Live testing requires an authorized isolated test configuration.
+
+### Angular bridge review
+
+Reviewed `angular-lib-demo` at `3daf95587d5e4ad9c4cc78bcb3141e904fd10aea`. The Dropbox plugin checks native account generation, keeps reviews tied to the verified session and cancels by the facade's exact operation ID. The manual plugin obtains the dataset generation from the native host and stores its own opaque references per plugin instance. It checks the reference after successful encode/decode and clears its registry and cancels its coroutine scope when the plugin is destroyed. The web manual path handles its own browser save, restore and password flow.
+
+The existing Android manual plugin calls the unguarded password and byte-array APIs. Its native generation check before a vault call does not guard the library's eventual atomic credential commit if authorization changes during the wait. Adoption of generation-bound commits should pass the captured native `BackupAuthorization` to the guarded APIs. The bridge also stages manual imports and exports through Base64 and caps transfers at 64 MiB before encoding. Larger native files and optional biometric reset require explicit bridge integration using native prepared handles and native proofs. The existing JavaScript consent field records reset confirmation only. It supplies no proof of native biometric authentication.
+
+An isolated Angular build compiled `backup-core`, `dropbox-sync` and `manual-backup`. The Chromium suites passed 91 Dropbox Sync and 15 manual backup tests. Initial runner attempts stopped before executing tests because Vitest could not write through the dependency junction and Playwright could not find Chromium at its default path. The passing runs used an isolated writable dependency directory and the cached headless browser.
+
+Both actual native plugin source trees compiled inside the isolated Capacitor fixture against the hash-matched candidate. Its runtime classpath included `sync-core`, `sync-crypto` and `dropbox-sync`, with no Compose dependency. API 35 passed five of seven default fixture cases in 54.593 seconds. The two sensor-dependent cases were skipped by default for dedicated enrolled-device runs. The passing cases covered an authorization reference in the actual Angular manual plugin across native revocation and WebView recreation, a recreated WebView observing the existing cloud operation, and a native round trip exceeding 128 MiB.
+
+The enrolled API 35 emulator displayed the native biometric prompt and completed its manual-vault reset test in 20.498 seconds using the emulator fingerprint sensor. The test verified the reset proof was single-use and the original password still opened an older backup. The dedicated background and Activity recreation test passed in 10.786 seconds, preserving the existing credential and releasing the interrupted request. An initial focused lifecycle invocation omitted the fixture's biometric argument and was skipped. The recorded passing run supplied the argument.
+
+### Compression rerun on the staged artifacts
+
+Reran the four synthetic fixtures against the published 1.5.0 byte API and both 1.6.0 APIs from the verified stage. Omitted `compressionEnabled` was asserted to be `true`. Compressed encrypted ARDS v3 sizes were identical across all three write paths. Savings below use the uncompressed file API output as the denominator. The other uncompressed outputs use ARDS v1 and the file API uses segmented ARDS v2.
+
+| Synthetic input | Original bytes | Encrypted with compression, all paths | Uncompressed encrypted, both byte APIs | Uncompressed encrypted, file API | File write savings |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 10,000 financial transactions | 1,526,550 | 154,661 | 1,526,607 | 1,526,643 | 89.869% |
+| 100 locations and 500 journeys | 59,038 | 7,976 | 59,095 | 59,115 | 86.508% |
+| JPEG receipt attachments | 6,133,196 | 6,121,499 | 6,133,253 | 6,133,353 | 0.193% |
+| Mixed 129 MiB fixture | 135,266,304 | 128,144,519 | 135,266,361 (JVM) | 135,268,429 | 5.266% |
+
+| Synthetic input | Android write seconds, 1.5 byte / 1.6 byte / 1.6 file, compressed | Android write seconds, same order, uncompressed | File heap delta in MiB, compressed / uncompressed | File temporary space in MiB, compressed / uncompressed |
+| --- | --- | --- | --- | --- |
+| Transactions | 2.918 / 2.547 / 6.969 | 3.478 / 2.881 / 4.640 | 4.68 / 15.98 | 2.95 / 4.37 |
+| Locations and journeys | 2.981 / 2.319 / 4.700 | 2.816 / 2.448 / 4.619 | 5.02 / 4.78 | 0.07 / 0.11 |
+| JPEG attachments | 2.592 / 2.644 / 4.874 | 2.297 / 2.291 / 4.564 | 16.84 / 20.11 | 29.21 / 13.70 |
+| Mixed fixture | 19.691 / 11.673 / 15.743 | OOM at 4.372 / OOM at 3.662 / 8.123 | 23.15 / 26.16 | 624.62 / 387.00 |
+
+On the mixed fixture, the compressed byte writers added about 522 MiB of sampled Java heap. Their uncompressed Android attempts added about 525 MiB before failing. The 1.5.0 and 1.6.0 JVM fallback uncompressed writes took 56.769 and 103.256 seconds on the loaded host and added about 393 MiB each. Time is a measured observation, with builds and emulator work competing for the same host. The benchmark samples Java heap and private temporary usage and does not measure whole-process resident memory.
+
+Forty of 48 Android cross-format read cases matched the input SHA-256. Two reads were correctly rejected by the 64 MiB legacy ARDS v1 file-reader limit and six 129 MiB byte-reader cases exhausted the Android heap. All 12 large JVM fallback reads matched the original SHA-256, including both 1.5.0 reads of 1.6.0 file output. All successful Android reads checked the complete restored payload, including both API directions and both settings for the three smaller fixtures. Random salts and nonces make encrypted-file hashes vary. Inputs, per-path read and write timings, heap, temporary usage and error outcomes are in `.gradle/compression-handoff/comparison-results.json`. The last ADB export was short on the host. A later staged pull matched the full on-device file hash before the final two JVM reads were accepted.
+
+### Physical and live release gates
+
+Live Dropbox backup, restore, reset and interrupted-transfer recovery remain pending. No authorized isolated Dropbox test credentials were available. Physical Android biometrics and a production-signed in-place LocalTell upgrade also remain pending. An enrolled emulator and a debug-signed LocalTell APK exercise different environments from these gates.
+
+The candidate is ready for physical-device validation. The ordinary LocalTell and Angular checkouts remained clean. Use the exact feature-branch commit for [hosted Android validation](https://github.com/actionanand/ar-dropbox-sync/actions/workflows/validate.yml?query=branch%3Afeature%2Ffile-based-manual-backup).
+
 ## 1.6.0 compression regression comparison with published 1.5.0
 
 Compared the published Maven 1.5.0 binaries with the hash-verified 1.6.0 candidate from `4a31cf1695ed00abb70b2bff29dd3b5212f37765`. The same API 35 emulator, test app, saved synthetic password and original files were used for both versions. The trial used the public manual manager byte APIs in both versions and the new file APIs in 1.6.0. The compressed cases exercised omitted `compressionEnabled` and explicitly asserted its default is `true`. Production code, dependencies, formats and candidate binaries were unchanged.
