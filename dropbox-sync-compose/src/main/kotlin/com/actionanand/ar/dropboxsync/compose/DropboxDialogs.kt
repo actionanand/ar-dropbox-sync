@@ -120,7 +120,7 @@ internal fun WeekdaySelector(selected: DayOfWeek, locale: Locale, enabled: Boole
 @Composable
 internal fun <T> Choice(tag: String, title: String?, value: T, choices: List<T>, enabled: Boolean = true,
     onChange: (T) -> Unit, label: @Composable (T) -> String) {
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by remember(enabled) { mutableStateOf(false) }
     var anchorWidth by remember { mutableIntStateOf(0) }
     val menuWidth = with(LocalDensity.current) { anchorWidth.toDp() }
     Column {

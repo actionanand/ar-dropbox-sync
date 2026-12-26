@@ -131,4 +131,33 @@ class ManualAuthorizationTest {
         val saved = requireNotNull(store.manualPassword())
         try { assertArrayEquals(expected, saved) } finally { saved.fill('\u0000') }
     }
+
+    @Test fun committedSetupDoesNotAuthorizeContinuationAndHistoricalReadDoesNotBorrowUnlock() = runBlocking {
+        val retired = coordinator.authorize()
+        val setup = ManualBackupPasswordManager(context, config, null, coordinator::revoke)
+        assertEquals(AuthorizedBackupPasswordResult.Committed, setup.setPassword(old, old, retired))
+        assertStored(old)
+        val current = coordinator.authorize()
+        val payload = "Synthetic offline fixture".encodeToByteArray()
+        val historical = com.actionanand.ar.dropboxsync.crypto.PasswordEnvelope.encrypt(payload, next, 65_536)
+        try {
+            try {
+                manager.encode(payload, retired)
+                fail("Retired backup resumed")
+            } catch (_: BackupAuthorizationRevoked) {}
+            try {
+                manager.decodeForRestore(historical, next, retired)
+                fail("Retired restore resumed")
+            } catch (_: BackupAuthorizationRevoked) {}
+            val ready = manager.encode(payload, current) as ManualBackupResult.Success
+            ready.value.fill(0)
+            val decoded = manager.decodeForRestore(historical, next, current) as ManualBackupRestoreResult.Success
+            assertArrayEquals(payload, decoded.value)
+            decoded.value.fill(0)
+            assertStored(old)
+        } finally {
+            payload.fill(0)
+            historical.fill(0)
+        }
+    }
 }

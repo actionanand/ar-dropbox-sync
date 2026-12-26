@@ -14,7 +14,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlin.coroutines.resume
 
 enum class BiometricBackupScope { MANUAL, DROPBOX }
 
@@ -102,9 +101,14 @@ class BiometricResetAuthorization private constructor(
     }
 
     internal fun consume(target: Any, review: Any?, action: () -> Unit) {
-        host.commit {
-            checkTarget(target, review)
-            policy.consume(request, action)
+        var consumed = false
+        try {
+            host.commit {
+                checkTarget(target, review)
+                policy.consume(request) { consumed = true; action() }
+            }
+        } finally {
+            if (consumed) releaseLifecycle()
         }
     }
 
@@ -142,101 +146,112 @@ object BackupBiometrics {
         activity: Activity, policy: BiometricResetPolicy, scope: BiometricBackupScope,
         host: BackupAuthorization, target: Any, review: Any?, needsReset: Boolean, busy: Boolean,
         defaultTitle: String, cancelLabel: String, stillEligible: () -> Boolean,
-    ): BiometricResetAuthentication = withContext(Dispatchers.Main.immediate) {
-        val availability = availability(activity, policy, scope, needsReset, busy)
-        if (availability != BiometricResetAvailability.AVAILABLE)
-            return@withContext BiometricResetAuthentication.Unavailable(availability)
-        val owner = activity as FragmentActivity
-        if (!owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || owner.supportFragmentManager.isStateSaved)
-            return@withContext BiometricResetAuthentication.Unavailable(BiometricResetAvailability.UNAVAILABLE)
-        try { host.check() } catch (_: BackupAuthorizationRevoked) {
-            return@withContext BiometricResetAuthentication.Unavailable(BiometricResetAvailability.DISABLED)
-        }
-        if (!stillEligible() || prompting.containsKey(owner))
-            return@withContext BiometricResetAuthentication.Unavailable(BiometricResetAvailability.BUSY)
-        val request = policy.begin()
-            ?: return@withContext BiometricResetAuthentication.Unavailable(BiometricResetAvailability.BUSY)
-        prompting[owner] = request
-        var prompt: BiometricPrompt? = null
-        val lifecycle = owner.lifecycle
-        val main = ContextCompat.getMainExecutor(owner)
+    ): BiometricResetAuthentication {
+        var issued: BiometricResetAuthorization? = null
         try {
-            suspendCancellableCoroutine { continuation ->
-                lateinit var observer: DefaultLifecycleObserver
-                fun finish(result: BiometricResetAuthentication) {
-                    if (prompting[owner] !== request) return
-                    prompting.remove(owner)
-                    prompt = null
-                    if (result !is BiometricResetAuthentication.Verified) {
-                        policy.retire(request)
-                        lifecycle.removeObserver(observer)
-                    }
-                    if (continuation.isActive) continuation.resume(result)
-                    else policy.retire(request)
+            return withContext(Dispatchers.Main.immediate) {
+                val availability = availability(activity, policy, scope, needsReset, busy)
+                if (availability != BiometricResetAvailability.AVAILABLE)
+                    return@withContext BiometricResetAuthentication.Unavailable(availability)
+                val owner = activity as FragmentActivity
+                if (!owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || owner.supportFragmentManager.isStateSaved)
+                    return@withContext BiometricResetAuthentication.Unavailable(BiometricResetAvailability.UNAVAILABLE)
+                try { host.check() } catch (_: BackupAuthorizationRevoked) {
+                    return@withContext BiometricResetAuthentication.Unavailable(BiometricResetAvailability.DISABLED)
                 }
-                observer = object : DefaultLifecycleObserver {
-                    override fun onStop(owner: LifecycleOwner) {
-                        policy.retire(request)
-                        lifecycle.removeObserver(this)
-                        val activePrompt = prompt
-                        finish(BiometricResetAuthentication.Cancelled)
-                        activePrompt?.cancelAuthentication()
-                    }
-                }
-                lifecycle.addObserver(observer)
-                continuation.invokeOnCancellation {
-                    main.execute {
-                        val activePrompt = prompt
-                        finish(BiometricResetAuthentication.Cancelled)
-                        policy.retire(request)
-                        lifecycle.removeObserver(observer)
-                        activePrompt?.cancelAuthentication()
-                    }
-                }
-                val callback = object : BiometricPrompt.AuthenticationCallback() {
-                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                        val authorized = try { host.check(); true } catch (_: BackupAuthorizationRevoked) { false }
-                        if (!authorized || !stillEligible() || !policy.enabled.value ||
-                            !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
-                            result.authenticationType == BiometricPrompt.AUTHENTICATION_RESULT_TYPE_DEVICE_CREDENTIAL) {
-                            finish(BiometricResetAuthentication.Cancelled)
-                            return
-                        }
-                        val proof = try {
-                            BiometricResetAuthorization.issue(host, policy, request, target, review,
-                                { main.execute { lifecycle.removeObserver(observer) } }, stillEligible)
-                        } catch (_: BackupAuthorizationRevoked) {
-                            finish(BiometricResetAuthentication.Cancelled)
-                            return
-                        }
-                        finish(BiometricResetAuthentication.Verified(proof))
-                    }
-
-                    override fun onAuthenticationError(code: Int, message: CharSequence) {
-                        finish(when (code) {
-                            BiometricPrompt.ERROR_CANCELED, BiometricPrompt.ERROR_USER_CANCELED,
-                            BiometricPrompt.ERROR_NEGATIVE_BUTTON -> BiometricResetAuthentication.Cancelled
-                            else -> BiometricResetAuthentication.Failed(code)
-                        })
-                    }
-                }
+                if (!stillEligible() || prompting.containsKey(owner))
+                    return@withContext BiometricResetAuthentication.Unavailable(BiometricResetAvailability.BUSY)
+                val request = policy.begin()
+                    ?: return@withContext BiometricResetAuthentication.Unavailable(BiometricResetAvailability.BUSY)
+                prompting[owner] = request
+                var prompt: BiometricPrompt? = null
+                val lifecycle = owner.lifecycle
+                val main = ContextCompat.getMainExecutor(owner)
                 try {
-                    if (continuation.isActive) {
-                        val requestInfo = BiometricPrompt.PromptInfo.Builder()
-                            .setTitle(policy.title ?: defaultTitle)
-                            .setAllowedAuthenticators(authenticator)
-                            .setNegativeButtonText(cancelLabel)
-                        policy.description?.let(requestInfo::setDescription)
-                        prompt = BiometricPrompt(owner, main, callback).also { it.authenticate(requestInfo.build()) }
+                    suspendCancellableCoroutine<BiometricResetAuthentication> { continuation ->
+                        lateinit var observer: DefaultLifecycleObserver
+                        fun finish(result: BiometricResetAuthentication) {
+                            if (prompting[owner] !== request) return
+                            prompting.remove(owner)
+                            prompt = null
+                            if (result !is BiometricResetAuthentication.Verified) {
+                                policy.retire(request)
+                                lifecycle.removeObserver(observer)
+                            }
+                            continuation.resume(result) { _, undelivered, _ ->
+                                (undelivered as? BiometricResetAuthentication.Verified)?.authorization?.close()
+                            }
+                        }
+                        observer = object : DefaultLifecycleObserver {
+                            override fun onStop(owner: LifecycleOwner) {
+                                policy.retire(request)
+                                lifecycle.removeObserver(this)
+                                val activePrompt = prompt
+                                finish(BiometricResetAuthentication.Cancelled)
+                                activePrompt?.cancelAuthentication()
+                            }
+                        }
+                        lifecycle.addObserver(observer)
+                        continuation.invokeOnCancellation {
+                            main.execute {
+                                val activePrompt = prompt
+                                finish(BiometricResetAuthentication.Cancelled)
+                                policy.retire(request)
+                                lifecycle.removeObserver(observer)
+                                activePrompt?.cancelAuthentication()
+                            }
+                        }
+                        val callback = object : BiometricPrompt.AuthenticationCallback() {
+                            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                                val authorized = try { host.check(); true } catch (_: BackupAuthorizationRevoked) { false }
+                                if (!authorized || !stillEligible() || !policy.enabled.value ||
+                                    !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
+                                    result.authenticationType == BiometricPrompt.AUTHENTICATION_RESULT_TYPE_DEVICE_CREDENTIAL) {
+                                    finish(BiometricResetAuthentication.Cancelled)
+                                    return
+                                }
+                                val proof = try {
+                                    BiometricResetAuthorization.issue(host, policy, request, target, review,
+                                        { main.execute { lifecycle.removeObserver(observer) } }, stillEligible)
+                                } catch (_: BackupAuthorizationRevoked) {
+                                    finish(BiometricResetAuthentication.Cancelled)
+                                    return
+                                }
+                                issued = proof
+                                finish(BiometricResetAuthentication.Verified(proof))
+                            }
+
+                            override fun onAuthenticationError(code: Int, message: CharSequence) {
+                                finish(when (code) {
+                                    BiometricPrompt.ERROR_CANCELED, BiometricPrompt.ERROR_USER_CANCELED,
+                                    BiometricPrompt.ERROR_NEGATIVE_BUTTON -> BiometricResetAuthentication.Cancelled
+                                    else -> BiometricResetAuthentication.Failed(code)
+                                })
+                            }
+                        }
+                        try {
+                            if (continuation.isActive) {
+                                val requestInfo = BiometricPrompt.PromptInfo.Builder()
+                                    .setTitle(policy.title ?: defaultTitle)
+                                    .setAllowedAuthenticators(authenticator)
+                                    .setNegativeButtonText(cancelLabel)
+                                policy.description?.let(requestInfo::setDescription)
+                                prompt = BiometricPrompt(owner, main, callback).also { it.authenticate(requestInfo.build()) }
+                            }
+                        } catch (_: IllegalStateException) {
+                            finish(BiometricResetAuthentication.Unavailable(BiometricResetAvailability.UNAVAILABLE))
+                        } catch (_: IllegalArgumentException) {
+                            finish(BiometricResetAuthentication.Unavailable(BiometricResetAvailability.UNAVAILABLE))
+                        }
                     }
-                } catch (_: IllegalStateException) {
-                    finish(BiometricResetAuthentication.Unavailable(BiometricResetAvailability.UNAVAILABLE))
-                } catch (_: IllegalArgumentException) {
-                    finish(BiometricResetAuthentication.Unavailable(BiometricResetAvailability.UNAVAILABLE))
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    policy.retire(request)
+                    throw cancelled
                 }
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
-            policy.retire(request)
+            // The switch back to the caller can discard a verified result.
+            issued?.close()
             throw cancelled
         }
     }

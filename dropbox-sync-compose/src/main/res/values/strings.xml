@@ -152,6 +152,7 @@
     <string name="ar_dropbox_reset_no_files_backup">No managed Dropbox backups need to be removed. A new encrypted backup of this device will be created and verified.</string>
     <string name="ar_dropbox_reset_no_files_password">No managed Dropbox backups need to be removed. The new password will protect future backups.</string>
     <string name="ar_manual_title">Manual backups</string>
+    <string name="ar_manual_authorization_expired">Backup access expired. Unlock the app and start again.</string>
     <string name="ar_manual_create">Create manual backup</string>
     <string name="ar_manual_open">Open manual backup</string>
     <string name="ar_manual_set">Set manual backup password</string>

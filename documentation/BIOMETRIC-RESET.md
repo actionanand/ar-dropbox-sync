@@ -2,6 +2,15 @@
 
 Omit `BiometricResetPolicy` if the host has no biometric recovery feature. For an opted-in host, initialize the policy from the existing app security preference and call `updateEnabled` each time it changes. A disabled preference, missing enrollment or unavailable strong authentication disables the action. Use `allowManual` and `allowDropbox` to control credential scopes independently. Apps without configuration retain their existing flows.
 
+| Property | Type | Required | Default | Supported behavior and purpose |
+| --- | --- | --- | --- | --- |
+| Policy registration | `BiometricResetPolicy?` | Optional | Absent | Omit to hide biometric reset. |
+| `initiallyEnabled` | `Boolean` | When registering | None | Initializes eligibility from the host preference. Forward later changes with `updateEnabled`. |
+| `allowManual` | `Boolean` | Optional | `true` | Includes the independent manual backup credential. |
+| `allowDropbox` | `Boolean` | Optional | `true` | Includes the Dropbox account credential with its existing reset review. |
+| `title` | `String?` | Optional | `null` | Overrides the native prompt title with host-localized text. |
+| `description` | `String?` | Optional | `null` | Supplies optional host-localized context in the prompt. |
+
 The native prompt uses stable AndroidX Biometric 1.1.0 and requires a resumed `FragmentActivity` on Android API 26 or later. It requests `BIOMETRIC_STRONG` with a cancel action. The prompt does not accept device PIN or other device credentials. The host can supply a localized title and description in the policy. The Compose overloads include English, Tamil and Sanskrit labels, unavailable states and the existing password rules and confirmation UI. Web biometric reset is unsupported.
 
 The prompt grants a capability for one exact native request, original host session, credential scope and dataset. Dropbox also binds the grant to the verified account and the exact reset review. Close the capability when the dialog is dismissed. The capability expires after 60 seconds and is invalidated by backgrounding, canceled ownership, revocation, or disabling the host preference. A failed or canceled prompt leaves credentials untouched. When biometric lockout is reported, the user can use the existing recovery flow or retry when strong authentication becomes available.

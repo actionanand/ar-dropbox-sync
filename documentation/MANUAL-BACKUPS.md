@@ -28,6 +28,8 @@ Keep the dataset namespace stable across upgrades. The manager works offline ind
 
 The 1.6.0 candidate also supports [file-based offline export and restore](FILE-MANUAL-BACKUPS.md) and [optional guarded credential changes and native biometric reset](BIOMETRIC-RESET.md). Existing byte-array integrations can keep their current API.
 
+The `encode(payload, authorization)` and `decodeForRestore(stored, password, authorization)` overloads check the original host generation during processing and throw `BackupAuthorizationRevoked` if it has expired. Keep the same token for historical password retries. Call `authorization.requireCurrent()` before delivery and recheck host authorization inside the eventual restore transaction. The existing overloads support callers without a host authorization coordinator.
+
 - Use `passwordState()` to detect a usable configured credential or a typed storage failure. After collecting a new password and confirmation, call `setPassword(password, confirmation)` and resume the pending export once it succeeds.
 - Use `encode(originalPayload)` to produce bytes for an existing save or share flow. Protected writes report `SETUP_REQUIRED` before setup and `STORAGE` if the vault cannot be read. They fail closed.
 - Use `decodeForRestore(selectedFileBytes)` to read raw, ARGZ and ARDS v1, v2 or v3. A `PasswordPrompt` identifies when to offer the original password for the same file. An inaccessible saved credential has its own reason. Public framing and size checks run before opening the vault. Raw and ARGZ use no saved credential. A bad password or altered authenticated bytes can produce the same authentication failure.
@@ -72,6 +74,8 @@ ManualBackupControls(
 The controls use the existing Material password dialog, policy rules, visibility and accessibility semantics in English, Tamil and Sanskrit. They offer a one-time original-password prompt when the vault is unavailable and release the selected file on dismissal. They own input arrays returned by the loading callbacks and transfer successful output arrays to the host. The sample shows how to use the Android document picker, provide a save and share flow and guard a replacement against notes changed since preview. [Notes sample](../sample-app/README.md)
 
 If the picker is unavailable or the provider denies access, the controls show a storage error and allow another selection. A picker cancellation can return `null`. Coroutine cancellation propagates, and hosts that save to a provider asynchronously handle write failures in their save callback, as shown in the sample.
+
+For guarded Compose actions, use the overload with `hostAuthorization`. It captures the token at the tap and uses it for document selection, password retries and any continuation after setup. A password saved before revocation stays committed. A retired backup must be started again. Pass `biometricPolicy = null` to guard actions independently of biometric reset. Host callbacks own their own document writes and final data transactions.
 
 ## Persistence and compatibility
 

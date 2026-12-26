@@ -28,11 +28,14 @@ class BackupAuthorizationCoordinator {
 
 /** The immutable native authorization generation captured at dispatch. */
 class BackupAuthorization internal constructor(private val coordinator: BackupAuthorizationCoordinator) {
+    /** Check the captured generation before handing off a result or starting another privileged step. */
+    fun requireCurrent() = check()
+
     internal fun check() = coordinator.check(this)
     internal fun <T> commit(action: () -> T): T = coordinator.commit(this, action)
 }
 
-internal class BackupAuthorizationRevoked : IllegalStateException("Backup authorization expired")
+class BackupAuthorizationRevoked internal constructor() : IllegalStateException("Backup authorization expired")
 
 /** Additive result for authorized credential mutations. */
 sealed interface AuthorizedBackupPasswordResult {

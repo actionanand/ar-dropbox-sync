@@ -183,4 +183,5 @@
     <string name="ar_biometric_cancelled">जैवमितीयप्रमाणनं निरस्तम्।</string>
     <string name="ar_biometric_failed">जैवमितीयप्रमाणनं विफलम् अवरुद्धं वा। उपलब्धे पुनः प्रयतताम्।</string>
     <string name="ar_biometric_expired">प्रमाणनस्य अवधिः समाप्ता। जैवमितीयपुनर्प्राप्तिं पुनः आरभताम्।</string>
+    <string name="ar_manual_authorization_expired">सुरक्षाप्रतेः अभिगमनानुमतिः समाप्ता। अनुप्रयोगम् उद्घाट्य पुनः आरभताम्।</string>
 </resources>

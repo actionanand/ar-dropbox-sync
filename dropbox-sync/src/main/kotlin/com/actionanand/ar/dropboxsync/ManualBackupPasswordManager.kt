@@ -175,25 +175,33 @@ class ManualBackupPasswordManager internal constructor(
         }
     }
 
-    suspend fun encode(payload: ByteArray): ManualBackupResult<ByteArray> = operation { check ->
-        if (payload.size.toLong() > config.maxDecodedBytes) fail(ManualBackupError.TOO_LARGE)
-        if (!config.passwordProtectionEnabled && (BackupCompression.recognizes(payload) || PasswordEnvelope.recognizes(payload)))
-            fail(ManualBackupError.INVALID_BACKUP)
-        when {
-            config.passwordProtectionEnabled -> locked {
-                withSavedPassword { password ->
-                    if (password == null) fail(ManualBackupError.SETUP_REQUIRED)
-                    PasswordEnvelope.encrypt(payload, password, config.maxStoredBytes, config.compressionEnabled,
-                        config.maxDecodedBytes, check)
+    suspend fun encode(payload: ByteArray): ManualBackupResult<ByteArray> = encodePayload(payload, null)
+
+    /** Encode under the original host generation. Throws [BackupAuthorizationRevoked] on revocation. */
+    suspend fun encode(payload: ByteArray, authorization: BackupAuthorization): ManualBackupResult<ByteArray> =
+        encodePayload(payload, authorization)
+
+    private suspend fun encodePayload(payload: ByteArray, authorization: BackupAuthorization?): ManualBackupResult<ByteArray> =
+        bytePayload(authorization) { check ->
+            if (payload.size.toLong() > config.maxDecodedBytes) fail(ManualBackupError.TOO_LARGE)
+            if (!config.passwordProtectionEnabled && (BackupCompression.recognizes(payload) || PasswordEnvelope.recognizes(payload)))
+                fail(ManualBackupError.INVALID_BACKUP)
+            when {
+                config.passwordProtectionEnabled -> locked {
+                    check()
+                    withSavedPassword { password ->
+                        if (password == null) fail(ManualBackupError.SETUP_REQUIRED)
+                        PasswordEnvelope.encrypt(payload, password, config.maxStoredBytes, config.compressionEnabled,
+                            config.maxDecodedBytes, check)
+                    }
+                }
+                config.compressionEnabled -> BackupCompression.compress(payload, config.maxStoredBytes, check)
+                else -> {
+                    if (payload.size.toLong() > config.maxStoredBytes) fail(ManualBackupError.TOO_LARGE)
+                    payload.copyOf()
                 }
             }
-            config.compressionEnabled -> BackupCompression.compress(payload, config.maxStoredBytes, check)
-            else -> {
-                if (payload.size.toLong() > config.maxStoredBytes) fail(ManualBackupError.TOO_LARGE)
-                payload.copyOf()
-            }
         }
-    }
 
     /** An explicit password is used only for this call. Plaintext and ARGZ never open the vault. */
     suspend fun decode(stored: ByteArray, password: CharArray? = null): ManualBackupResult<ByteArray> =
@@ -203,9 +211,16 @@ class ManualBackupPasswordManager internal constructor(
      * Read the selected file and classify password prompts after public framing and size checks.
      * An explicit password bypasses saved credentials and is never persisted.
      */
-    suspend fun decodeForRestore(stored: ByteArray, password: CharArray? = null): ManualBackupRestoreResult {
+    suspend fun decodeForRestore(stored: ByteArray, password: CharArray? = null): ManualBackupRestoreResult =
+        restorePayload(stored, password, null)
+
+    /** Decode under the original host generation, including retries with a historical password. */
+    suspend fun decodeForRestore(stored: ByteArray, password: CharArray?, authorization: BackupAuthorization): ManualBackupRestoreResult =
+        restorePayload(stored, password, authorization)
+
+    private suspend fun restorePayload(stored: ByteArray, password: CharArray?, authorization: BackupAuthorization?): ManualBackupRestoreResult {
         var accessingSavedPassword = false
-        return when (val result = decodePayload(stored, password) { accessingSavedPassword = it }) {
+        return when (val result = decodePayload(stored, password, authorization) { accessingSavedPassword = it }) {
             is ManualBackupResult.Success -> ManualBackupRestoreResult.Success(result.value)
             is ManualBackupResult.Failure -> when {
                 result.error == ManualBackupError.PASSWORD_REQUIRED ->
@@ -309,42 +324,57 @@ class ManualBackupPasswordManager internal constructor(
         }
     }
 
-    private suspend fun decodePayload(stored: ByteArray, password: CharArray?,
+    private suspend fun decodePayload(stored: ByteArray, password: CharArray?, authorization: BackupAuthorization? = null,
         accessingSavedPassword: (Boolean) -> Unit,
-    ): ManualBackupResult<ByteArray> {
-        var decoded: ByteArray? = null
-        try {
-            return operation { check ->
-                if (stored.size.toLong() > config.maxStoredBytes) fail(ManualBackupError.TOO_LARGE)
-                when {
-                    PasswordEnvelope.recognizes(stored) -> {
-                        PasswordEnvelope.validateStructure(stored, stored.size.toLong(),
-                            config.maxStoredBytes, config.maxDecodedBytes)
-                        fun decodeWith(secret: CharArray?) = PasswordEnvelope.decrypt(stored,
-                            secret ?: fail(ManualBackupError.PASSWORD_REQUIRED),
-                            config.maxStoredBytes, config.maxDecodedBytes, check)
-                        if (password != null) decodeWith(password) else {
-                            accessingSavedPassword(true)
-                            locked {
-                                withSavedPassword {
-                                    // Scope recoverable STORAGE to entering the vault and reading its secret.
-                                    accessingSavedPassword(false)
-                                    decodeWith(it)
-                                }
-                            }
+    ): ManualBackupResult<ByteArray> = bytePayload(authorization) { check ->
+        if (stored.size.toLong() > config.maxStoredBytes) fail(ManualBackupError.TOO_LARGE)
+        when {
+            PasswordEnvelope.recognizes(stored) -> {
+                PasswordEnvelope.validateStructure(stored, stored.size.toLong(),
+                    config.maxStoredBytes, config.maxDecodedBytes)
+                fun decodeWith(secret: CharArray?) = PasswordEnvelope.decrypt(stored,
+                    secret ?: fail(ManualBackupError.PASSWORD_REQUIRED),
+                    config.maxStoredBytes, config.maxDecodedBytes, check)
+                if (password != null) decodeWith(password) else {
+                    accessingSavedPassword(true)
+                    locked {
+                        check()
+                        withSavedPassword {
+                            // Scope recoverable STORAGE to entering the vault and reading its secret.
+                            accessingSavedPassword(false)
+                            decodeWith(it)
                         }
                     }
-                    BackupCompression.recognizes(stored) -> BackupCompression.decompress(stored, config.maxDecodedBytes, check)
-                    else -> {
-                        if (stored.size.toLong() > config.maxDecodedBytes) fail(ManualBackupError.TOO_LARGE)
-                        stored.copyOf()
-                    }
-                }.also { decoded = it }
+                }
             }
-        } catch (cancelled: CancellationException) {
-            // withContext can discard the result at the dispatch back to the caller.
-            decoded?.fill(0)
-            throw cancelled
+            BackupCompression.recognizes(stored) -> BackupCompression.decompress(stored, config.maxDecodedBytes, check)
+            else -> {
+                if (stored.size.toLong() > config.maxDecodedBytes) fail(ManualBackupError.TOO_LARGE)
+                stored.copyOf()
+            }
+        }
+    }
+
+    private suspend fun bytePayload(
+        authorization: BackupAuthorization?,
+        transform: suspend (check: () -> Unit) -> ByteArray,
+    ): ManualBackupResult<ByteArray> {
+        var output: ByteArray? = null
+        var delivered = false
+        try {
+            val result = operation { ensureActive ->
+                val check = { ensureActive(); authorization?.check(); Unit }
+                check()
+                transform(check).also {
+                    output = it
+                    check()
+                }
+            }
+            authorization?.check()
+            delivered = true
+            return result
+        } finally {
+            if (!delivered) output?.fill(0)
         }
     }
 

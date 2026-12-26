@@ -19,10 +19,12 @@ import com.actionanand.ar.dropboxsync.ManualBackupRestoreResult.PasswordPrompt
 import com.actionanand.ar.dropboxsync.ManualBackupResult
 import com.actionanand.ar.dropboxsync.AuthorizedBackupPasswordResult
 import com.actionanand.ar.dropboxsync.BackupAuthorization
+import com.actionanand.ar.dropboxsync.BackupAuthorizationRevoked
 import com.actionanand.ar.dropboxsync.BiometricResetAuthentication
 import com.actionanand.ar.dropboxsync.BiometricResetAuthorization
 import com.actionanand.ar.dropboxsync.BiometricResetPolicy
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -85,6 +87,8 @@ private fun ManualBackupControlsContent(
     var biometric by remember { mutableStateOf<BiometricResetAuthorization?>(null) }
     var biometricMessage by remember { mutableStateOf<Int?>(null) }
     var passwordHost by remember { mutableStateOf<BackupAuthorization?>(null) }
+    var authorizationExpired by remember { mutableStateOf(false) }
+    var disposed by remember { mutableStateOf(false) }
     DisposableEffect(biometric) {
         val proof = biometric
         onDispose { proof?.close() }
@@ -95,7 +99,26 @@ private fun ManualBackupControlsContent(
         pendingRestore = null
         passwordPrompt = null
     }
-    DisposableEffect(Unit) { onDispose { clearRestore() } }
+    DisposableEffect(Unit) { onDispose { disposed = true; clearRestore() } }
+
+    suspend fun checkRequest(host: BackupAuthorization?) {
+        currentCoroutineContext().ensureActive()
+        if (disposed) throw CancellationException("Manual backup controls disposed")
+        host?.requireCurrent()
+    }
+
+    suspend fun deliver(bytes: ByteArray, host: BackupAuthorization?, callback: (ByteArray) -> Unit) {
+        try {
+            checkRequest(host)
+        } catch (error: CancellationException) {
+            bytes.fill(0)
+            throw error
+        } catch (error: BackupAuthorizationRevoked) {
+            bytes.fill(0)
+            throw error
+        }
+        callback(bytes)
+    }
 
     suspend fun refreshPasswordState() {
         when (val result = manager.passwordState()) {
@@ -113,19 +136,21 @@ private fun ManualBackupControlsContent(
 
     fun openPasswordAction(requested: ManualPasswordAction, host: BackupAuthorization?): Boolean {
         if (hostAuthorization != null && host == null) {
-            biometricMessage = R.string.ar_biometric_expired
+            authorizationExpired = true
             return false
         }
         biometricMessage = null
+        authorizationExpired = false
         passwordHost = host
         action = requested
         return true
     }
 
-    suspend fun create() {
-        val host = hostAuthorization?.invoke()
+    suspend fun create(host: BackupAuthorization?) {
+        checkRequest(host)
         if (manager.config.passwordProtectionEnabled) {
             refreshPasswordState()
+            checkRequest(host)
             if (status == ManualBackupPasswordState.NOT_CONFIGURED) {
                 resumeCreation = openPasswordAction(ManualPasswordAction.SET, host)
             }
@@ -133,9 +158,11 @@ private fun ManualBackupControlsContent(
         }
         val original = payload()
         try {
-            when (val result = manager.encode(original)) {
-                is ManualBackupResult.Success -> backupReady(result.value)
+            checkRequest(host)
+            when (val result = if (host == null) manager.encode(original) else manager.encode(original, host)) {
+                is ManualBackupResult.Success -> deliver(result.value, host, backupReady)
                 is ManualBackupResult.Failure -> {
+                    checkRequest(host)
                     if (result.error == ManualBackupError.SETUP_REQUIRED) {
                         resumeCreation = openPasswordAction(ManualPasswordAction.SET, host)
                     } else error = result.error
@@ -144,10 +171,13 @@ private fun ManualBackupControlsContent(
         } finally { original.fill(0) }
     }
 
-    suspend fun restore(password: CharArray? = null) {
+    suspend fun restore(host: BackupAuthorization?, password: CharArray? = null) {
+        checkRequest(host)
         val stored = pendingRestore ?: return
         restoreInUse = stored
-        val decoded = try { manager.decodeForRestore(stored, password) } finally {
+        val decoded = try {
+            if (host == null) manager.decodeForRestore(stored, password) else manager.decodeForRestore(stored, password, host)
+        } finally {
             restoreInUse = null
             if (pendingRestore !== stored) stored.fill(0)
         }
@@ -159,38 +189,21 @@ private fun ManualBackupControlsContent(
             is ManualBackupRestoreResult.Success -> {
                 action = null
                 clearRestore()
-                restoreDecoded(decoded.value)
+                passwordHost = null
+                deliver(decoded.value, host, restoreDecoded)
             }
             is ManualBackupRestoreResult.Failure -> {
+                checkRequest(host)
                 error = decoded.error
                 action = null
+                passwordHost = null
                 clearRestore()
             }
             is PasswordPrompt -> {
+                checkRequest(host)
                 passwordPrompt = decoded
                 action = ManualPasswordAction.RESTORE
             }
-        }
-    }
-
-    suspend fun withBackupAccess(block: suspend () -> Unit) {
-        try {
-            block()
-            return
-        } catch (_: IOException) {
-        } catch (_: SecurityException) {
-        } catch (_: ActivityNotFoundException) {
-        }
-        currentCoroutineContext().ensureActive()
-        error = ManualBackupError.STORAGE
-    }
-
-    fun runAction(block: suspend () -> Unit) {
-        if (busy || action != null) return
-        busy = true
-        error = null
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            try { withBackupAccess(block) } finally { busy = false }
         }
     }
 
@@ -204,22 +217,60 @@ private fun ManualBackupControlsContent(
         clearRestore()
     }
 
+    suspend fun withBackupAccess(block: suspend () -> Unit) {
+        try {
+            block()
+            return
+        } catch (_: BackupAuthorizationRevoked) {
+            checkRequest(null)
+            dismiss()
+            authorizationExpired = true
+            return
+        } catch (_: IOException) {
+        } catch (_: SecurityException) {
+        } catch (_: ActivityNotFoundException) {
+        }
+        checkRequest(null)
+        error = ManualBackupError.STORAGE
+    }
+
+    fun runAction(block: suspend (BackupAuthorization?) -> Unit) {
+        if (busy || action != null) return
+        val host = hostAuthorization?.invoke()
+        authorizationExpired = false
+        error = null
+        if (hostAuthorization != null && host == null) {
+            authorizationExpired = true
+            return
+        }
+        busy = true
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                withBackupAccess {
+                    checkRequest(host)
+                    block(host)
+                }
+            } finally { busy = false }
+        }
+    }
+
     val available = !busy && action == null
     Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(label(R.string.ar_manual_title), style = MaterialTheme.typography.titleMedium)
-        TextButton({ runAction { create() } }, enabled = available) { Text(label(R.string.ar_manual_create)) }
+        TextButton({ runAction { create(it) } }, enabled = available) { Text(label(R.string.ar_manual_create)) }
         TextButton({
-            runAction {
+            runAction { host ->
                 clearRestore()
                 try {
                     val stored = openBackup() ?: return@runAction
                     try {
-                        currentCoroutineContext().ensureActive()
+                        checkRequest(host)
                         pendingRestore = stored
+                        passwordHost = host
                     } finally {
                         if (pendingRestore !== stored) stored.fill(0)
                     }
-                    restore()
+                    restore(host)
                 } finally {
                     if (action != ManualPasswordAction.RESTORE) clearRestore()
                 }
@@ -253,14 +304,18 @@ private fun ManualBackupControlsContent(
                 val title = label(R.string.ar_biometric_verify)
                 val cancel = label(R.string.ar_dropbox_cancel)
                 BiometricResetAction(effective, {
-                    runAction {
+                    runAction { host ->
                         biometricMessage = null
-                        val host = hostAuthorization?.invoke()
-                        if (host == null) biometricMessage = R.string.ar_biometric_expired
-                        else when (val result = manager.authenticateBiometricReset(activity, biometricPolicy, host, title, cancel)) {
+                        if (host == null) return@runAction
+                        when (val result = manager.authenticateBiometricReset(activity, biometricPolicy, host, title, cancel)) {
                             is BiometricResetAuthentication.Verified -> {
-                                biometric = result.authorization
-                                action = ManualPasswordAction.CONFIRM_RESET
+                                var retained = false
+                                try {
+                                    checkRequest(host)
+                                    biometric = result.authorization
+                                    action = ManualPasswordAction.CONFIRM_RESET
+                                    retained = true
+                                } finally { if (!retained) result.authorization.close() }
                             }
                             else -> biometricMessage = result.message()
                         }
@@ -269,6 +324,8 @@ private fun ManualBackupControlsContent(
             }
         }
         if (action == null) error?.let { Text(label(it.manualResource()), color = MaterialTheme.colorScheme.error) }
+        if (action == null && authorizationExpired)
+            Text(label(R.string.ar_manual_authorization_expired), color = MaterialTheme.colorScheme.error)
         if (action == null) biometricMessage?.let { Text(label(it), color = MaterialTheme.colorScheme.error) }
     }
 
@@ -302,10 +359,10 @@ private fun ManualBackupControlsContent(
                     scope.launch(start = CoroutineStart.UNDISPATCHED) {
                         try {
                             withBackupAccess {
-                                if (requested == ManualPasswordAction.RESTORE) restore(next)
+                                val host = passwordHost
+                                if (requested == ManualPasswordAction.RESTORE) restore(host, next)
                                 else {
                                     val proof = biometric
-                                    val host = passwordHost
                                     val guarded = when {
                                         proof != null -> manager.resetPasswordWithBiometrics(next, confirmation, true, proof)
                                         host != null -> when (requested) {
@@ -322,7 +379,8 @@ private fun ManualBackupControlsContent(
                                         is AuthorizedBackupPasswordResult.Failure -> ManualBackupResult.Failure(guarded.error)
                                         AuthorizedBackupPasswordResult.AuthorizationRevoked -> {
                                             dismiss()
-                                            biometricMessage = R.string.ar_biometric_expired
+                                            if (proof != null) biometricMessage = R.string.ar_biometric_expired
+                                            else authorizationExpired = true
                                             return@withBackupAccess
                                         }
                                         null -> when (requested) {
@@ -337,7 +395,7 @@ private fun ManualBackupControlsContent(
                                             val resume = resumeCreation && requested == ManualPasswordAction.SET
                                             dismiss()
                                             status = ManualBackupPasswordState.CONFIGURED
-                                            if (resume) create()
+                                            if (resume) create(host)
                                         }
                                         is ManualBackupResult.Failure -> error = result.error
                                     }

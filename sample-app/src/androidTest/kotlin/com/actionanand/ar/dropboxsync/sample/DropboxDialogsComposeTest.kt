@@ -41,6 +41,7 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import org.junit.Assert.*
@@ -408,6 +409,85 @@ class DropboxDialogsComposeTest {
 
     @Test fun lightManualRecoveryCanRetryAndCancel() = recoverUnreadableManualPassword("en", dark = false)
 
+    @Test fun protectedManualControlsRetireDelayedRequestsAndHistoricalPassword() {
+        val labels = instrumentation.targetContext.localized("en")
+        val manager = ManualBackupPasswordManager(labels, ManualBackupPasswordConfig(
+            UUID.randomUUID().toString(), 4096, 2048,
+        ))
+        val password = "Synthetic-strong-42".toCharArray()
+        runBlocking { assertTrue(manager.setPassword(password, password) is ManualBackupResult.Success) }
+        password.fill('\u0000')
+        val coordinator = BackupAuthorizationCoordinator()
+        val host = AtomicReference<BackupAuthorization?>()
+        val payload = "Synthetic snapshot".encodeToByteArray()
+        val historical = PasswordEnvelope.encrypt(payload, charArrayOf('a'), 4096)
+        val snapshot = AtomicReference(CompletableDeferred<ByteArray>())
+        val selection = AtomicReference(CompletableDeferred<ByteArray>())
+        val snapshots = AtomicInteger()
+        val picks = AtomicInteger()
+        val writes = AtomicInteger()
+        val restores = AtomicInteger()
+        fun button(id: Int) = compose.onNodeWithText(labels.getString(id))
+        fun unlocked() { host.set(coordinator.authorize()) }
+        fun assertExpired() = awaitNode(hasText(labels.getString(SyncR.string.ar_manual_authorization_expired)))
+
+        ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
+            scenario.onActivity { activity -> activity.setContent { MaterialTheme {
+                ManualBackupControls(manager, activity, null, host::get,
+                    { snapshots.incrementAndGet(); snapshot.get().await() },
+                    { it.fill(0); writes.incrementAndGet() },
+                    { picks.incrementAndGet(); selection.get().await() },
+                    { assertArrayEquals(payload, it); it.fill(0); restores.incrementAndGet() },
+                    label = { labels.getString(it) })
+            } } }
+            val create = button(SyncR.string.ar_manual_create)
+            val open = button(SyncR.string.ar_manual_open)
+            awaitNode(hasText(labels.getString(SyncR.string.ar_manual_create)) and isEnabled())
+            create.performClick()
+            assertExpired()
+            assertEquals(0, snapshots.get())
+            unlocked()
+            create.performClick()
+            compose.waitUntil(20_000) { snapshots.get() == 1 }
+            coordinator.revoke()
+            unlocked()
+            val abandoned = payload.copyOf()
+            snapshot.get().complete(abandoned)
+            assertExpired()
+            assertEquals(0, writes.get())
+            assertTrue(abandoned.all { it == 0.toByte() })
+
+            open.performClick()
+            compose.waitUntil(20_000) { picks.get() == 1 }
+            coordinator.revoke()
+            unlocked()
+            val unread = historical.copyOf()
+            selection.get().complete(unread)
+            assertExpired()
+            compose.onNodeWithTag(passwordTag).assertDoesNotExist()
+            assertTrue(unread.all { it == 0.toByte() })
+
+            val retired = historical.copyOf()
+            selection.set(CompletableDeferred(retired))
+            open.performClick()
+            awaitNode(hasTestTag(passwordTag))
+            coordinator.revoke()
+            unlocked()
+            edit(passwordTag, "a")
+            save(labels).performClick()
+            assertExpired()
+            assertEquals(0, restores.get())
+            assertTrue(retired.all { it == 0.toByte() })
+
+            selection.set(CompletableDeferred(historical.copyOf()))
+            open.performClick()
+            awaitNode(hasTestTag(passwordTag))
+            edit(passwordTag, "a")
+            save(labels).performClick()
+            compose.waitUntil(20_000) { restores.get() == 1 }
+        }
+    }
+
     @Test fun darkManualRecoveryCanRetryAndCancel() = recoverUnreadableManualPassword("sa", dark = true)
 
     @Test fun tamilManualRecoveryCanRetryAndCancel() = recoverUnreadableManualPassword("ta", dark = false)
@@ -557,9 +637,16 @@ class DropboxDialogsComposeTest {
             val id = "schedule-${UUID.randomUUID()}"
             val labels = context.localized(language)
             val remote = SampleRemote(context, "$id-files")
+            val listing = AtomicReference<CompletableDeferred<Unit>?>()
+            val transport = object : BackupRemote by remote {
+                override suspend fun list(): List<BackupFile> {
+                    listing.get()?.await()
+                    return remote.list()
+                }
+            }
             val sync = DropboxSync.initialize(context,
                 DropboxSyncConfig("Schedule test", storageNamespace = id, managedDirectory = "/sample-notes",
-                    passwordProtectionEnabled = false), NotesAdapter(context, "$id-notes"), demonstrationRemote = remote)
+                    passwordProtectionEnabled = false), NotesAdapter(context, "$id-notes"), demonstrationRemote = transport)
             ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
                 lateinit var activity: NotesActivity
                 scenario.onActivity { activity = it }
@@ -578,10 +665,31 @@ class DropboxDialogsComposeTest {
                     assertDropdownMatchesControl("ar-dropbox-panel-mode")
                     instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
                     compose.onNodeWithTag("ar-dropbox-panel-mode-menu").assertDoesNotExist()
+                    if (language == "en" && !dark) {
+                        compose.onNodeWithTag("ar-dropbox-panel-mode").performClick()
+                        val release = CompletableDeferred<Unit>()
+                        listing.set(release)
+                        val check = async(kotlinx.coroutines.Dispatchers.Default) { sync.listBackups() }
+                        try {
+                            awaitNode(hasTestTag("ar-dropbox-panel-mode") and isNotEnabled())
+                            compose.onNodeWithTag("ar-dropbox-panel-mode-menu").assertDoesNotExist()
+                        } finally {
+                            release.complete(Unit)
+                            listing.set(null)
+                        }
+                        assertTrue(check.await() is SyncResult.Success)
+                        awaitNode(hasTestTag("ar-dropbox-panel-mode") and isEnabled())
+                        compose.onNodeWithTag("ar-dropbox-panel-mode-menu").assertDoesNotExist()
+                    }
                     compose.onNodeWithText(settings).performScrollTo().performClick()
                     compose.onNodeWithTag("ar-dropbox-mode").performScrollTo().performClick()
                     assertDropdownMatchesControl("ar-dropbox-mode")
                     compose.onNodeWithTag("ar-dropbox-mode-option-3").performScrollTo().performClick()
+                    compose.onNodeWithTag("ar-dropbox-weekday").performScrollTo().performClick()
+                    assertDropdownMatchesControl("ar-dropbox-weekday")
+                    compose.onNode(hasAnyAncestor(isPopup()) and isSelected()).assertIsDisplayed()
+                    instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                    compose.onNodeWithTag("ar-dropbox-weekday-menu").assertDoesNotExist()
                     compose.onNodeWithTag("ar-dropbox-schedule-time").performScrollTo().performClick()
                     awaitNode(hasText(labels.getString(SyncR.string.ar_dropbox_time)))
                     save(labels).performClick()
