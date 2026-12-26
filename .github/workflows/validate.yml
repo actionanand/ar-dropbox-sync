@@ -33,8 +33,19 @@ jobs:
       # before switching to the isolated Maven artifacts in the same checkout.
       - name: Clean sample before Maven artifact consumption
         run: bash gradlew :sample-app:clean -PconsumeLocal -Dmaven.repo.local="$RUNNER_TEMP/ar-m2" --stacktrace
+      # Packaging both variants after the full build can exhaust the reused 2 GiB daemon.
+      # Give each consumer variant a fresh, bounded CI-only heap and limit concurrent workers.
+      - name: Stop Gradle before isolated consumer builds
+        run: bash gradlew --stop
       - name: Validate sample against isolated Maven artifacts
-        run: bash gradlew :sample-app:assembleDebug :sample-app:assembleRelease -PconsumeLocal -Dmaven.repo.local="$RUNNER_TEMP/ar-m2" --no-build-cache --stacktrace
+        run: |
+          set -euo pipefail
+          for variant in assembleDebug assembleRelease; do
+            bash gradlew ":sample-app:$variant" -PconsumeLocal \
+              -Dmaven.repo.local="$RUNNER_TEMP/ar-m2" \
+              '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' \
+              --no-daemon --max-workers=2 --no-parallel --no-build-cache --stacktrace
+          done
 
   instrumentation:
     runs-on: ubuntu-latest
