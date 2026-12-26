@@ -5,6 +5,7 @@ import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.SystemClock
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import androidx.activity.compose.setContent
@@ -1118,16 +1119,20 @@ class DropboxDialogsComposeTest {
             }
             show()
             val originalWidth = openNetwork()
-            val y = instrumentation.targetContext.resources.displayMetrics.heightPixels / 2f
+            val screen = instrumentation.targetContext.resources.displayMetrics
+            val x = screen.widthPixels / 2f
+            val y = screen.heightPixels / 4f
             val down = SystemClock.uptimeMillis()
             for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
-                MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 5f, y, 0).also { event ->
+                MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0).also { event ->
+                    event.source = InputDevice.SOURCE_TOUCHSCREEN
                     try { assertTrue(instrumentation.uiAutomation.injectInputEvent(event, true)) }
                     finally { event.recycle() }
                 }
             }
-            awaitNode(hasTestTag("ar-dropbox-network") and isEnabled())
-            compose.onNodeWithTag("ar-dropbox-network-menu").assertDoesNotExist()
+            compose.waitUntil(20_000) {
+                compose.onAllNodesWithTag("ar-dropbox-network-menu").fetchSemanticsNodes().isEmpty()
+            }
             openNetwork()
             scenario.recreate()
             show()
