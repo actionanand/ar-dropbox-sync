@@ -1,5 +1,54 @@
 # Validation history
 
+## 1.6.0 compression regression comparison with published 1.5.0
+
+Compared the published Maven 1.5.0 binaries with the hash-verified 1.6.0 candidate from `4a31cf1695ed00abb70b2bff29dd3b5212f37765`. The same API 35 emulator, test app, saved synthetic password and original files were used for both versions. The trial used the public manual manager byte APIs in both versions and the new file APIs in 1.6.0. The compressed cases exercised omitted `compressionEnabled` and explicitly asserted its default is `true`. Production code, dependencies, formats and candidate binaries were unchanged.
+
+The fixtures contain 10,000 synthetic financial transactions, 100 saved places and 500 journeys, 48 distinct synthetic 384 × 640 JPEG receipts, and a 129 MiB mixed file consisting of 96 MiB of seeded incompressible bytes plus 33 MiB of the first three fixtures. They use no application or personal data.
+
+| Synthetic payload | Original bytes | Compressed encrypted bytes on all three paths | Reduction from original | Uncompressed encrypted bytes, both byte paths | Uncompressed encrypted bytes, 1.6.0 file |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Financial transactions | 1,526,550 | 154,661 | 89.869% | 1,526,607 | 1,526,643 |
+| Saved locations and journeys | 59,038 | 7,976 | 86.490% | 59,095 | 59,115 |
+| JPEG receipts | 6,133,196 | 6,121,499 | 0.191% | 6,133,253 | 6,133,353 |
+| Mixed 129 MiB | 135,266,304 | 128,144,519 | 5.265% | 135,266,361¹ | 135,268,429 |
+
+Each compressed output used ARDS v3 and had exactly the same size across all three paths. The uncompressed byte paths used ARDS v1. The uncompressed file path used the existing bounded-memory ARDS v2 record envelope. Its extra 20 to 2,068 bytes are framing and authentication overhead. Ciphertext hashes were excluded from the comparison because encryption uses random salts and nonces.
+
+¹ Both Android uncompressed byte writers ran out of memory on the 129 MiB input, even with a 576 MiB large heap. The exact Maven `sync-crypto` JVM binaries produced the stated 135,266,361-byte archives from the same input using their public byte API and a 1,536 MiB JVM heap. JVM encode took 2,234 ms for 1.5.0 and 2,149 ms for 1.6.0, with about 393 MiB of additional sampled Java heap in each run.
+
+### Runtime and space
+
+Elapsed time includes local source reads and saving the encrypted result. The file manager also performs private staging and verification during encoding. Heap is the peak observed Java-heap increase above the pre-operation sample. Temporary space is sampled library cache usage, excluding the original and exported files. These are single-run measurements, sampled every 8 ms. They do not measure native memory or exact allocation peaks.
+
+| Payload | 1.5.0 byte encode ms, compressed / uncompressed | 1.6.0 byte encode ms, compressed / uncompressed | 1.6.0 file encode ms, compressed / uncompressed | Sampled heap increase MiB, 1.6.0 byte → file, compressed / uncompressed | Temporary cache MiB, file, compressed / uncompressed |
+| --- | ---: | ---: | ---: | --- | ---: |
+| Financial transactions | 72,266² / 2,499 | 1,947 / 1,820 | 3,683 / 3,648 | 7.75 → 4.55 / 9.45 → 15.71 | 3.35 / 3.91 |
+| Saved locations and journeys | 2,247 / 1,935 | 1,824 / 1,840 | 3,617 / 3,597 | 4.65 → 6.13 / 2.62 → 4.57 | 0.07 / 0.11 |
+| JPEG receipts | 1,940 / 2,028 | 1,965 / 1,804 | 3,822 / 3,663 | 49.18 → 16.63 / 35.20 → 20.08 | 29.21 / 17.55 |
+| Mixed 129 MiB | 7,183 / Android OOM | 5,292 / Android OOM | 8,160 / 12,796 | 535.24 → 34.26 / Android OOM → 20.27 | 624.62 / 387.00 |
+
+Both byte writers recorded zero library-cache scratch across the successful cases. The 1.5.0 byte writer's sampled heap increases, compressed / uncompressed, were 7.69 / 12.45 MiB for transactions, 4.63 / 2.59 MiB for locations and journeys, 49.18 / 35.20 MiB for receipts, and 521.40 MiB for compressed mixed content.
+
+² The published compressed transaction encode took 2,081 ms on repeat and 2,016 ms in a preliminary pass. All runs produced 154,661 bytes. The first timed pass's 72,266 ms was an outlier with an unconfirmed cause.
+
+### Restore interoperability
+
+On Android, 40 of 48 cross-restore attempts matched the input SHA-256. All 36 smaller-payload combinations matched, including the published byte reader restoring candidate file archives and the candidate file reader restoring both versions' byte archives. The mixed file had four matching Android cross-restores. The candidate file reader restored both versions' large compressed byte archives in 3,244–4,261 ms with 22.1–31.0 MiB of additional sampled Java heap and 368.5–372.1 MiB of sampled cache. Both byte readers restored the candidate's large uncompressed ARDS v2 file in 13,873–13,995 ms.
+
+Six mixed-file Android byte reads reached the emulator's heap limit. Both exact Maven JVM readers restored all six large archive variants with the expected SHA-256, for 12 matches across the fallback matrix. The Android file reader returned `TOO_LARGE` for both large uncompressed ARDS v1 byte archives, preserving the existing 64 MiB stored ceiling for that legacy format.
+
+The smaller successful Android byte restores took 1,705–1,963 ms. File restores took 1,996–2,659 ms apart from one 78,743 ms compressed receipt restore. That case took 1,851 ms on repeat and returned the same payload hash. The cause of the first timing outlier is unconfirmed.
+
+| Payload | Original and restored SHA-256 |
+| --- | --- |
+| Financial transactions | `59d26986552deeb5d2b4163eb2394901ced10b5a1ed8a4453a61e96231467376` |
+| Saved locations and journeys | `2e69324672181b93e1fe8e0ca4c6ecf8442aea569c1cd54b98152ec17306bc91` |
+| JPEG receipts | `1d245643f3553da28e774ea425854b272056b904da5669a0af5c7031aae4f633` |
+| Mixed 129 MiB | `fdf116060fd61ca8afc527a2477906e173df3188b8a595470aa3cd93f123692d` |
+
+An initial byte restore received a five-byte input after Windows ADB stdin stopped at the legacy text EOF byte. Direct binary transfer with SHA-256 verification corrected the harness. The isolated raw data and fixture scripts are under `.gradle/compression-compare`.
+
 ## 1.6.0 final authorization, biometric lifecycle and dropdown pass
 
 Reviewed base `8473218dfed267bd028838a7d133ddf8e7ea1eb0`. Production source `4a31cf1695ed00abb70b2bff29dd3b5212f37765` on `feature/file-based-manual-backup`. This report is recorded separately from the artifact source.
