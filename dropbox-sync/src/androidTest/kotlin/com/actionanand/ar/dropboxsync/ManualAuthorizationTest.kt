@@ -2,6 +2,7 @@ package com.actionanand.ar.dropboxsync
 
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -158,6 +159,46 @@ class ManualAuthorizationTest {
         } finally {
             payload.fill(0)
             historical.fill(0)
+        }
+    }
+
+    @Test fun guardedDecodeWaitingForTheVaultRejectsAReplacementGeneration() = runBlocking {
+        assertTrue(manager.setPassword(old, old) is ManualBackupResult.Success)
+        val payload = "Synthetic protected restore".encodeToByteArray()
+        val stored = (manager.encode(payload) as ManualBackupResult.Success).value
+        val staged = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val writer = ManualBackupPasswordManager(context, config, {
+            staged.countDown()
+            assertTrue(release.await(20, SECONDS))
+        }, null)
+        val original = coordinator.authorize()
+        val mutation = async { writer.changePassword(old, next, next, original) }
+        // Let the credential writer hold the real vault mutex before entering decode on its IO dispatcher.
+        try {
+            kotlinx.coroutines.withContext(Dispatchers.IO) {
+                assertTrue(staged.await(20, SECONDS))
+                val reading = async(start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        manager.decodeForRestore(stored, null, original)
+                        false
+                    } catch (_: BackupAuthorizationRevoked) { true }
+                }
+                assertFalse(reading.isCompleted)
+                coordinator.revoke()
+                val replacement = coordinator.authorize()
+                release.countDown()
+                assertTrue(reading.await())
+                val decoded = manager.decodeForRestore(stored, null, replacement) as ManualBackupRestoreResult.Success
+                assertArrayEquals(payload, decoded.value)
+                decoded.value.fill(0)
+            }
+            assertEquals(AuthorizedBackupPasswordResult.AuthorizationRevoked, mutation.await())
+            assertStored(old)
+        } finally {
+            release.countDown()
+            payload.fill(0)
+            stored.fill(0)
         }
     }
 }

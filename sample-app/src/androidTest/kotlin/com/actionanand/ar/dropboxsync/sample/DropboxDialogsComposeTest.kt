@@ -1,9 +1,12 @@
 package com.actionanand.ar.dropboxsync.sample
 
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.os.SystemClock
 import android.view.KeyEvent
+import android.view.MotionEvent
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -1092,6 +1095,54 @@ class DropboxDialogsComposeTest {
             }
         }
         awaitNode(hasTestTag(passwordTag))
+    }
+
+    @Test fun scheduleDropdownDismissesOutsideAndRemeasuresAfterRecreation() {
+        val selected = BackupSchedule(frequency = BackupFrequency.WEEKLY, network = BackupNetwork.WIFI)
+        ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
+            fun show() = scenario.onActivity { activity ->
+                activity.setContent {
+                    val density = LocalDensity.current
+                    CompositionLocalProvider(LocalDensity provides Density(density.density, 1.35f)) {
+                        MaterialTheme { DropboxScheduleDialog(selected, {}, {}) }
+                    }
+                }
+            }
+            fun openNetwork(): Int {
+                val network = compose.onNodeWithTag("ar-dropbox-network")
+                network.performScrollTo().performClick()
+                assertDropdownMatchesControl("ar-dropbox-network")
+                compose.onNodeWithTag("ar-dropbox-network-option-${BackupNetwork.WIFI.ordinal}")
+                    .performScrollTo().assertIsSelected()
+                return network.fetchSemanticsNode().size.width
+            }
+            show()
+            val originalWidth = openNetwork()
+            val y = instrumentation.targetContext.resources.displayMetrics.heightPixels / 2f
+            val down = SystemClock.uptimeMillis()
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 5f, y, 0).also { event ->
+                    try { assertTrue(instrumentation.uiAutomation.injectInputEvent(event, true)) }
+                    finally { event.recycle() }
+                }
+            }
+            awaitNode(hasTestTag("ar-dropbox-network") and isEnabled())
+            compose.onNodeWithTag("ar-dropbox-network-menu").assertDoesNotExist()
+            openNetwork()
+            scenario.recreate()
+            show()
+            compose.onNodeWithTag("ar-dropbox-network-menu").assertDoesNotExist()
+            assertEquals(originalWidth, openNetwork())
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+            compose.waitUntil(20_000) {
+                var landscape = false
+                scenario.onActivity { landscape = it.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE }
+                landscape
+            }
+            show()
+            openNetwork()
+        }
     }
 
     private fun Context.localized(tag: String): Context =
