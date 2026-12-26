@@ -20,22 +20,24 @@ class PreparedManualBackup internal constructor(
     private val output: File,
     private val authorization: BackupAuthorization?,
 ) : AutoCloseable {
-    private var closed = false
+    private var closing = false
+    private var cleaned = false
     val sizeBytes: Long = output.length()
 
     @Synchronized
     fun <T> useFile(action: (File) -> T): T {
-        check(!closed)
+        check(!closing)
         authorization?.check()
         return action(output)
     }
 
     @Synchronized
     override fun close() {
-        if (closed) return
+        if (cleaned) return
+        closing = true
         Files.deleteIfExists(output.toPath())
         Files.deleteIfExists(output.parentFile!!.toPath())
-        closed = true
+        cleaned = true
     }
 }
 

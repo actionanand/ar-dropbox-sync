@@ -241,8 +241,12 @@ class ManualBackupPasswordManager internal constructor(
         processFile(authorization, inputProgress, progress) { files, check, output, _ ->
             val input = files.snapshot(source, config.maxDecodedBytes)
             val fingerprint = input.inputStream().use { DropboxContentHash.of(it, check) }
-            val saved = if (config.passwordProtectionEnabled)
-                locked { store.manualPassword() ?: fail(ManualBackupError.SETUP_REQUIRED) } else null
+            val saved = if (config.passwordProtectionEnabled) {
+                locked {
+                    check()
+                    store.manualPassword() ?: fail(ManualBackupError.SETUP_REQUIRED)
+                }
+            } else null
             try {
                 files.encode(input, output, saved)
                 progress(BackupPayloadStage.VALIDATING)
@@ -261,7 +265,7 @@ class ManualBackupPasswordManager internal constructor(
     suspend fun decodeFileForRestore(source: File, password: CharArray? = null, authorization: BackupAuthorization? = null,
         inputProgress: (copied: Long, total: Long) -> Unit = { _, _ -> },
         progress: (BackupPayloadStage) -> Unit = {}): ManualBackupFileResult =
-        processFile(authorization, inputProgress, progress) { files, _, output, readingVault ->
+        processFile(authorization, inputProgress, progress) { files, check, output, readingVault ->
             val input = files.snapshot(source, config.maxStoredBytes)
             val header = files.prefix(input)
             try {
@@ -269,7 +273,12 @@ class ManualBackupPasswordManager internal constructor(
                 if (encrypted) files.validateEncrypted(header, input.length())
                 val saved = if (encrypted && password == null) {
                     readingVault(true)
-                    locked { store.manualPassword() }.also { readingVault(false) }
+                    val secret = locked {
+                        check()
+                        store.manualPassword()
+                    }
+                    readingVault(false)
+                    secret
                 } else null
                 try {
                     val secret = password ?: saved
@@ -289,7 +298,7 @@ class ManualBackupPasswordManager internal constructor(
         var published = false
         var readingVault = false
         try {
-            return when (val result = operation { ensureActive ->
+            val result = operation { ensureActive ->
                 val check = { ensureActive(); authorization?.check(); Unit }
                 check()
                 val root = fileDirectory.canonicalFile
@@ -301,7 +310,10 @@ class ManualBackupPasswordManager internal constructor(
                 for (file in directory.listFiles().orEmpty()) if (file != output) Files.delete(file.toPath())
                 check()
                 PreparedManualBackup(output, authorization)
-            }) {
+            }
+            currentCoroutineContext().ensureActive()
+            authorization?.check()
+            return when (result) {
                 is ManualBackupResult.Success -> ManualBackupFileResult.Success(result.value).also { published = true }
                 is ManualBackupResult.Failure -> when {
                     result.error == ManualBackupError.PASSWORD_REQUIRED ->
@@ -370,6 +382,7 @@ class ManualBackupPasswordManager internal constructor(
                     check()
                 }
             }
+            currentCoroutineContext().ensureActive()
             authorization?.check()
             delivered = true
             return result
