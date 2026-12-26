@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.6.0 candidate
+
+- Prepare and restore offline manual backup files through `encodeFile` and `decodeFileForRestore`. Large record-based backups use bounded memory and verified private files. Allow temporary disk space for the snapshot, intermediate files and verified output.
+- Keep existing raw, ARGZ and ARDS v1–v3 backups readable. Compression remains enabled by default. The file API caps legacy ARDS v1 at 64 MiB of stored data because that decoder authenticates the whole array at once.
+- Bind guarded backup operations and historical-password retries to the original host authorization. Recheck that authorization when returning from I/O and before borrowing a prepared file. Retire a pending setup continuation when its original authorization expires, even if the password was saved successfully.
+- Restore historical files with their original password while keeping the current saved credential. Keep manual and Dropbox credentials separate.
+- Offer optional native biometric password reset for opted-in hosts. Proofs expire, are scoped to the current native request, and can authorize one accepted reset. Backgrounding or recreating the Activity closes an interrupted prompt.
+- Match schedule and network dropdown menus to their controls. Keep the selected option visible and prevent disabled controls from opening a menu.
+
 ## 1.5.0 candidate
 
 - Enable compression by default for new Dropbox and offline manual backups. Pass `compressionEnabled = false` to keep writing the earlier uncompressed formats. Existing backups remain readable.
