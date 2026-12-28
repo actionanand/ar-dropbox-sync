@@ -67,7 +67,7 @@ class ManualBackupFilesTest {
     }
 
     @Test fun legacyPasswordAndHistoricalRetriesDoNotReplaceSavedCredential() = runBlocking {
-        val manager = ManualBackupPasswordManager(context, options)
+        val manager = ManualBackupPasswordManager(context, options.withEncryptedRestoreRequired())
         val legacy = charArrayOf('z')
         val file = sources.newFile().apply { writeBytes(PasswordEnvelope.encrypt(payload, legacy, options.maxStoredBytes)) }
         assertEquals(ManualBackupFileResult.PasswordPrompt(ManualBackupRestoreResult.PasswordPrompt.MISSING_PASSWORD),
@@ -86,6 +86,58 @@ class ManualBackupFilesTest {
             manager.decodeFileForRestore(file, legacy))
         file.writeBytes(damaged.copyOf(18))
         assertEquals(ManualBackupFileResult.Failure(ManualBackupError.INVALID_BACKUP), manager.decodeFileForRestore(file))
+    }
+
+    @Test fun strictFileRestoreRejectsRenamedPlaintextAndAuthenticatesBothWriteModes() = runBlocking {
+        val input = sources.newFile("synthetic.bklt").apply { writeBytes(payload) }
+        val renamed = sources.newFile("renamed.bklt")
+        val parent = File(context.cacheDir, "ar-manual-files-${manualPasswordScope(context.packageName, namespace)}")
+        for (protect in listOf(false, true)) for (compress in listOf(false, true)) {
+            val writer = ManualBackupPasswordManager(context, options.copy(
+                passwordProtectionEnabled = protect, compressionEnabled = compress))
+            if (protect && writer.passwordState() == ManualBackupResult.Success(ManualBackupPasswordState.NOT_CONFIGURED))
+                assertTrue(writer.setPassword(old, old) is ManualBackupResult.Success)
+            val reader = ManualBackupPasswordManager(context, writer.config.withEncryptedRestoreRequired())
+            prepared(writer.encodeFile(input)).use { backup ->
+                backup.useFile { it.copyTo(renamed, overwrite = true) }
+            }
+            if (protect) {
+                prepared(reader.decodeFileForRestore(renamed, old)).use {
+                    assertArrayEquals(payload, it.useFile { decoded -> decoded.readBytes() })
+                }
+                renamed.writeBytes(renamed.readBytes().also { it[8] = 99 })
+                assertEquals(ManualBackupFileResult.Failure(ManualBackupError.UNSUPPORTED_FORMAT),
+                    reader.decodeFileForRestore(renamed))
+            } else {
+                prepared(writer.decodeFileForRestore(renamed)).use {
+                    assertArrayEquals(payload, it.useFile { decoded -> decoded.readBytes() })
+                }
+                assertEquals(ManualBackupFileResult.Failure(ManualBackupError.INVALID_BACKUP),
+                    reader.decodeFileForRestore(renamed))
+            }
+            assertFalse(parent.walkTopDown().any { it.name.startsWith("operation-") })
+        }
+        assertArrayEquals(payload, input.readBytes())
+    }
+
+    @Test fun strictManualRestoreStreamsALargeEncryptedFile() = runBlocking {
+        val size = 129L * 1024 * 1024
+        val manager = ManualBackupPasswordManager(context, options.copy(maxStoredBytes = size + 4096,
+            maxDecodedBytes = size).withEncryptedRestoreRequired())
+        assertTrue(manager.setPassword(old, old) is ManualBackupResult.Success)
+        val input = sources.newFile("large-synthetic.bklt")
+        val block = ByteArray(1024 * 1024) { (it xor (it ushr 11)).toByte() }
+        input.outputStream().use { stream -> repeat(129) { stream.write(block) } }
+        val expected = input.inputStream().use { DropboxContentHash.of(it) }
+        val archive = sources.newFile("large-encrypted.bklt")
+        prepared(manager.encodeFile(input)).use { prepared ->
+            prepared.useFile { it.copyTo(archive, overwrite = true) }
+        }
+        prepared(manager.decodeFileForRestore(archive)).use { restore ->
+            assertEquals(size, restore.sizeBytes)
+            assertEquals(expected, restore.useFile { file -> file.inputStream().use { DropboxContentHash.of(it) } })
+        }
+        assertTrue(operationDirectories().isEmpty())
     }
 
     @Test fun rejectedAndInterruptedInputsLeaveNoOutputAndKeepSourceIntact() = runBlocking {
@@ -125,22 +177,23 @@ class ManualBackupFilesTest {
     }
 
     @Test fun revocationDiscardsDecodedOutputAndTakesEffectBeforeBorrowing() = runBlocking {
-        val manager = ManualBackupPasswordManager(context, options)
-        val raw = sources.newFile().apply { writeBytes(payload) }
+        val manager = ManualBackupPasswordManager(context, options.withEncryptedRestoreRequired())
+        val sealed = PasswordEnvelope.encrypt(payload, old, options.maxStoredBytes)
+        val encrypted = sources.newFile().apply { writeBytes(sealed) }
         val coordinator = BackupAuthorizationCoordinator()
         val token = coordinator.authorize()
         assertEquals(ManualBackupFileResult.AuthorizationRevoked,
-            manager.decodeFileForRestore(raw, authorization = token) {
+            manager.decodeFileForRestore(encrypted, old, authorization = token) {
                 if (it == BackupPayloadStage.VALIDATING) coordinator.revoke()
             })
         val reopened = coordinator.authorize()
-        prepared(manager.decodeFileForRestore(raw, authorization = reopened)).use { output ->
+        prepared(manager.decodeFileForRestore(encrypted, old, authorization = reopened)).use { output ->
             coordinator.revoke()
             try {
                 output.useFile { fail("Revoked output was borrowed") }
                 fail("Expected a revoked authorization")
             } catch (_: IllegalStateException) {
-                assertArrayEquals(payload, raw.readBytes())
+                assertArrayEquals(sealed, encrypted.readBytes())
             }
         }
     }
@@ -177,7 +230,7 @@ class ManualBackupFilesTest {
     }
 
     @Test fun historicalRestoreResultsAreDiscardedWhenAuthorizationExpiresAtDelivery() = runBlocking {
-        val manager = ManualBackupPasswordManager(context, options)
+        val manager = ManualBackupPasswordManager(context, options.withEncryptedRestoreRequired())
         assertTrue(manager.setPassword(next, next) is ManualBackupResult.Success)
         val historical = PasswordEnvelope.encrypt(payload, old, options.maxStoredBytes)
         val encrypted = sources.newFile().apply { writeBytes(historical) }
@@ -209,11 +262,12 @@ class ManualBackupFilesTest {
     }
 
     @Test fun cancellationAtDeliveryDiscardsVerifiedOutput() = runBlocking {
-        val manager = ManualBackupPasswordManager(context, options)
-        val source = sources.newFile().apply { writeBytes(payload) }
+        val manager = ManualBackupPasswordManager(context, options.withEncryptedRestoreRequired())
+        val sealed = PasswordEnvelope.encrypt(payload, old, options.maxStoredBytes)
+        val source = sources.newFile().apply { writeBytes(sealed) }
         val dispatcher = DeliveryDispatcher()
         val result = async(dispatcher, start = CoroutineStart.UNDISPATCHED) {
-            manager.decodeFileForRestore(source, authorization = BackupAuthorizationCoordinator().authorize())
+            manager.decodeFileForRestore(source, old, authorization = BackupAuthorizationCoordinator().authorize())
         }
         val deliver = dispatcher.takeDelivery()
         val preparedBeforeDelivery = operationDirectories().singleOrNull()?.resolve("verified")?.isFile == true
@@ -223,11 +277,11 @@ class ManualBackupFilesTest {
         assertTrue(preparedBeforeDelivery)
         assertTrue(result.isCancelled)
         assertTrue(operationDirectories().isEmpty())
-        assertArrayEquals(payload, source.readBytes())
+        assertArrayEquals(sealed, source.readBytes())
     }
 
     @Test fun fileRestoreWaitingForTheVaultCannotBorrowReplacementAuthorization() = runBlocking {
-        val manager = ManualBackupPasswordManager(context, options)
+        val manager = ManualBackupPasswordManager(context, options.withEncryptedRestoreRequired())
         assertTrue(manager.setPassword(old, old) is ManualBackupResult.Success)
         val encrypted = sources.newFile().apply {
             writeBytes(PasswordEnvelope.encrypt(payload, old, options.maxStoredBytes))

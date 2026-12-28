@@ -77,7 +77,8 @@ class DropboxDialogsComposeTest {
         val files = remote.list()
         val sync = DropboxSync.initializeWithPasswordPolicy(context,
             DropboxSyncConfig("First restore", storageNamespace = namespace, managedDirectory = "/sample-notes",
-                passwordProtectionEnabled = true, initialSchedule = BackupSchedule(frequency = BackupFrequency.OFF)),
+                passwordProtectionEnabled = true, requireEncryptedRestore = true,
+                initialSchedule = BackupSchedule(frequency = BackupFrequency.OFF)),
             notes, policy, demonstrationRemote = remote)
         ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
             scenario.onActivity { activity -> activity.setContent { MaterialTheme {

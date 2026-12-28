@@ -21,6 +21,7 @@ Background transfer presentation, notification preferences and authorization use
 | `compressionEnabled` | True. New uploads use GZIP before encryption when a password is active. Use `false` for uncompressed writes. Restore detects the stored format. |
 | `maxDecodedBackupBytes` | Optional positive limit on original encoded bytes for writes and restores. When omitted, the compressed format uses the lesser of the stored limit and 1 GiB. ByteArray adapters also enforce their 64 MiB boundary. |
 | `passwordProtectionEnabled` | False. Set true for password setup and rotation. Previously configured password protection and explicit encrypted restore remain supported. |
+| `requireEncryptedRestore` | False. When true, Dropbox restore and comparison require authenticated ARDS backups. |
 | `defaultLanguage` | `DropboxLanguage.ENGLISH`; used only when the primary host locale is unsupported. |
 | `minimumPasswordLength` | Legacy optional minimum for new passwords, measured in UTF-16 code units. When a `PasswordPolicy` is supplied, both configurations apply. |
 | `initialSchedule` | Manual, 03:00 local time, Sunday, and any Android-validated default network. Alternatives include metered only, unmetered only, and Wi-Fi only. Saved user choices take precedence on subsequent starts. |
@@ -28,6 +29,34 @@ Background transfer presentation, notification preferences and authorization use
 | `legacy` | Optional `LegacyStorageMapping` passed to initialization for in-place migration. |
 | `demonstrationRemote` | Optional injected transport, isolated from live credentials and scope. Intended for testing and demonstration. |
 | Adapter and UI | Required host data adapter, optional Compose with host theme, string resolver and callbacks. |
+
+## Encrypted-only restores
+
+Version 1.6.1 adds `requireEncryptedRestore` to `DropboxSyncConfig` and `ManualBackupPasswordConfig`. Enable the policy per dataset. The restore decoder checks the contents, authenticates supported ARDS v1–v3 envelopes and validates the decoded payload before a Dropbox adapter applies it. Manual Backup returns verified bytes or a private file for the host to validate and review. A filename or extension carries no authentication information.
+
+| New write protection | Restore policy | Behavior |
+| --- | --- | --- |
+| Off | Default | New backups can be unencrypted. Restore can read supported raw, ARGZ and encrypted ARDS input. |
+| On | Default | New backups require a password. Restore can also read supported raw and ARGZ input. |
+| Off | Encrypted-only | The setting allows unencrypted writes. A strict consumer can only restore authenticated ARDS backups. |
+| On | Encrypted-only | New backups require a password and restores require authenticated ARDS. |
+
+Compression defaults to `true` in both modes. Strict restores accept both compressed and uncompressed ARDS, including older backups that still need their original password. For Dropbox, the policy also applies to the remote head during sync comparison. A plaintext head returns `INVALID_BACKUP`. Existing upload verification and the reviewed password-reset workflow can still recognize legacy backups for their original purposes.
+
+An existing consumer such as LocalTell can omit the option. A strict consumer such as CardNest can enable write protection and strict restore together.
+
+```kotlin
+val compatibleDropbox = DropboxSyncConfig("LocalTell", passwordProtectionEnabled = true)
+val strictDropbox = DropboxSyncConfig(
+    "CardNest",
+    passwordProtectionEnabled = true,
+    requireEncryptedRestore = true,
+)
+```
+
+To change the policy on an existing configuration, call `withEncryptedRestoreRequired(true)`. Its `copy()` method retains the chosen policy. Java consumers can construct the configuration using their existing constructor and call the same method with an explicit boolean.
+
+See the [manual configuration example](MANUAL-BACKUPS.md#encrypted-only-restore) and the [file-backed limits](FILE-BACKUPS.md).
 
 The installed package, App Key and namespace identify the saved authorization. The managed directory identifies the dataset for passwords, schedules and the sync journal. Filename changes preserve these records. Pass `previousNames = PreviousBackupNaming(oldPrefix, oldExtension)` when renaming a dataset so old files remain visible to comparison and restore. Keep that mapping until the old naming convention is retired. When upgrading from the original filename-scoped storage, the first operation imports the prior scope. Supply the same mapping if the upgrade and rename happen together. Changing the directory selects a separate dataset and keeps authorization. Obsolete workers cannot run under the replacement work identifier.
 

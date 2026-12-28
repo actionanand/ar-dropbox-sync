@@ -14,18 +14,72 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** Creating a manager opts this application dataset into manual password persistence. */
-data class ManualBackupPasswordConfig(
+@ConsistentCopyVisibility
+data class ManualBackupPasswordConfig private constructor(
     val datasetNamespace: String,
     val maxStoredBytes: Long,
     val maxDecodedBytes: Long,
-    val passwordProtectionEnabled: Boolean = true,
-    val compressionEnabled: Boolean = true,
-    val passwordPolicy: PasswordPolicy = PasswordPolicy(),
-    val weakPasswordTerms: Set<String> = emptySet(),
+    val passwordProtectionEnabled: Boolean,
+    val compressionEnabled: Boolean,
+    val passwordPolicy: PasswordPolicy,
+    val weakPasswordTerms: Set<String>,
+    /** Accept only authenticated ARDS restores. Independent of the write protection option. */
+    val requireEncryptedRestore: Boolean,
 ) {
+    // Keep the published constructor available to both Kotlin and Java callers.
+    constructor(
+        datasetNamespace: String,
+        maxStoredBytes: Long,
+        maxDecodedBytes: Long,
+        passwordProtectionEnabled: Boolean = true,
+        compressionEnabled: Boolean = true,
+        passwordPolicy: PasswordPolicy = PasswordPolicy(),
+        weakPasswordTerms: Set<String> = emptySet(),
+    ) : this(
+        datasetNamespace, maxStoredBytes, maxDecodedBytes, passwordProtectionEnabled, compressionEnabled,
+        passwordPolicy, weakPasswordTerms,
+        requireEncryptedRestore = false,
+    )
+
+    /** Copy the existing settings while keeping the restore policy. */
+    fun copy(
+        datasetNamespace: String = this.datasetNamespace,
+        maxStoredBytes: Long = this.maxStoredBytes,
+        maxDecodedBytes: Long = this.maxDecodedBytes,
+        passwordProtectionEnabled: Boolean = this.passwordProtectionEnabled,
+        compressionEnabled: Boolean = this.compressionEnabled,
+        passwordPolicy: PasswordPolicy = this.passwordPolicy,
+        weakPasswordTerms: Set<String> = this.weakPasswordTerms,
+    ): ManualBackupPasswordConfig = copy(
+        datasetNamespace, maxStoredBytes, maxDecodedBytes, passwordProtectionEnabled, compressionEnabled,
+        passwordPolicy, weakPasswordTerms,
+        requireEncryptedRestore = requireEncryptedRestore,
+    )
+
+    /** Return these settings with the supplied restore policy. */
+    fun withEncryptedRestoreRequired(required: Boolean = true): ManualBackupPasswordConfig =
+        copy(requireEncryptedRestore = required)
+
     init {
         require(datasetNamespace.matches(Regex("[A-Za-z0-9_-]{1,64}")))
         require(maxStoredBytes > 0 && maxDecodedBytes > 0)
+    }
+
+    companion object {
+        /** Create settings with an explicit restore policy. */
+        operator fun invoke(
+            datasetNamespace: String,
+            maxStoredBytes: Long,
+            maxDecodedBytes: Long,
+            passwordProtectionEnabled: Boolean = true,
+            compressionEnabled: Boolean = true,
+            passwordPolicy: PasswordPolicy = PasswordPolicy(),
+            weakPasswordTerms: Set<String> = emptySet(),
+            requireEncryptedRestore: Boolean,
+        ): ManualBackupPasswordConfig = ManualBackupPasswordConfig(
+            datasetNamespace, maxStoredBytes, maxDecodedBytes, passwordProtectionEnabled, compressionEnabled,
+            passwordPolicy, weakPasswordTerms, requireEncryptedRestore,
+        )
     }
 }
 
@@ -203,7 +257,7 @@ class ManualBackupPasswordManager internal constructor(
             }
         }
 
-    /** An explicit password is used only for this call. Plaintext and ARGZ never open the vault. */
+    /** An explicit password is used only for this call. Unencrypted input never opens the vault. */
     suspend fun decode(stored: ByteArray, password: CharArray? = null): ManualBackupResult<ByteArray> =
         decodePayload(stored, password) {}
 
@@ -269,7 +323,7 @@ class ManualBackupPasswordManager internal constructor(
             val input = files.snapshot(source, config.maxStoredBytes)
             val header = files.prefix(input)
             try {
-                val encrypted = PasswordEnvelope.recognizes(header)
+                val encrypted = isEncryptedRestore(header)
                 if (encrypted) files.validateEncrypted(header, input.length())
                 val saved = if (encrypted && password == null) {
                     readingVault(true)
@@ -341,7 +395,7 @@ class ManualBackupPasswordManager internal constructor(
     ): ManualBackupResult<ByteArray> = bytePayload(authorization) { check ->
         if (stored.size.toLong() > config.maxStoredBytes) fail(ManualBackupError.TOO_LARGE)
         when {
-            PasswordEnvelope.recognizes(stored) -> {
+            isEncryptedRestore(stored) -> {
                 PasswordEnvelope.validateStructure(stored, stored.size.toLong(),
                     config.maxStoredBytes, config.maxDecodedBytes)
                 fun decodeWith(secret: CharArray?) = PasswordEnvelope.decrypt(stored,
@@ -366,6 +420,11 @@ class ManualBackupPasswordManager internal constructor(
             }
         }
     }
+
+    private fun isEncryptedRestore(prefix: ByteArray): Boolean =
+        PasswordEnvelope.recognizes(prefix).also { encrypted ->
+            if (!encrypted && config.requireEncryptedRestore) fail(ManualBackupError.INVALID_BACKUP)
+        }
 
     private suspend fun bytePayload(
         authorization: BackupAuthorization?,

@@ -202,6 +202,39 @@ class ManualBackupPasswordManagerTest {
         }
     }
 
+    @Test fun strictByteAndAuthorizedRestoreRejectPlaintextAndPreserveHistoricalCredentials() = runBlocking {
+        val reader = open(config.withEncryptedRestoreRequired())
+        val legacyPassword = charArrayOf('z')
+        success(reader.setPassword(next, next))
+        val oldProtected = PasswordEnvelope.encrypt(payload, legacyPassword, config.maxStoredBytes)
+        val newerProtected = success(reader.encode(payload))
+        val coordinator = BackupAuthorizationCoordinator()
+        val grant = coordinator.authorize()
+        for (protect in listOf(false, true)) for (compress in listOf(false, true)) {
+            val options = config.copy(passwordProtectionEnabled = protect, compressionEnabled = compress)
+            val stored = success(open(options).encode(payload))
+            val strict = open(options.withEncryptedRestoreRequired())
+            if (protect) {
+                assertArrayEquals(payload, restored(strict.decodeForRestore(stored, null, grant)))
+            } else {
+                assertArrayEquals(payload, restored(open(options).decodeForRestore(stored)))
+                assertEquals(ManualBackupRestoreResult.Failure(ManualBackupError.INVALID_BACKUP),
+                    strict.decodeForRestore(stored, null, grant))
+                failure(ManualBackupError.INVALID_BACKUP, strict.decode(stored, old))
+            }
+        }
+        assertEquals(PasswordPrompt.INCORRECT_PASSWORD_OR_TAMPERED, reader.decodeForRestore(oldProtected, null, grant))
+        assertArrayEquals(payload, restored(reader.decodeForRestore(oldProtected, legacyPassword, grant)))
+        assertArrayEquals(payload, restored(reader.decodeForRestore(newerProtected, null, grant)))
+        assertArrayEquals(payload, PasswordEnvelope.decrypt(success(reader.encode(payload)), next, config.maxStoredBytes))
+        assertEquals(ManualBackupRestoreResult.Failure(ManualBackupError.INVALID_BACKUP),
+            reader.decodeForRestore(newerProtected.copyOf(newerProtected.size - 1)))
+        assertEquals(ManualBackupRestoreResult.Failure(ManualBackupError.UNSUPPORTED_FORMAT),
+            reader.decodeForRestore(newerProtected.copyOf().also { it[8] = 99 }))
+        assertEquals(PasswordPrompt.INCORRECT_PASSWORD_OR_TAMPERED,
+            reader.decodeForRestore(newerProtected.copyOf().also { it[it.lastIndex] = (it.last().toInt() xor 1).toByte() }))
+    }
+
     @Test fun omittedCompressionWritesCompressedManualBackups() = runBlocking {
         val options = ManualBackupPasswordConfig(namespace, config.maxStoredBytes, config.maxDecodedBytes)
         val manager = open(options)

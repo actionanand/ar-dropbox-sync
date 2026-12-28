@@ -342,7 +342,8 @@ class BackupEngine<T : Any>(
     }
 
     private suspend fun recognizedResetBackup(file: BackupFile): Boolean = try {
-        decode(file, null)
+        // Reset eligibility validates the format and ownership without restoring host data.
+        decode(file, null, requireEncrypted = false)
         true
     } catch (error: SyncException) {
         when (error.error) {
@@ -449,11 +450,11 @@ class BackupEngine<T : Any>(
 
     /** Look up an owned password only for an encrypted, verified file and clear it after decoding. */
     suspend fun previewWithSavedPassword(file: BackupFile, readPassword: () -> CharArray?): PreparedRestore<T> =
-        prepareRestore(file) { decode(file, null, readPassword) }
+        prepareRestore(file) { decode(file, null, readPassword = readPassword) }
 
     /** Prepare a comparison review only while the compared file remains the reviewable head. */
     suspend fun previewCurrent(file: BackupFile, readPassword: () -> CharArray?): PreparedRestore<T> =
-        prepareRestore(file, requireCurrent = true) { decode(file, null, readPassword) }
+        prepareRestore(file, requireCurrent = true) { decode(file, null, readPassword = readPassword) }
 
     /** A temporary password can authenticate the compared head without changing saved credentials. */
     suspend fun previewCurrent(file: BackupFile, password: CharArray): PreparedRestore<T> =
@@ -623,7 +624,9 @@ class BackupEngine<T : Any>(
         commitPassword: (() -> Unit)?,
     ): SyncError? {
         checkpoint(SyncStage.VERIFYING)
-        if (fingerprint(decode(file, password)) != pending.fingerprint) fail(SyncError.INVALID_BACKUP)
+        // Verify the exact upload even when write protection and restore policy differ.
+        if (fingerprint(decode(file, password, requireEncrypted = false)) != pending.fingerprint)
+            fail(SyncError.INVALID_BACKUP)
         val files = list()
         if (file !in files) fail(SyncError.REMOTE_CHANGED)
         val replaced = pending.previous.singleOrNull { it.path.equals(pending.path, ignoreCase = true) }
@@ -752,23 +755,28 @@ class BackupEngine<T : Any>(
         }
     }
 
-    private suspend fun decode(file: BackupFile, password: CharArray?, readPassword: (() -> CharArray?)? = null): T {
+    private suspend fun decode(
+        file: BackupFile,
+        password: CharArray?,
+        requireEncrypted: Boolean = config.requireEncryptedRestore,
+        readPassword: (() -> CharArray?)? = null,
+    ): T {
         var owned: CharArray? = null
         return try {
             if (adapter is FileBackupDataAdapter<T>) withVerifiedFile(file) { source ->
-                if (readPassword != null && encryptedPrefix(source)) {
+                if (requireEncrypted || (readPassword != null && encryptedPrefix(source))) {
                     val header = filePrefix(source, 45)
-                    validateRestoreEnvelope(header, source.length())
-                    owned = readPassword()
+                    checkRestoreEnvelope(header, source.length(), requireEncrypted)
+                    if (readPassword != null) owned = readPassword()
                 }
-                readDecodedFile(source, owned ?: password)
+                readDecodedFile(source, owned ?: password, requireEncrypted)
             } else {
                 val bytes = readVerified(file)
-                if (readPassword != null && arrayEncrypted(bytes)) {
-                    validateRestoreEnvelope(bytes, bytes.size.toLong())
-                    owned = readPassword()
+                if (requireEncrypted || (readPassword != null && arrayEncrypted(bytes))) {
+                    checkRestoreEnvelope(bytes, bytes.size.toLong(), requireEncrypted)
+                    if (readPassword != null) owned = readPassword()
                 }
-                readDecodedArray(bytes, owned ?: password)
+                readDecodedArray(bytes, owned ?: password, requireEncrypted)
             }
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
@@ -781,16 +789,20 @@ class BackupEngine<T : Any>(
         }
     }
 
-    private fun validateRestoreEnvelope(prefix: ByteArray, size: Long) {
-        if (PasswordEnvelope.recognizes(prefix)) compression {
+    private fun checkRestoreEnvelope(prefix: ByteArray, size: Long, requireEncrypted: Boolean) {
+        if (!PasswordEnvelope.recognizes(prefix)) {
+            if (requireEncrypted) fail(SyncError.INVALID_BACKUP)
+            return
+        }
+        compression {
             PasswordEnvelope.validateStructure(prefix, size, config.effectiveMaxBackupBytes, decodedLimit(false))
         }
     }
 
-    private suspend fun readDecodedArray(bytes: ByteArray, password: CharArray?): T {
+    private suspend fun readDecodedArray(bytes: ByteArray, password: CharArray?, requireEncrypted: Boolean = false): T {
         val checkpoint = payloadCheckpoint()
         val decoded = when {
-            StreamingEnvelope.recognizesCompressed(bytes) -> {
+            requireEncrypted || StreamingEnvelope.recognizesCompressed(bytes) -> {
                 if (password == null) fail(SyncError.PASSWORD_REQUIRED)
                 compression { PasswordEnvelope.decrypt(bytes, password, bytes.size.toLong(), decodedLimit(true), checkpoint) }
             }
@@ -801,7 +813,7 @@ class BackupEngine<T : Any>(
         return validated(adapter.decode(decoded))
     }
 
-    private suspend fun readDecodedFile(source: File, password: CharArray?): T {
+    private suspend fun readDecodedFile(source: File, password: CharArray?, requireEncrypted: Boolean = false): T {
         val fileAdapter = adapter as? FileBackupDataAdapter<T> ?: fail(SyncError.CAPACITY_OR_ADAPTER)
         val header = prefix(source)
         if (BackupCompression.recognizes(header) || StreamingEnvelope.recognizesCompressed(header)) {
@@ -825,19 +837,29 @@ class BackupEngine<T : Any>(
                 validated(fileAdapter.decodeFrom(plaintext))
             }
         }
-        val streaming = (protection as? StreamingBackupProtection)?.takeIf { it.isStreaming(source) }
-        if (streaming == null) {
-            decodeFileEnvelope(source, password)
+        val strictStreaming = requireEncrypted && StreamingEnvelope.recognizes(header)
+        val streaming = (protection as? StreamingBackupProtection)?.takeIf { !requireEncrypted && it.isStreaming(source) }
+        if (!strictStreaming && streaming == null) {
+            decodeFileEnvelope(source, password, requireEncrypted)
             validateDecodedSize(source.length())
             return validated(fileAdapter.decodeFrom(source))
         }
         if (password == null) fail(SyncError.PASSWORD_REQUIRED)
         val transport = remote as? FileBackupRemote ?: fail(SyncError.CAPACITY_OR_ADAPTER)
-        val coroutine = currentCoroutineContext()
+        val checkpoint = payloadCheckpoint()
         return withTemporary(transport) { plaintext ->
-            streaming.decryptFile(source, plaintext, password, config.effectiveMaxBackupBytes) {
-                coroutine.ensureActive()
-                active()
+            if (strictStreaming) {
+                if (source.length() > (plaintext.parentFile?.usableSpace ?: 0L)) fail(SyncError.STORAGE)
+                compression {
+                    source.inputStream().use { input ->
+                        plaintext.outputStream().use { output ->
+                            StreamingEnvelope.decrypt(input, source.length(), output, password,
+                                config.effectiveMaxBackupBytes, checkpoint)
+                        }
+                    }
+                }
+            } else {
+                checkNotNull(streaming).decryptFile(source, plaintext, password, config.effectiveMaxBackupBytes, checkpoint)
             }
             validateDecodedSize(plaintext.length())
             validated(fileAdapter.decodeFrom(plaintext))
@@ -852,11 +874,15 @@ class BackupEngine<T : Any>(
         }
     }
 
-    private fun decodeFileEnvelope(source: java.io.File, password: CharArray?) {
-        if (!encryptedPrefix(source)) return
+    private suspend fun decodeFileEnvelope(source: File, password: CharArray?, requireEncrypted: Boolean) {
+        if (!requireEncrypted && !encryptedPrefix(source)) return
         if (password == null) fail(SyncError.PASSWORD_REQUIRED)
         validateArraySize(source.length())
-        val plaintext = protection.decode(source.readBytes(), password)
+        val stored = source.readBytes()
+        val plaintext = if (requireEncrypted) {
+            val checkpoint = payloadCheckpoint()
+            compression { PasswordEnvelope.decrypt(stored, password, source.length(), decodedLimit(true), checkpoint) }
+        } else protection.decode(stored, password)
         try {
             source.writeBytes(plaintext)
         } finally {

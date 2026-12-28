@@ -1,6 +1,8 @@
-# File-based manual backups in 1.6.0
+# File-based manual backups
 
 Use `ManualBackupPasswordManager.encodeFile` to prepare an offline export and `decodeFileForRestore` to verify and unpack a selected file. Both suspend functions take an app-readable, caller-owned local file and use the same configuration and Keystore-backed manual credential as the byte-array API. Password protection and compression default to on. Continue using your app's payload schema and file extension.
+
+To require authenticated archives, set `ManualBackupPasswordConfig.requireEncryptedRestore` to `true`. The file API verifies ARDS framing and authenticates the file before providing a prepared handle. It rejects raw and unencrypted ARGZ input with `INVALID_BACKUP` and cleans up private staging. Historical encrypted archives still accept their original password through the existing retry flow. [Manual backup policy](MANUAL-BACKUPS.md#encrypted-only-restore)
 
 Choose separate `maxDecodedBytes` and `maxStoredBytes` limits, and allow space for envelope and compression overhead. Private cache may temporarily hold a source snapshot, compression frame, output and validation scratch files. Pick limits that fit the supported devices. The host should finish writing the source snapshot before handing it to the library. The library checks for detectable changes while staging the source, rejects unsafe paths and never modifies the caller's file.
 

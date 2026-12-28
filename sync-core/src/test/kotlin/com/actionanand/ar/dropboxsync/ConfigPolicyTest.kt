@@ -21,6 +21,21 @@ class ConfigPolicyTest {
         assertEquals(BackupFrequency.MANUAL, config.initialSchedule.frequency)
     }
 
+    @Test fun restorePolicyIsIndependentAndRetainedByThePublishedCopyShape() {
+        val existing = DropboxSyncConfig("Example")
+        val strict = DropboxSyncConfig("Example", requireEncryptedRestore = true)
+        assertFalse(existing.requireEncryptedRestore)
+        assertFalse(strict.passwordProtectionEnabled)
+        assertTrue(strict.compressionEnabled)
+        assertNotEquals(existing, strict)
+        assertTrue(strict.copy(retentionCount = 3).requireEncryptedRestore)
+        assertEquals(existing, strict.withEncryptedRestoreRequired(false))
+        val construct = ::DropboxSyncConfig
+        assertEquals(existing, construct("Example", "", null, true, null, "Backup", "backup", null, true,
+            null, false, BackupSchedule(), "default", null, "Example", DropboxLanguage.ENGLISH,
+            RetentionScope.OWNED_ONLY, true, null))
+    }
+
     @Test fun directKeyControlsRedirectAndExplicitOptions() {
         val config = DropboxSyncConfig("Example", "abcdefghijklmno", enabled = false,
             retentionEnabled = false, maxBackupBytes = 1024L, storageNamespace = "another")

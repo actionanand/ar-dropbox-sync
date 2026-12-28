@@ -23,13 +23,76 @@ class LargeBackupTest {
             compressed = true, decodedLimit = largeSize).sync(password).uploaded)
         assertTrue(uploaded.size < 8L * 1024 * 1024)
         adapter.value = 0
-        val restored = engine(adapter, remote, 8L * 1024 * 1024, journal = journal, decodedLimit = largeSize)
+        val restored = engine(adapter, remote, 8L * 1024 * 1024, journal = journal, decodedLimit = largeSize,
+            encryptedOnly = true)
         val saved = password.copyOf()
         val preview = restored.previewWithSavedPassword(uploaded) { saved }
         assertTrue(saved.all { it == '\u0000' })
         assertTrue(restored.restore(preview, RestoreMode.REPLACE).changed)
         assertEquals(largeSize, adapter.value)
         assertTrue(directory.root.listFiles().orEmpty().none { it.name.endsWith(".work") })
+    }
+
+    @Test fun encryptedOnlyFileReviewsAuthenticateFormatsAndCleanUpAfterFailure() = runBlocking {
+        val adapter = FileAdapter(0)
+        val remote = Remote(directory.root)
+        val strict = engine(adapter, remote, encryptedOnly = true)
+        val value = ByteArray(100) { it.toByte() }
+        val password = charArrayOf('z')
+        val fixture = directory.newFile()
+        var sequence = 0
+        suspend fun seed(bytes: ByteArray): BackupFile =
+            remote.uploadNew("/Backup-fixture-${++sequence}.backup", fixture.apply { writeBytes(bytes) })
+        fun noScratch() = assertTrue(directory.root.listFiles().orEmpty().none { it.name.endsWith(".work") })
+        fun beforeDecode() = assertEquals(0, adapter.decodeCalls)
+        for (stored in listOf(value, BackupCompression.compress(value, 4096))) {
+            val input = seed(stored)
+            assertEquals(SyncError.INVALID_BACKUP, assertFailsWith<SyncException> {
+                strict.previewWithSavedPassword(input) { error("Unexpected vault access") }
+            }.error)
+            beforeDecode()
+            noScratch()
+            engine(adapter, remote).preview(input, null)
+            adapter.decodeCalls = 0
+        }
+
+        val segmented = java.io.ByteArrayOutputStream().apply {
+            StreamingEnvelope.encrypt(value.inputStream(), value.size.toLong(), this, password, 4096)
+        }.toByteArray()
+        val compressed = PasswordEnvelope.encrypt(value, password, 4096, compressionEnabled = true)
+        for (stored in listOf(PasswordEnvelope.encrypt(value, password, 4096), segmented, compressed)) {
+            val input = seed(stored)
+            val rejected = listOf(
+                stored.copyOf(12) to SyncError.INVALID_BACKUP,
+                stored.copyOf().also { it[8] = 99 } to SyncError.UNSUPPORTED_ENCRYPTION,
+                stored.copyOf().also { it[it.lastIndex] = (it.last().toInt() xor 1).toByte() } to
+                    SyncError.INCORRECT_PASSWORD_OR_TAMPERED,
+            )
+            for ((bytes, error) in rejected) {
+                assertEquals(error, assertFailsWith<SyncException> { strict.preview(seed(bytes), password) }.error)
+                beforeDecode()
+                noScratch()
+            }
+            assertEquals(SyncError.INCORRECT_PASSWORD_OR_TAMPERED, assertFailsWith<SyncException> {
+                strict.preview(input, charArrayOf('a'))
+            }.error)
+            beforeDecode()
+            noScratch()
+            val cancelling = engine(adapter, remote, encryptedOnly = true, active = {
+                if (directory.root.listFiles().orEmpty().count { it.name.endsWith(".work") } >= 2)
+                    throw kotlinx.coroutines.CancellationException("Abort before host decode")
+            })
+            if (stored[8] != 1.toByte()) {
+                assertFailsWith<kotlinx.coroutines.CancellationException> { cancelling.preview(input, password) }
+                beforeDecode()
+                noScratch()
+            }
+            val review = strict.preview(input, password)
+            strict.restore(review, RestoreMode.REPLACE)
+            assertEquals(value.size.toLong(), adapter.value)
+            adapter.decodeCalls = 0
+            noScratch()
+        }
     }
 
     @Test fun preparedCompressedUploadResumesWithoutChangingItsBytes() = runBlocking {
@@ -242,10 +305,12 @@ class LargeBackupTest {
         requireProtection: Boolean = false,
         compressed: Boolean = false,
         decodedLimit: Long? = null,
+        encryptedOnly: Boolean = false,
         active: () -> Unit = {},
     ) = BackupEngine(
         DropboxSyncConfig("Sample", maxBackupBytes = limit, passwordProtectionEnabled = requireProtection,
-            compressionEnabled = compressed, maxDecodedBackupBytes = decodedLimit),
+            compressionEnabled = compressed, maxDecodedBackupBytes = decodedLimit,
+            requireEncryptedRestore = encryptedOnly),
         adapter, remote, journal, protection, active,
     )
 
@@ -257,6 +322,7 @@ class LargeBackupTest {
 
     private class FileAdapter(var value: Long, private val verifyBytes: Boolean = false) : FileBackupDataAdapter<Long> {
         private val pattern = ByteArray(64 * 1024) { (it * 37 + it / 256).toByte() }
+        var decodeCalls = 0
         override suspend fun snapshot() = value
         override suspend fun encodeTo(data: Long, destination: File) {
             if (!verifyBytes) {
@@ -266,6 +332,7 @@ class LargeBackupTest {
             destination.outputStream().use { output -> repeat((data / pattern.size).toInt()) { output.write(pattern) } }
         }
         override suspend fun decodeFrom(source: File): Long {
+            decodeCalls++
             if (verifyBytes) java.io.DataInputStream(source.inputStream()).use { input ->
                 val buffer = ByteArray(pattern.size)
                 repeat((source.length() / pattern.size).toInt()) {

@@ -10,6 +10,8 @@ ARDS v1 readers retain the 64 MiB protected-file boundary. Large file-adapter ba
 
 With compression enabled, the library streams original adapter bytes into an ARGZ scratch file and, for encrypted writes, streams the frame into ARDS v3. Restore authenticates the entire encrypted stream before inflating to a separate private file. Original, compressed, encrypted and verification files can coexist, and a resumable upload may also have a durable copy of the stored bytes. Plan disk space as well as stored and decoded limits. Compression and file hashing use 64 KiB chunks. Encryption uses 1 MiB records. Compression adds CPU usage and can slightly increase the size of incompressible input.
 
+Use `DropboxSyncConfig.requireEncryptedRestore` to require authenticated ARDS input for file-backed and byte-array restores. The file engine verifies the stored format and authenticates the complete archive before decoding with the host adapter. Large ARDS v2 and v3 restores retain bounded-memory processing. The default continues to accept raw and unencrypted ARGZ files. [Restore policy options](CONFIGURATION.md#encrypted-only-restores)
+
 Transfer scratch files are removed when an operation unwinds. Android may retain app-private cache files after abrupt process termination until cache eviction. Staging removes orphan snapshots on a subsequent stage operation while preserving the manifest's active snapshot.
 
 ## Headless Android setup

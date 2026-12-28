@@ -24,9 +24,30 @@ val manual = ManualBackupPasswordManager(
 
 Keep the dataset namespace stable across upgrades. The manager works offline independently of Dropbox initialization, OAuth, schedules and the Dropbox feature state. Compression defaults to `true`. Set `compressionEnabled = false` to write uncompressed files. With password protection disabled, new files use ARGZ when compression is on or raw bytes when it is off. Restore recognizes supported existing formats independently of both write flags. Set a stored limit that accommodates format overhead in addition to your logical limit. [Sizing examples](CONFIGURATION.md#compressed-backups-with-a-20-mib-logical-limit)
 
+## Encrypted-only restore
+
+Starting in 1.6.1, the manager can require authenticated ARDS v1, v2 or v3 input on both the byte and file APIs. Raw data and unencrypted ARGZ produce `ManualBackupError.INVALID_BACKUP` before the manager reads the credential vault. A supported encrypted backup can still prompt for its original password. A successful password retry leaves the saved credential unchanged.
+
+```kotlin
+val compatibleManual = ManualBackupPasswordConfig(
+    datasetNamespace = "localtell",
+    maxStoredBytes = 24L * 1024 * 1024,
+    maxDecodedBytes = 20L * 1024 * 1024,
+)
+val strictManual = ManualBackupPasswordConfig(
+    datasetNamespace = "cardnest",
+    maxStoredBytes = 24L * 1024 * 1024,
+    maxDecodedBytes = 20L * 1024 * 1024,
+    passwordProtectionEnabled = true,
+    requireEncryptedRestore = true,
+)
+```
+
+Use both options when the dataset should only write and restore encrypted backups. The default accepts supported plaintext and ARGZ alongside encrypted archives. [Write and restore policy combinations](CONFIGURATION.md#encrypted-only-restores)
+
 ## Native API
 
-The 1.6.0 candidate also supports [file-based offline export and restore](FILE-MANUAL-BACKUPS.md) and [optional guarded credential changes and native biometric reset](BIOMETRIC-RESET.md). Existing byte-array integrations can keep their current API.
+Since 1.6.0 the library also supports [file-based offline export and restore](FILE-MANUAL-BACKUPS.md) and [optional guarded credential changes and native biometric reset](BIOMETRIC-RESET.md). Existing byte-array integrations can keep their current API.
 
 The `encode(payload, authorization)` and `decodeForRestore(stored, password, authorization)` overloads check the original host generation during processing and throw `BackupAuthorizationRevoked` if it has expired. Keep the same token for historical password retries. Call `authorization.requireCurrent()` before delivery and recheck host authorization inside the eventual restore transaction. The existing overloads support callers without a host authorization coordinator.
 

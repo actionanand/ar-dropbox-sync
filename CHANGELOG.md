@@ -1,6 +1,13 @@
 # Changelog
 
-## 1.6.0 candidate
+## 1.6.1 candidate
+
+- Add opt-in `requireEncryptedRestore` to `DropboxSyncConfig` and `ManualBackupPasswordConfig`. The default still accepts raw, ARGZ and encrypted ARDS v1–v3 backups.
+- Strict restores require authenticated ARDS v1, v2 or v3 on both byte-array and file-backed paths. Unencrypted or structurally invalid inputs use the existing invalid-backup errors. Historical passwords remain scoped to a single restore attempt.
+- Keep write protection and compression independent of the restore policy. Preserve Dropbox upload verification, interrupted transfer recovery, and the existing destructive reset review and ownership checks.
+- Retain previously published configuration constructors, copy methods and Kotlin default-argument JVM entry points.
+
+## 1.6.0
 
 - Prepare and restore offline manual backup files through `encodeFile` and `decodeFileForRestore`. Large record-based backups use bounded memory and verified private files. Allow temporary disk space for the snapshot, intermediate files and verified output.
 - Keep existing raw, ARGZ and ARDS v1–v3 backups readable. Compression remains enabled by default. The file API caps legacy ARDS v1 at 64 MiB of stored data because that decoder authenticates the whole array at once.

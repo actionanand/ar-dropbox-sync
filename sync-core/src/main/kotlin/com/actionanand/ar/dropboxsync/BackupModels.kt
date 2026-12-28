@@ -5,34 +5,95 @@ import kotlinx.coroutines.flow.emptyFlow
 import java.time.DayOfWeek
 import java.time.LocalTime
 
-data class DropboxSyncConfig(
+@ConsistentCopyVisibility
+data class DropboxSyncConfig private constructor(
     val appName: String,
-    val appKey: String = "",
-    val applicationId: String? = null,
-    val enabled: Boolean = true,
-    val managedDirectory: String? = null,
-    val backupFilePrefix: String = "Backup",
-    val backupFileExtension: String = "backup",
+    val appKey: String,
+    val applicationId: String?,
+    val enabled: Boolean,
+    val managedDirectory: String?,
+    val backupFilePrefix: String,
+    val backupFileExtension: String,
     /** Null or nonpositive means unlimited; one uses a stable filename. */
-    val retentionCount: Int? = null,
-    val retentionEnabled: Boolean = true,
-    val maxBackupBytes: Long? = null,
-    val passwordProtectionEnabled: Boolean = false,
-    val initialSchedule: BackupSchedule = BackupSchedule(),
-    val storageNamespace: String = "default",
+    val retentionCount: Int?,
+    val retentionEnabled: Boolean,
+    val maxBackupBytes: Long?,
+    val passwordProtectionEnabled: Boolean,
+    val initialSchedule: BackupSchedule,
+    val storageNamespace: String,
     /** Optional host policy for new passwords only; null means no minimum length beyond nonempty. */
-    val minimumPasswordLength: Int? = null,
+    val minimumPasswordLength: Int?,
     /** Display name of the App Folder assigned to the App Key, not an API path. */
-    val appFolderName: String = appName,
+    val appFolderName: String,
     /** UI fallback when the host's primary language is not supported. */
-    val defaultLanguage: DropboxLanguage = DropboxLanguage.ENGLISH,
+    val defaultLanguage: DropboxLanguage,
     /** Opt in only for a dedicated app-controlled subdirectory. */
-    val retentionScope: RetentionScope = RetentionScope.OWNED_ONLY,
+    val retentionScope: RetentionScope,
     /** Compress new backups. Restore always recognizes compression, regardless of this option. */
-    val compressionEnabled: Boolean = true,
+    val compressionEnabled: Boolean,
     /** Logical payload ceiling in bytes, separate from the stored-file ceiling. */
-    val maxDecodedBackupBytes: Long? = null,
+    val maxDecodedBackupBytes: Long?,
+    /** Accept only authenticated ARDS restores. Independent of the write protection option. */
+    val requireEncryptedRestore: Boolean,
 ) {
+    // Keep the published constructor available to both Kotlin and Java callers.
+    constructor(
+        appName: String,
+        appKey: String = "",
+        applicationId: String? = null,
+        enabled: Boolean = true,
+        managedDirectory: String? = null,
+        backupFilePrefix: String = "Backup",
+        backupFileExtension: String = "backup",
+        retentionCount: Int? = null,
+        retentionEnabled: Boolean = true,
+        maxBackupBytes: Long? = null,
+        passwordProtectionEnabled: Boolean = false,
+        initialSchedule: BackupSchedule = BackupSchedule(),
+        storageNamespace: String = "default",
+        minimumPasswordLength: Int? = null,
+        appFolderName: String = appName,
+        defaultLanguage: DropboxLanguage = DropboxLanguage.ENGLISH,
+        retentionScope: RetentionScope = RetentionScope.OWNED_ONLY,
+        compressionEnabled: Boolean = true,
+        maxDecodedBackupBytes: Long? = null,
+    ) : this(
+        appName, appKey, applicationId, enabled, managedDirectory,
+        backupFilePrefix, backupFileExtension, retentionCount, retentionEnabled, maxBackupBytes,
+        passwordProtectionEnabled, initialSchedule, storageNamespace, minimumPasswordLength, appFolderName,
+        defaultLanguage, retentionScope, compressionEnabled, maxDecodedBackupBytes,
+        requireEncryptedRestore = false,
+    )
+
+    /** Copy the existing settings while keeping the restore policy. */
+    fun copy(
+        appName: String = this.appName,
+        appKey: String = this.appKey,
+        applicationId: String? = this.applicationId,
+        enabled: Boolean = this.enabled,
+        managedDirectory: String? = this.managedDirectory,
+        backupFilePrefix: String = this.backupFilePrefix,
+        backupFileExtension: String = this.backupFileExtension,
+        retentionCount: Int? = this.retentionCount,
+        retentionEnabled: Boolean = this.retentionEnabled,
+        maxBackupBytes: Long? = this.maxBackupBytes,
+        passwordProtectionEnabled: Boolean = this.passwordProtectionEnabled,
+        initialSchedule: BackupSchedule = this.initialSchedule,
+        storageNamespace: String = this.storageNamespace,
+        minimumPasswordLength: Int? = this.minimumPasswordLength,
+        appFolderName: String = this.appFolderName,
+        defaultLanguage: DropboxLanguage = this.defaultLanguage,
+        retentionScope: RetentionScope = this.retentionScope,
+        compressionEnabled: Boolean = this.compressionEnabled,
+        maxDecodedBackupBytes: Long? = this.maxDecodedBackupBytes,
+    ): DropboxSyncConfig = copy(
+        appName, appKey, applicationId, enabled, managedDirectory,
+        backupFilePrefix, backupFileExtension, retentionCount, retentionEnabled, maxBackupBytes,
+        passwordProtectionEnabled, initialSchedule, storageNamespace, minimumPasswordLength, appFolderName,
+        defaultLanguage, retentionScope, compressionEnabled, maxDecodedBackupBytes,
+        requireEncryptedRestore = requireEncryptedRestore,
+    )
+
     // Retain JVM entry points for consumers compiled against 1.2.1, including their default masks.
     @Deprecated("Binary compatibility with 1.2.1", level = DeprecationLevel.HIDDEN)
     constructor(
@@ -86,7 +147,12 @@ data class DropboxSyncConfig(
         passwordProtectionEnabled, initialSchedule, storageNamespace, minimumPasswordLength,
         appFolderName, defaultLanguage, retentionScope,
         compressionEnabled = compressionEnabled, maxDecodedBackupBytes = maxDecodedBackupBytes,
+        requireEncryptedRestore = requireEncryptedRestore,
     )
+
+    /** Return these settings with the supplied restore policy. */
+    fun withEncryptedRestoreRequired(required: Boolean = true): DropboxSyncConfig =
+        copy(requireEncryptedRestore = required)
 
     init {
         require(appName.isNotBlank())
@@ -134,6 +200,35 @@ data class DropboxSyncConfig(
 
     companion object {
         const val MAX_BYTES = 64L * 1024 * 1024
+
+        /** Create settings with an explicit restore policy. */
+        operator fun invoke(
+            appName: String,
+            appKey: String = "",
+            applicationId: String? = null,
+            enabled: Boolean = true,
+            managedDirectory: String? = null,
+            backupFilePrefix: String = "Backup",
+            backupFileExtension: String = "backup",
+            retentionCount: Int? = null,
+            retentionEnabled: Boolean = true,
+            maxBackupBytes: Long? = null,
+            passwordProtectionEnabled: Boolean = false,
+            initialSchedule: BackupSchedule = BackupSchedule(),
+            storageNamespace: String = "default",
+            minimumPasswordLength: Int? = null,
+            appFolderName: String = appName,
+            defaultLanguage: DropboxLanguage = DropboxLanguage.ENGLISH,
+            retentionScope: RetentionScope = RetentionScope.OWNED_ONLY,
+            compressionEnabled: Boolean = true,
+            maxDecodedBackupBytes: Long? = null,
+            requireEncryptedRestore: Boolean,
+        ): DropboxSyncConfig = DropboxSyncConfig(
+            appName, appKey, applicationId, enabled, managedDirectory,
+            backupFilePrefix, backupFileExtension, retentionCount, retentionEnabled, maxBackupBytes,
+            passwordProtectionEnabled, initialSchedule, storageNamespace, minimumPasswordLength, appFolderName,
+            defaultLanguage, retentionScope, compressionEnabled, maxDecodedBackupBytes, requireEncryptedRestore,
+        )
     }
 }
 

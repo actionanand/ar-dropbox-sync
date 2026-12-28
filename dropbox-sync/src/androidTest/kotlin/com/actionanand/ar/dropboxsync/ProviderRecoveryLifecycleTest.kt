@@ -1,6 +1,8 @@
 package com.actionanand.ar.dropboxsync
 
 import androidx.test.platform.app.InstrumentationRegistry
+import com.actionanand.ar.dropboxsync.crypto.BackupCompression
+import com.actionanand.ar.dropboxsync.crypto.PasswordEnvelope
 import java.time.ZonedDateTime
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -51,6 +53,34 @@ class ProviderRecoveryLifecycleTest {
                 assertEquals(calls, f.remoteCalls())
                 assertEquals(f.time.get() + 5_000, f.store.readSettings()!!.retryAt)
             } finally { password.fill('\u0000') }
+        }
+    }
+
+    @Test fun strictDropboxDiscoveryAndHistoryRejectPlaintextAndKeepTheSavedCredential() = runBlocking {
+        fixture(encryptedOnly = true) { f ->
+            val sync = f.open()
+            val payload = "synthetic history data".encodeToByteArray()
+            val saved = "Saved-fixture-92!".toCharArray()
+            val historical = charArrayOf('z')
+            f.store.savePassword(f.binding.account, saved)
+            f.remote.seed("/Backup-plaintext.backup", BackupCompression.compress(payload, 4096))
+            val plain = (sync.listBackups() as SyncResult.Success).value.single()
+            val invalid = SyncResult.Failure(SyncError.INVALID_BACKUP)
+            assertEquals(invalid, sync.checkForChanges())
+            assertEquals(invalid, sync.previewCurrentRestore(plain))
+            assertEquals(invalid, sync.previewRestore(plain, historical))
+            assertNull(sync.backupRequiringPassword.value)
+            assertNull(sync.state.value.restore)
+
+            f.remote.seed("/Backup-encrypted.backup", PasswordEnvelope.encrypt(payload, historical, 4096,
+                compressionEnabled = true))
+            val encrypted = (sync.listBackups() as SyncResult.Success).value.single { it.path.contains("encrypted") }
+            assertEquals(SyncResult.Failure(SyncError.INCORRECT_PASSWORD_OR_TAMPERED), sync.previewRestore(encrypted))
+            val ticket = (sync.previewRestore(encrypted, historical) as SyncResult.Success).value
+            assertEquals(payload.decodeToString(), ticket.preview.summary)
+            assertTrue(sync.restore(ticket, RestoreMode.REPLACE) is SyncResult.Success)
+            assertArrayEquals(saved, f.store.password(f.binding.account))
+            saved.fill(0.toChar())
         }
     }
 
@@ -489,19 +519,20 @@ class ProviderRecoveryLifecycleTest {
     private fun rateLimit(delayMillis: Long) = SyncResult.Failure(SyncError.RATE_LIMITED, delayMillis)
 
     private suspend fun fixture(policy: BackupNetwork = BackupNetwork.CONNECTED, protected: Boolean = false,
-        action: suspend (Fixture) -> Unit) {
-        val f = Fixture(policy, protected)
+        encryptedOnly: Boolean = false, action: suspend (Fixture) -> Unit) {
+        val f = Fixture(policy, protected, encryptedOnly)
         try { action(f) } finally {
             f.remote.onAccount = null
             f.sync?.disconnect()
         }
     }
 
-    private class Fixture(policy: BackupNetwork, protected: Boolean) {
+    private class Fixture(policy: BackupNetwork, protected: Boolean, encryptedOnly: Boolean) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         private val namespace = "provider-recovery-${UUID.randomUUID()}"
         private val config = DropboxSyncConfig("Provider recovery", storageNamespace = namespace,
-            initialSchedule = BackupSchedule(BackupFrequency.MANUAL, network = policy), passwordProtectionEnabled = protected)
+            initialSchedule = BackupSchedule(BackupFrequency.MANUAL, network = policy),
+            passwordProtectionEnabled = protected, requireEncryptedRestore = encryptedOnly)
         private val identityId = sha256(listOf("auth-v2", "${context.packageName}/$namespace/live", "").joinToString("\u0000"))
         val identity = DeviceStore(context, identityId)
         val store = DeviceStore(context, sha256(listOf("dataset-v2", identityId, config.dropboxDirectory).joinToString("\u0000")))

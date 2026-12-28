@@ -1,6 +1,7 @@
 package com.actionanand.ar.dropboxsync
 
 import com.actionanand.ar.dropboxsync.crypto.BackupCompression
+import com.actionanand.ar.dropboxsync.crypto.PasswordEnvelope
 import com.actionanand.ar.dropboxsync.crypto.StreamingEnvelope
 import kotlinx.coroutines.runBlocking
 import kotlin.test.*
@@ -34,6 +35,98 @@ class BackupEngineTest {
         val tooSmall = BackupEngine(compressedConfig.copy(maxDecodedBackupBytes = 32), adapter, remote, journal, Plaintext(), {})
         assertError(SyncError.TOO_LARGE) { tooSmall.preview(uploaded, null) }
         assertEquals(listOf(uploaded), remote.list())
+    }
+
+    @Test fun encryptedOnlyArrayRestoresRejectPlaintextBeforeReadingCredentialsOrDecoding() = runBlocking {
+        val plain = """{"fixture":"synthetic"}""".encodeToByteArray()
+        for (stored in listOf(plain, BackupCompression.compress(plain, 1024))) {
+            val file = remote.uploadNew(config.fixedBackupPath, stored)
+            assertEquals(plain.decodeToString(), engine.preview(file, null).ticket.preview.summary)
+            for (protectWrites in listOf(false, true)) {
+                adapter.decodeCalls = 0
+                val strict = BackupEngine(config.copy(passwordProtectionEnabled = protectWrites).withEncryptedRestoreRequired(),
+                    adapter, remote, journal, Plaintext(), {})
+                assertError(SyncError.INVALID_BACKUP) { strict.check(null) { error("Unexpected password prompt") } }
+                assertError(SyncError.INVALID_BACKUP) { strict.previewCurrent(file) { error("Unexpected vault access") } }
+                assertError(SyncError.INVALID_BACKUP) { strict.previewWithSavedPassword(file) { error("Unexpected vault access") } }
+                assertError(SyncError.INVALID_BACKUP) { strict.preview(file, charArrayOf('x')) }
+                assertEquals(0, adapter.decodeCalls)
+                assertEquals(0, adapter.applyCalls)
+            }
+            remote.deleteIfCurrent(file)
+        }
+    }
+
+    @Test fun encryptedOnlyArrayReviewsAuthenticateHistoricalPasswordsAndAllArdsFormats() = runBlocking {
+        val strict = BackupEngine(config.withEncryptedRestoreRequired(), adapter, remote, journal, Plaintext(), {
+            if (!active) throw SyncException(SyncError.SESSION_CHANGED)
+        })
+        val historicalPassword = charArrayOf('z')
+        val currentPassword = "Current-synthetic-42".toCharArray()
+        val payload = "Authenticated synthetic payload".encodeToByteArray()
+        val segmented = java.io.ByteArrayOutputStream().apply {
+            StreamingEnvelope.encrypt(payload.inputStream(), payload.size.toLong(), this, historicalPassword, 1024)
+        }.toByteArray()
+        val versions = listOf(PasswordEnvelope.encrypt(payload, historicalPassword, 1024), segmented,
+            PasswordEnvelope.encrypt(payload, historicalPassword, 1024, compressionEnabled = true))
+        for (stored in versions) {
+            val file = remote.uploadNew(config.fixedBackupPath, stored)
+            var prompted: BackupFile? = null
+            assertError(SyncError.PASSWORD_REQUIRED) { strict.check(null) { prompted = it } }
+            assertEquals(file, prompted)
+            val saved = currentPassword.copyOf()
+            assertError(SyncError.INCORRECT_PASSWORD_OR_TAMPERED) { strict.previewCurrent(file) { saved } }
+            assertTrue(saved.all { it.code == 0 })
+            val review = strict.previewCurrent(file, historicalPassword)
+            assertEquals(payload.decodeToString(), review.ticket.preview.summary)
+            active = false
+            assertError(SyncError.SESSION_CHANGED) { strict.restore(review, RestoreMode.REPLACE) }
+            active = true
+            strict.restore(strict.preview(file, historicalPassword), RestoreMode.REPLACE)
+            assertEquals(payload.decodeToString(), adapter.value)
+            assertContentEquals(charArrayOf('z'), historicalPassword)
+            remote.deleteIfCurrent(file)
+        }
+
+        val stored = versions.last()
+        val invalid = listOf(
+            stored.copyOf(18) to SyncError.INVALID_BACKUP,
+            stored.copyOf(stored.size - 1) to SyncError.INVALID_BACKUP,
+            stored.copyOf().also { it[8] = 99 } to SyncError.UNSUPPORTED_ENCRYPTION,
+            stored.copyOf().also { it[it.lastIndex] = (it.last().toInt() xor 1).toByte() } to
+                SyncError.INCORRECT_PASSWORD_OR_TAMPERED,
+        )
+        val decodeCount = adapter.decodeCalls
+        val applied = adapter.applyCalls
+        for ((bytes, error) in invalid) {
+            val file = remote.uploadNew(config.fixedBackupPath, bytes)
+            assertError(error) { strict.preview(file, historicalPassword) }
+            if (error != SyncError.INCORRECT_PASSWORD_OR_TAMPERED) {
+                assertError(error) { strict.previewWithSavedPassword(file) { error("Unexpected vault access") } }
+            }
+            remote.deleteIfCurrent(file)
+        }
+        assertEquals(decodeCount, adapter.decodeCalls)
+        assertEquals(applied, adapter.applyCalls)
+    }
+
+    @Test fun encryptedOnlyPolicyPreservesUploadVerificationAndResetOwnership() = runBlocking {
+        val strict = BackupEngine(config.copy(retentionScope = RetentionScope.MANAGED_DIRECTORY).withEncryptedRestoreRequired(), adapter, remote, journal, Plaintext(), {})
+        adapter.value = "Local synthetic data"
+        val uploaded = assertNotNull(strict.sync(null).uploaded)
+        assertTrue(BackupCompression.recognizes(remote.download(uploaded, 1024)))
+        assertNull(journal.value.pending)
+        assertError(SyncError.INVALID_BACKUP) { strict.preview(uploaded, null) }
+
+        val legacy = remote.seed("Legacy managed backup")
+        val outside = remote.uploadNew("/unrelated/Backup-archive.backup", "leave intact".encodeToByteArray())
+        var review = strict.reviewPasswordReset()
+        assertEquals(setOf(uploaded, legacy), review.candidates.toSet())
+        val password = "Recovery-synthetic-42".toCharArray()
+        val recovered = assertNotNull(strict.resetPassword(review, password) { review = it }.recovery)
+        strict.finishPasswordReset(review)
+        assertEquals(setOf(outside, recovered), remote.files.keys)
+        assertEquals(adapter.value, strict.preview(recovered, password).ticket.preview.summary)
     }
 
     @Test fun rotationRetryAndPasswordResetUseVerifiedCompressedPayloads() = runBlocking {
@@ -692,15 +785,21 @@ class BackupEngineTest {
 
     private class TextAdapter : BackupDataAdapter<String> {
         var value = ""
+        var decodeCalls = 0
+        var applyCalls = 0
         override suspend fun snapshot() = value
         override fun encode(data: String) = data.encodeToByteArray()
-        override fun decode(bytes: ByteArray) = bytes.decodeToString(throwOnInvalidSequence = true)
+        override fun decode(bytes: ByteArray): String {
+            decodeCalls++
+            return bytes.decodeToString(throwOnInvalidSequence = true)
+        }
         override fun validate(data: String) = Unit
         override fun fingerprint(data: String) = DropboxContentHash.of(encode(data))
         override fun isEmpty(data: String) = data.isEmpty()
         override suspend fun previewRestore(current: String, incoming: String) = RestorePreview(incoming, canMerge = true)
         override suspend fun applyRestore(incoming: String, mode: RestoreMode, guard: RestoreGuard): RestoreReport {
             guard.check(fingerprint(value))
+            applyCalls++
             val next = if (mode == RestoreMode.REPLACE) incoming else value + "+" + incoming
             val changed = next != value
             value = next
