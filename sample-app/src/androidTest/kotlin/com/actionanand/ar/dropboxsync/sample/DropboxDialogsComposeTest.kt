@@ -63,15 +63,15 @@ import org.junit.rules.TestRule
 class DropboxDialogsComposeTest {
     private lateinit var compose: ComposeTestRule
 
-    // The queued scheduler is needed only for the credential-recovery dialogs,
-    // where an I/O completion previously resumed a dialog SideEffect on a worker.
-    // Do not impose it on the runBlocking-based cloud/provider lifecycle tests:
-    // both CI emulators stalled at the start of that suite with the global rule.
+    // Queue async dialog recomposition for the focused recovery/history cases.
+    // The global queued rule stalled the cloud/provider lifecycle suite; tests
+    // using it must keep blocking native setup/checks separate from UI actions.
     @get:Rule val composeRule = TestRule { base, description ->
         compose = when (description.methodName) {
             "lightManualRecoveryCanRetryAndCancel",
             "darkManualRecoveryCanRetryAndCancel",
-            "tamilManualRecoveryCanRetryAndCancel" ->
+            "tamilManualRecoveryCanRetryAndCancel",
+            "historicalDropboxSelectionFallsBackToAOneTimePasswordDialog" ->
                 createEmptyComposeRule(effectContext = StandardTestDispatcher())
             else -> createEmptyComposeRule()
         }
@@ -622,7 +622,7 @@ class DropboxDialogsComposeTest {
         }
     }
 
-    @Test fun historicalDropboxSelectionFallsBackToAOneTimePasswordDialog() = runBlocking {
+    @Test fun historicalDropboxSelectionFallsBackToAOneTimePasswordDialog() {
         val labels = instrumentation.targetContext.localized("en")
         val context = instrumentation.targetContext.applicationContext
         val id = "restore-password-${UUID.randomUUID()}"
@@ -633,52 +633,86 @@ class DropboxDialogsComposeTest {
             notes, demonstrationRemote = remote)
         val current = "Current-test-password".toCharArray()
         val old = charArrayOf('a')
-        ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
-            lateinit var activity: NotesActivity
-            scenario.onActivity { activity = it }
-            assertTrue(sync.connect(activity) is SyncResult.Success)
-            try {
-                assertTrue(sync.setBackupPassword(current, current) is SyncResult.Success)
-                val payload = notes.encode(listOf("Synthetic note"))
-                val older = remote.uploadNew("/sample-notes/Notes-old.backup", PasswordEnvelope.encrypt(payload, old, 4096))
-                val latest = remote.uploadNew("/sample-notes/Notes-current.backup", PasswordEnvelope.encrypt(payload, current, 4096))
+        try {
+            // Native setup completes before installing the panel, rather than
+            // blocking the test thread while its queued composition is active.
+            val latest = ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
+                lateinit var activity: NotesActivity
+                scenario.onActivity { activity = it }
+                val (older, latest) = runBlocking {
+                    assertTrue(sync.connect(activity) is SyncResult.Success)
+                    assertTrue(sync.setBackupPassword(current, current) is SyncResult.Success)
+                    val payload = notes.encode(listOf("Synthetic note"))
+                    remote.uploadNew("/sample-notes/Notes-old.backup", PasswordEnvelope.encrypt(payload, old, 4096)) to
+                        remote.uploadNew("/sample-notes/Notes-current.backup", PasswordEnvelope.encrypt(payload, current, 4096))
+                }
                 scenario.onActivity { activity.setContent {
                     MaterialTheme {
                         DropboxSyncPanel(sync, activity, Modifier.verticalScroll(rememberScrollState()),
                             label = { labels.getString(it) })
                     }
                 } }
+                fun dialogControl(id: Int) = hasText(labels.getString(id)) and hasAnyAncestor(isDialog()) and isEnabled()
+                fun click(matcher: SemanticsMatcher) {
+                    awaitNode(matcher)
+                    compose.onNode(matcher).performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
+                }
+                fun noReview() {
+                    compose.waitUntil(20_000) {
+                        sync.state.value.restore == null && !sync.state.value.busy &&
+                            sync.operationState.value?.active != true
+                    }
+                    awaitNoDialog()
+                }
                 awaitNode(hasText(labels.getString(SyncR.string.ar_dropbox_backup_found)) and hasAnyAncestor(isDialog()),
                     timeoutMillis = 60_000)
-                compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_restore_later)).performClick()
-                awaitNode(hasText(labels.getString(SyncR.string.ar_dropbox_list)) and isEnabled())
-                compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_list)).performScrollTo().performClick()
+                click(dialogControl(SyncR.string.ar_dropbox_restore_later))
+                noReview()
+                val list = hasText(labels.getString(SyncR.string.ar_dropbox_list)) and isEnabled()
+                awaitNode(list)
+                compose.onNode(list).performScrollTo().performClick()
                 fun select(file: BackupFile) {
                     val tag = "ar-dropbox-backup-${file.id}"
                     awaitNode(hasTestTag(tag) and isEnabled())
                     compose.onNodeWithTag(tag).performScrollTo().performClick()
-                    compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_continue)).performClick()
+                    click(dialogControl(SyncR.string.ar_dropbox_continue))
                 }
                 select(latest)
                 compose.waitUntil(60_000) { sync.state.value.restore?.file == latest }
-                val cancel = labels.getString(SyncR.string.ar_dropbox_cancel)
-                awaitNode(hasText(cancel) and isEnabled())
+                val cancel = dialogControl(SyncR.string.ar_dropbox_cancel)
+                awaitNode(cancel)
                 compose.onNodeWithTag(passwordTag).assertDoesNotExist()
-                compose.onNodeWithText(cancel).performSemanticsAction(SemanticsActions.OnClick) { it() }
-                compose.waitUntil(20_000) { sync.state.value.restore == null }
+                click(cancel)
+                noReview()
                 select(older)
-                awaitNode(hasTestTag(passwordTag), timeoutMillis = 60_000)
-                compose.onNode(hasAnyAncestor(isDialog()) and hasText(labels.getString(SyncR.string.ar_dropbox_error_wrong_password)))
-                    .assertExists()
+                awaitNode(hasTestTag(passwordTag) and isEnabled(), timeoutMillis = 60_000)
+                awaitNode(hasAnyAncestor(isDialog()) and hasText(labels.getString(SyncR.string.ar_dropbox_error_wrong_password)))
                 assertEquals(PasswordStatus.READY, sync.state.value.password)
                 edit(passwordTag, "a")
-                save(labels).assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick) { it() }
+                click(dialogControl(SyncR.string.ar_dropbox_save))
                 compose.waitUntil(60_000) {
                     sync.state.value.restore?.file == older && !sync.state.value.busy &&
                         sync.operationState.value?.active != true
                 }
+                // Dismiss the actual historical review and drain the UI before
+                // ActivityScenario destroys its composition. Native credential
+                // verification must not mutate the open panel during teardown.
+                click(cancel)
+                noReview()
+                compose.waitForIdle()
+                scenario.onActivity { activity.setContent {} }
+                compose.waitForIdle()
+                latest
+            }
+            runBlocking {
                 assertTrue(sync.previewRestore(latest) is SyncResult.Success)
-            } finally { sync.disconnect(); current.fill('\u0000'); old.fill('\u0000') }
+                assertEquals(latest, sync.state.value.restore?.file)
+                assertEquals(PasswordStatus.READY, sync.state.value.password)
+                assertTrue(notes.snapshot().isEmpty())
+            }
+        } finally {
+            try { runBlocking { sync.disconnect() } }
+            finally { current.fill('\u0000'); old.fill('\u0000') }
         }
     }
 

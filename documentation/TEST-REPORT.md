@@ -1,5 +1,11 @@
 # Validation history
 
+## 1.6.1 historical review teardown follow-up
+
+[Run 52455597266](https://github.com/actionanand/ar-dropbox-sync/actions/runs/52455597266) passed the build and API 26 jobs. On API 35 the earlier dark manual recovery and manual reset tests completed successfully, as confirmed by the per-test logs. The sample process then crashed in `historicalDropboxSelectionFallsBackToAOneTimePasswordDialog` at Activity destruction: `ArrayIndexOutOfBoundsException` inside Compose's `SlotWriter.removeSlots` / `CompositionImpl.dispose`. The native suite completed, but the process crash prevented the rest of the sample suite from running. No release was created.
+
+The historical review test now uses the focused queued dispatcher, performs blocking native setup before installing the UI, explicitly dismisses both restore reviews and awaits idle before disposing the panel. It verifies the saved credential against the latest backup after the Activity has closed, then disconnects and clears passwords. The historical password prompt, successful historical review, original credential check and no-restore assertion remain mandatory. No library runtime sources, dependency coordinates or test matrix coverage are changed. Shell syntax and workflow diagnostics are retained; the revised test still requires hosted validation.
+
 ## 1.6.1 instrumentation scheduler follow-up
 
 [Run 52448697940](https://github.com/actionanand/ar-dropbox-sync/actions/runs/52448697940) compiled and passed the build job and both native instrumentation suites. Both sample jobs stalled after reaching 13/45 (API 35, no skips) and 14/45 (API 26, one skip), with no further progress for approximately 34 and 39 minutes respectively. The maintainer cancelled the run. The logs do not identify the active test, so they do not establish an exact deadlock location. Applying `StandardTestDispatcher` globally was the only test scheduling change and is the primary suspect.
