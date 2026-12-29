@@ -1,5 +1,77 @@
 # Validation history
 
+## 1.6.1 encrypted-only restore candidate
+
+The production sources are from commit `de395111322f3f55e0a997a8d0ab98473aafa01e`. The branch started at `de86a32ec81f2a5dfe7041e123c495f96a5cf98d`, the peeled commit for the published 1.6.0 tag.
+
+Both configuration types now default to accepting raw, ARGZ and encrypted ARDS backups. Opt in with `requireEncryptedRestore = true` in Kotlin or `withEncryptedRestoreRequired(true)` on an existing configuration. The policy applies to Manual Backup byte and file restore, Dropbox comparison, first-connection review, latest and history restore, and authenticated reset recovery. Password protection and compression still control new writes independently. Upload receipt verification and reset deletion eligibility retain their existing checks.
+
+The restored input must authenticate as ARDS v1, v2 or v3 before application decoding. Raw and ARGZ return the existing invalid-backup errors under the strict policy. The regression fixtures cover malformed framing, unsupported versions, truncation, tampering, historical password retries, credential isolation, generation revocation, cancellation and temporary workspace cleanup.
+
+### Published API compatibility
+
+The public constructors and `copy` methods used by 1.6.0 keep their JVM signatures, including Kotlin default-argument bridges. Both configurations retain the selected policy through `copy`. The Kotlin opt-in syntax uses companion factories so an existing untyped Kotlin constructor reference retains its original arity and the published Java constructor remains available.
+
+| Published baseline | JVM entries checked | Already absent in published 1.6.0 | New regressions |
+| --- | ---: | ---: | ---: |
+| 1.2.1 | 1,070 | 11 | 0 |
+| 1.5.0 | 1,529 | 5 | 0 |
+| 1.6.0 | 1,724 | 0 | 0 |
+
+Unmodified Java and Kotlin fixtures compiled against the public Maven Central 1.6.0 binaries and ran with the staged 1.6.1 artifacts. Both sources also recompiled and ran against 1.6.1. The fixtures cover full constructors, omitted Kotlin arguments, explicit and defaulted copies, callable references, and false as the default restore policy.
+
+### Local artifact verification
+
+Local Maven Central-form and JitPack-form repositories each contain all four 1.6.1 modules. The 40-file SHA-256 manifest covers both sets of binaries, POMs, Gradle metadata, source archives and documentation archives. POM and Gradle metadata dependency versions matched the intended coordinates. Source archive Kotlin files matched the production commit byte for byte. The manifest SHA-256 is `8dccdf1dcb47d07453067350cfc3910b279b7928631b9ccba17376e5afdf1204`.
+
+| Module | Maven Central-form binary SHA-256 | JitPack-form binary SHA-256 |
+| --- | --- | --- |
+| `sync-core` | `ae1be509aac1baa6cf3396db6bab3eeae6ef43117dec1a8100e9f0c13077328d` | `50a45db9b22bba547f5b2e77191c9a2390e71a1cbe968db5be95c3c9758e4524` |
+| `sync-crypto` | `3911dc784fb2b48b9fbc58464b11777eb2cb653b1d3cb7341afc357322065860` | `f9d1215dcb6f8a14082eabe0f0187c8803eddee95e90cf73b6a00224608777c0` |
+| `dropbox-sync` | `b26ea6ee9bef1bab1365c61ee3ea7ca4890815110318932117e1d2c1f200e653` | `b26ea6ee9bef1bab1365c61ee3ea7ca4890815110318932117e1d2c1f200e653` |
+| `dropbox-sync-compose` | `011234a899df4b4bd3e62da4197affde2cbb41e6d8cbc8260916a5ceabca50bb` | `011234a899df4b4bd3e62da4197affde2cbb41e6d8cbc8260916a5ceabca50bb` |
+
+### Build and restricted-heap results
+
+Gradle 9.5.0 used a Java 21 launcher and the configured Java 17 JVM toolchain. All 114 repository JVM tests passed, with 80 in sync-core, 21 in sync-crypto and 13 in dropbox-sync. Lint, debug and minified sample release builds, both instrumentation APK builds, and Tamil and Sanskrit translation parity passed. The two 96 MiB heap runs passed 12 Dropbox file tests and two Manual Backup file tests. Those runs include a 256 MiB strict Dropbox restore and compressed and uncompressed Manual Backup round trips above 128 MiB.
+
+The first strict file unit test used duplicate Dropbox paths in its synthetic fixture and hit the existing remote-change check. The corrected fixture uses unique paths. A test call to a private data-class copy signature also failed to compile during ABI work. The final Android instrumentation APKs use the public settings API and compiled successfully.
+
+### Isolated LocalTell build
+
+LocalTell ran from a clean detached checkout at `9c1b8031511a89eb3fa3ceda7e8a4ae3c6bf4fc5` with an external Gradle init script. Both debug and release resolved all four Central-form 1.6.1 binaries with SHA-256 hashes identical to the verified local repository. The host build compiled with Android API 37 and produced `com.actionanand.localtell.app.debug` version `1.0.39-debug` (50) with synthetic Dropbox configuration.
+
+All 324 LocalTell JVM and 54 Python tests passed. Debug lint, application and instrumentation APK assembly, and minified release APK assembly passed. Packaging retained the existing `libandroidx.graphics.path.so` as-is and emitted a native-symbol stripping warning.
+
+### Validation workspace
+
+The WSL volume used approximately 24 GiB before preparation and 38 GiB after cleanup. The shared SDK now holds the API 26 and API 35 images, with one reusable virtual device per API level. Cleanup removed 519,077,888 bytes of allocated Gradle intermediates plus generated Python caches. All 40 staged files and seven validation APK checksums verified again after cleanup.
+
+### Android device regression results
+
+| API level | Native library | Compose sample | Isolated LocalTell |
+| --- | --- | --- | --- |
+| 26 | 74 passed | 44 passed, 1 skipped | 21 passed, 1 skipped |
+| 35 | 74 passed | 45 passed | 22 passed |
+
+The API 26 skips were notification-permission tests that require Android 13 or later. Both native runs passed the strict 129 MiB Manual Backup restore, the historical Dropbox retry, and the biometric recovery and single-use grant regressions. Both Compose runs passed the strict first-connection unlock and restore review. Android tests used isolated emulators and synthetic inputs.
+
+The replayable artifact and ABI evidence is in the candidate staging directory. The `SHA256SUMS` manifest covers both distribution coordinate sets. APK hashes and individual test logs are under `results`.
+
+### Review and release gates
+
+Review the feature branch and verify the staged file checksums before release approval. Authorized live Dropbox testing and physical-device biometric checks remain release gates. Signing and publishing to Maven Central and verifying the public JitPack build require the separate release approval.
+
+```sh
+cd "$HOME/ar-dropbox-sync-encrypted-only"
+git status --short --branch
+git diff --name-status 1.6.0..HEAD
+git ls-remote origin refs/heads/feature/encrypted-only-restore
+
+cd "$HOME/ar-dropbox-sync-1.6.1-candidate"
+sha256sum -c SHA256SUMS
+```
+
 ## 1.6.0 candidate authorization handoff
 
 Production source `796b79aae776fb329bebc7713b39ac73370d1ea6` on `feature/file-based-manual-backup`. The reviewed baseline was `37250a15061896c3273281fe5772dd8d56cc7c2f`. Tests and documentation are committed separately.
