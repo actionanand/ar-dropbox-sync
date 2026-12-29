@@ -1,5 +1,11 @@
 # Validation history
 
+## 1.6.1 hosted instrumentation follow-up
+
+The documentation-only candidate `d995e554ecfc85330ba836e49d1dbbcd14d69885` passed the build and API 35 jobs in [feature validation run 52443353538](https://github.com/actionanand/ar-dropbox-sync/actions/runs/52443353538). The API 26 sample Compose suite failed `manualControlsResumeOnceOfferTemporaryRestoreAndConfirmReset` because the test could not find the reset confirmation warning after cancelling the change-password dialog. The identical master source passed all jobs in [run 52443465464](https://github.com/actionanand/ar-dropbox-sync/actions/runs/52443465464). [Release run 52443796033](https://github.com/actionanand/ar-dropbox-sync/actions/runs/52443796033) passed preflight, the build and API 26 jobs but failed API 35's `darkManualRecoveryCanRetryAndCancel` with `CalledFromWrongThreadException` from Compose Dialog side effects in the test frame clock. No release or registry dispatch occurred in that run.
+
+The sample instrumentation rule now explicitly uses a queued `StandardTestDispatcher` instead of the default unconfined test dispatcher, and the manual reset and credential-recovery tests wait for the owning dialog, enabled actions, completed operations and dialog removal. The reset warning, cancel, confirm, historical password and recovery assertions remain in place. These changes affect sample test code/dependencies only, not the published library's runtime or restore policy. The refreshed hosted validation and a fresh release workflow run must pass before tagging; the result is not yet verified.
+
 ## 1.6.1 restore review provenance
 
 The updated source commit is `708cfb6b18b906e646ed4d4206da4547c2bea76f`. The previous independent review covered `f03bbe147d0d34f32543aec7a633bd5102f22cf2`.

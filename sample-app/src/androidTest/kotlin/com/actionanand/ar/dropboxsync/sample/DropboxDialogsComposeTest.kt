@@ -48,6 +48,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -56,8 +57,12 @@ import org.junit.runner.RunWith
 /** Use Compose semantics, not platform accessibility projections or screen-coordinate field order.
  * The separate device test still exercises the actual IME and screen bounds. */
 @RunWith(AndroidJUnit4::class)
+@OptIn(ExperimentalTestApi::class)
 class DropboxDialogsComposeTest {
-    @get:Rule val compose = createEmptyComposeRule()
+    // Keep recompositions queued on the rule's test scheduler when a real I/O
+    // coroutine completes. The default unconfined dispatcher can resume a
+    // dialog SideEffect inline on a worker thread in instrumentation tests.
+    @get:Rule val compose = createEmptyComposeRule(effectContext = StandardTestDispatcher())
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val policy = PasswordPolicy(8, 18, requireUppercase = true, requireLowercase = true,
         requireNumber = true, requireSpecialCharacter = true, rejectWeakPasswords = true)
@@ -394,20 +399,36 @@ class DropboxDialogsComposeTest {
             save(labels).assertIsEnabled().performClick()
             compose.waitUntil(20_000) { restores.get() == 2 }
 
-            button(SyncR.string.ar_manual_change).performClick()
+            // Wait for the restore coroutine's finally block and for each
+            // dialog to be retired before clicking the underlying controls.
+            fun control(id: Int) = hasText(labels.getString(id)) and isEnabled() and !hasAnyAncestor(isDialog())
+            fun dialogControl(id: Int) = hasText(labels.getString(id)) and isEnabled() and hasAnyAncestor(isDialog())
+            fun click(matcher: SemanticsMatcher) {
+                awaitNode(matcher)
+                compose.onNode(matcher).performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
+            }
+            val warning = hasText(labels.getString(SyncR.string.ar_manual_reset_warning)) and hasAnyAncestor(isDialog())
+            val reset = control(SyncR.string.ar_manual_reset)
+            click(control(SyncR.string.ar_manual_change))
             awaitNode(hasTestTag("ar-dropbox-current-password"))
-            button(SyncR.string.ar_dropbox_cancel).performClick()
-            button(SyncR.string.ar_manual_reset).performClick()
-            button(SyncR.string.ar_manual_reset_warning).assertExists()
-            button(SyncR.string.ar_dropbox_cancel).performClick()
-            button(SyncR.string.ar_manual_reset).performClick()
-            button(SyncR.string.ar_dropbox_continue).performClick()
+            click(dialogControl(SyncR.string.ar_dropbox_cancel))
+            awaitNoDialog()
+            click(reset)
+            awaitNode(warning)
+            compose.onNode(warning).assertExists()
+            click(dialogControl(SyncR.string.ar_dropbox_cancel))
+            awaitNoDialog()
+            compose.onNode(warning).assertDoesNotExist()
+            click(reset)
+            awaitNode(warning)
+            click(dialogControl(SyncR.string.ar_dropbox_continue))
             awaitNode(hasTestTag(passwordTag))
             compose.onNodeWithTag("ar-dropbox-current-password").assertDoesNotExist()
             edit(passwordTag, "AnotherStrong7!")
             edit(confirmationTag, "AnotherStrong7!")
-            button(SyncR.string.ar_dropbox_reset_confirm).performClick()
-            awaitNode(hasText(labels.getString(SyncR.string.ar_manual_create)) and isEnabled())
+            click(dialogControl(SyncR.string.ar_dropbox_reset_confirm))
+            awaitNoDialog()
+            awaitNode(control(SyncR.string.ar_manual_create))
             assertEquals(2, writes.get())
         }
     }
@@ -552,7 +573,10 @@ class DropboxDialogsComposeTest {
             awaitNode(recovery)
             compose.onNodeWithTag(confirmationTag).assertDoesNotExist()
             val cancelled = checkNotNull(borrowed.get())
-            compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_cancel)).performClick()
+            val cancel = hasText(labels.getString(SyncR.string.ar_dropbox_cancel)) and hasAnyAncestor(isDialog()) and isEnabled()
+            awaitNode(cancel)
+            compose.onNode(cancel).performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
+            awaitNoDialog()
             compose.waitUntil(20_000) { cancelled.all { it == 0.toByte() } }
             assertNull(restored.get())
 
@@ -565,13 +589,21 @@ class DropboxDialogsComposeTest {
             selected.set(encrypted)
             open()
             awaitNode(recovery)
+            val readyPassword = hasTestTag(passwordTag) and isEnabled()
+            val readySave = hasText(labels.getString(SyncR.string.ar_dropbox_save)) and hasAnyAncestor(isDialog()) and isEnabled()
+            awaitNode(readyPassword)
             edit(passwordTag, "x")
-            save(labels).assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
+            awaitNode(readySave)
+            compose.onNode(readySave).performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
             awaitNode(hasText(labels.getString(SyncR.string.ar_dropbox_error_wrong_password)) and hasAnyAncestor(isDialog()))
             assertNull(restored.get())
+            awaitNode(readyPassword)
             edit(passwordTag, "NativeStrong8!")
-            save(labels).assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
+            awaitNode(readySave)
+            compose.onNode(readySave).performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
             compose.waitUntil(60_000) { restored.get()?.contentEquals(historical) == true }
+            awaitNoDialog()
+            awaitNode(hasText(labels.getString(SyncR.string.ar_manual_open)) and isEnabled())
             assertArrayEquals(corrupted, record.readBytes())
         }
     }
@@ -1178,6 +1210,12 @@ class DropboxDialogsComposeTest {
     private fun awaitNode(matcher: SemanticsMatcher, timeoutMillis: Long = 20_000) {
         compose.waitUntil(timeoutMillis = timeoutMillis) {
             compose.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private fun awaitNoDialog() {
+        compose.waitUntil(timeoutMillis = 20_000) {
+            compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty()
         }
     }
 
