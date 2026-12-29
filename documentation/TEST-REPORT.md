@@ -1,5 +1,36 @@
 # Validation history
 
+## 1.6.1 restore review provenance
+
+The updated source commit is `708cfb6b18b906e646ed4d4206da4547c2bea76f`. The previous independent review covered `f03bbe147d0d34f32543aec7a633bd5102f22cf2`.
+
+The strict engine now checks the provenance of the exact `PreparedRestore` instance before applying it. Preparation records provenance only after authenticated decoding under the strict policy and completion of the restore review. A permissive preview or a caller-constructed review returns `INVALID_BACKUP` at the strict restore boundary. The provenance record is shared across engine instances and uses weak keys. The Android facade can prepare and apply the same authenticated review in separate operations. The existing revision, data fingerprint and authorization checks still run.
+
+The deterministic tests reproduced two successful restores without provenance on the reviewed commit. The updated build rejects permissive raw and ARGZ reviews and a new object constructed from an authenticated review's fields. The tests verify zero application calls for the rejected reviews and a successful restore across strict engine instances without another download. The 256 MiB file-backed test also previews and applies using separate strict instances.
+
+### Regression and ABI results
+
+- All 116 JVM tests passed across the three test modules. Lint, debug and minified sample release builds, and both Android instrumentation APK builds passed.
+- All 14 large-backup tests passed at 96 MiB of JVM heap.
+- On each of API 26 and API 35, two focused native facade tests and two Compose tests passed. They cover strict history restore, a review retained through provider backoff, strict first-connection restore, and rejection of a stale current-head review.
+- The staged builds retain the reviewed `PreparedRestore` JVM constructor and accessors, and all existing `BackupEngine` JVM signatures. The published baseline comparison found no new regressions against 1.2.1, 1.5.0 or 1.6.0. All 1,741 public JVM entries from the prior 1.6.1 review were retained.
+- A Java consumer compiled against the reviewed `PreparedRestore` ran with both refreshed artifact sets. The Java and Kotlin consumers compiled against published 1.6.0 also passed.
+
+### Artifact verification and review
+
+Both local coordinate sets contain the four 1.6.1 modules. The updated 40-file manifest covers the binaries, POMs, Gradle metadata, and source and documentation archives. The source archives match the updated production commit. The manifest SHA-256 is `a8956b5db04f537751a359904d8e16767465f285fea17a58707452644935c66f`. The original review stage remains available for comparison.
+
+```sh
+cd "$HOME/ar-dropbox-sync-encrypted-only"
+git diff --stat f03bbe147d0d34f32543aec7a633bd5102f22cf2..HEAD
+git ls-remote origin refs/heads/feature/encrypted-only-restore
+
+cd "$HOME/ar-dropbox-sync-1.6.1-candidate/provenance"
+sha256sum -c SHA256SUMS
+```
+
+The updated candidate awaits independent review. The release approval, authorized live Dropbox checks, and physical-device biometric checks remain release gates.
+
 ## 1.6.1 encrypted-only restore candidate
 
 The production sources are from commit `de395111322f3f55e0a997a8d0ab98473aafa01e`. The branch started at `de86a32ec81f2a5dfe7041e123c495f96a5cf98d`, the peeled commit for the published 1.6.0 tag.
