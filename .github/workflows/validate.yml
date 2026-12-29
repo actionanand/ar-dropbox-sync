@@ -89,3 +89,4 @@ jobs:
             dropbox-sync/build/reports/androidTests/
             sample-app/build/outputs/androidTest-results/
             sample-app/build/reports/androidTests/
+            build/instrumentation-diagnostics/

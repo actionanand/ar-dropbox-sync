@@ -5,6 +5,7 @@ import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.SystemClock
+import android.util.Log
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -63,15 +64,14 @@ import org.junit.rules.TestRule
 class DropboxDialogsComposeTest {
     private lateinit var compose: ComposeTestRule
 
-    // Queue async dialog recomposition for the focused recovery/history cases.
-    // The global queued rule stalled the cloud/provider lifecycle suite; tests
-    // using it must keep blocking native setup/checks separate from UI actions.
+    // Use the queued dispatcher only for the three manual recovery tests.
+    // Cloud/provider tests use the default: the historical review test stalled
+    // on both API levels when it was moved to the queued dispatcher.
     @get:Rule val composeRule = TestRule { base, description ->
         compose = when (description.methodName) {
             "lightManualRecoveryCanRetryAndCancel",
             "darkManualRecoveryCanRetryAndCancel",
-            "tamilManualRecoveryCanRetryAndCancel",
-            "historicalDropboxSelectionFallsBackToAOneTimePasswordDialog" ->
+            "tamilManualRecoveryCanRetryAndCancel" ->
                 createEmptyComposeRule(effectContext = StandardTestDispatcher())
             else -> createEmptyComposeRule()
         }
@@ -623,6 +623,10 @@ class DropboxDialogsComposeTest {
     }
 
     @Test fun historicalDropboxSelectionFallsBackToAOneTimePasswordDialog() {
+        fun phase(message: String) {
+            Log.i("TestRunner", "Historical review: $message")
+        }
+        phase("initialize fixture")
         val labels = instrumentation.targetContext.localized("en")
         val context = instrumentation.targetContext.applicationContext
         val id = "restore-password-${UUID.randomUUID()}"
@@ -634,11 +638,13 @@ class DropboxDialogsComposeTest {
         val current = "Current-test-password".toCharArray()
         val old = charArrayOf('a')
         try {
-            // Native setup completes before installing the panel, rather than
-            // blocking the test thread while its queued composition is active.
+            // Complete the native setup before mounting the panel. Keep the
+            // default Compose scheduler for this real I/O and lifecycle test.
+            phase("launch activity")
             val latest = ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
                 lateinit var activity: NotesActivity
                 scenario.onActivity { activity = it }
+                phase("prepare encrypted fixtures")
                 val (older, latest) = runBlocking {
                     assertTrue(sync.connect(activity) is SyncResult.Success)
                     assertTrue(sync.setBackupPassword(current, current) is SyncResult.Success)
@@ -646,10 +652,14 @@ class DropboxDialogsComposeTest {
                     remote.uploadNew("/sample-notes/Notes-old.backup", PasswordEnvelope.encrypt(payload, old, 4096)) to
                         remote.uploadNew("/sample-notes/Notes-current.backup", PasswordEnvelope.encrypt(payload, current, 4096))
                 }
+                val panelVisible = mutableStateOf(true)
+                phase("mount panel and await connection review")
                 scenario.onActivity { activity.setContent {
                     MaterialTheme {
-                        DropboxSyncPanel(sync, activity, Modifier.verticalScroll(rememberScrollState()),
-                            label = { labels.getString(it) })
+                        if (panelVisible.value) {
+                            DropboxSyncPanel(sync, activity, Modifier.verticalScroll(rememberScrollState()),
+                                label = { labels.getString(it) })
+                        }
                     }
                 } }
                 fun dialogControl(id: Int) = hasText(labels.getString(id)) and hasAnyAncestor(isDialog()) and isEnabled()
@@ -668,6 +678,7 @@ class DropboxDialogsComposeTest {
                     timeoutMillis = 60_000)
                 click(dialogControl(SyncR.string.ar_dropbox_restore_later))
                 noReview()
+                phase("connection review dismissed; open history")
                 val list = hasText(labels.getString(SyncR.string.ar_dropbox_list)) and isEnabled()
                 awaitNode(list)
                 compose.onNode(list).performScrollTo().performClick()
@@ -677,6 +688,7 @@ class DropboxDialogsComposeTest {
                     compose.onNodeWithTag(tag).performScrollTo().performClick()
                     click(dialogControl(SyncR.string.ar_dropbox_continue))
                 }
+                phase("review latest with saved password")
                 select(latest)
                 compose.waitUntil(60_000) { sync.state.value.restore?.file == latest }
                 val cancel = dialogControl(SyncR.string.ar_dropbox_cancel)
@@ -684,26 +696,38 @@ class DropboxDialogsComposeTest {
                 compose.onNodeWithTag(passwordTag).assertDoesNotExist()
                 click(cancel)
                 noReview()
+                phase("review older backup and await one-time password")
                 select(older)
                 awaitNode(hasTestTag(passwordTag) and isEnabled(), timeoutMillis = 60_000)
                 awaitNode(hasAnyAncestor(isDialog()) and hasText(labels.getString(SyncR.string.ar_dropbox_error_wrong_password)))
                 assertEquals(PasswordStatus.READY, sync.state.value.password)
                 edit(passwordTag, "a")
+                phase("submit one-time password")
                 click(dialogControl(SyncR.string.ar_dropbox_save))
                 compose.waitUntil(60_000) {
                     sync.state.value.restore?.file == older && !sync.state.value.busy &&
                         sync.operationState.value?.active != true
                 }
-                // Dismiss the actual historical review and drain the UI before
-                // ActivityScenario destroys its composition. Native credential
-                // verification must not mutate the open panel during teardown.
+                // The historical password dialog must be gone and the actual
+                // restore review visible before cancelling it.
+                awaitNode(hasText(labels.getString(SyncR.string.ar_dropbox_restore)) and hasAnyAncestor(isDialog()))
+                compose.onNodeWithTag(passwordTag).assertDoesNotExist()
+                phase("historical review ready; dismiss")
                 click(cancel)
                 noReview()
+                // Remove the panel from its existing composition on the main
+                // thread, then wait for its effects and semantics to disappear.
+                // Do not replace the Activity's root while it is recomposing.
+                phase("unmount panel and await idle")
+                compose.runOnIdle { panelVisible.value = false }
                 compose.waitForIdle()
-                scenario.onActivity { activity.setContent {} }
-                compose.waitForIdle()
+                compose.onNodeWithTag("ar-dropbox-backup-${older.id}").assertDoesNotExist()
+                awaitNoDialog()
+                phase("close activity")
                 latest
             }
+            // Do not publish new native state into a closing composition.
+            phase("verify saved password after activity closed")
             runBlocking {
                 assertTrue(sync.previewRestore(latest) is SyncResult.Success)
                 assertEquals(latest, sync.state.value.restore?.file)
@@ -711,6 +735,7 @@ class DropboxDialogsComposeTest {
                 assertTrue(notes.snapshot().isEmpty())
             }
         } finally {
+            phase("disconnect and clear fixture passwords")
             try { runBlocking { sync.disconnect() } }
             finally { current.fill('\u0000'); old.fill('\u0000') }
         }

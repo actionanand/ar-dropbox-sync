@@ -1,5 +1,11 @@
 # Validation history
 
+## 1.6.1 historical review scheduler correction
+
+[Run 52458623565](https://github.com/actionanand/ar-dropbox-sync/actions/runs/52458623565) passed the build and both 74-test native suites. Both sample jobs stalled in the same case, `historicalDropboxSelectionFallsBackToAOneTimePasswordDialog`, after 31 completed tests on API 35 and 32 completed tests (one skipped) on API 26, with zero reported failures. The test ran without completion for about 19 and 18 minutes respectively until the existing 35-minute job timeout. This reproduces the stall after the preceding commit expanded the queued Compose dispatcher to the historical cloud test; the precise blocked call was not captured.
+
+Restore the default dispatcher for the historical cloud test and retain the queued dispatcher only for the three manual recovery cases that completed successfully. Keep the encrypted fixture, saved-password and temporary-password assertions, explicit review dismissals and no-restore assertion. Unmount the panel through Compose state on the UI thread and await idle before closing the Activity; verify the saved credential and disconnect only after closure. Add phase logging for the historical test, and a 27-minute instrumentation command budget within the existing 35-minute job timeout so failure diagnostics and available reports can be uploaded. Both API levels and all tests remain required. No production sources, dependencies or version changes are included. Hosted verification of this correction is pending.
+
 ## 1.6.1 historical review teardown follow-up
 
 [Run 52455597266](https://github.com/actionanand/ar-dropbox-sync/actions/runs/52455597266) passed the build and API 26 jobs. On API 35 the earlier dark manual recovery and manual reset tests completed successfully, as confirmed by the per-test logs. The sample process then crashed in `historicalDropboxSelectionFallsBackToAOneTimePasswordDialog` at Activity destruction: `ArrayIndexOutOfBoundsException` inside Compose's `SlotWriter.removeSlots` / `CompositionImpl.dispose`. The native suite completed, but the process crash prevented the rest of the sample suite from running. No release was created.
