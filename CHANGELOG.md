@@ -1,11 +1,12 @@
 # Changelog
 
-## 1.6.1 candidate
+## 1.6.1
 
 - Add opt-in `requireEncryptedRestore` to `DropboxSyncConfig` and `ManualBackupPasswordConfig`. The default still accepts raw, ARGZ and encrypted ARDS v1–v3 backups.
 - Strict restores require authenticated ARDS v1, v2 or v3 on both byte-array and file-backed paths. Unencrypted or structurally invalid inputs use the existing invalid-backup errors. Historical passwords remain scoped to a single restore attempt.
 - Keep write protection and compression independent of the restore policy. Preserve Dropbox upload verification, interrupted transfer recovery, and the existing destructive reset review and ownership checks.
-- Retain previously published configuration constructors, copy methods and Kotlin default-argument JVM entry points.
+- Require authenticated provenance for the exact prepared restore review at the strict engine's restore boundary. Reject permissively prepared or caller-constructed reviews with `INVALID_BACKUP` before applying data; reviews authenticated under strict policy remain valid across engine instances.
+- Retain previously published configuration constructors, copy methods, Kotlin default-argument JVM entry points and `PreparedRestore` constructor/accessors.
 
 ## 1.6.0
 

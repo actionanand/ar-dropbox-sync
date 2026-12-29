@@ -1,5 +1,11 @@
 # Upgrading an existing Android backup implementation
 
+## Upgrading to 1.6.1
+
+Upgrade the Android and optional Compose modules together; core and crypto resolve transitively. Existing 1.6.0 consumers can keep their existing configuration and restore behavior. The new `requireEncryptedRestore` setting defaults to `false`; enable it only for datasets that must restore authenticated ARDS v1–v3 backups. Use `withEncryptedRestoreRequired(true)` on an existing configuration or the Kotlin named option. Strict restores reject plaintext and unencrypted ARGZ, even when their filenames match the configured extension. Existing encrypted backups continue to require their original password.
+
+To enforce encrypted-only backups in both directions, enable the corresponding write-protection setting as well. Turning on strict restore does not rewrite or delete earlier backups. Decide how users will migrate or retire any plaintext history before enabling strict mode. Generate a fresh strict restore review rather than transferring a review prepared with the permissive policy. [Configuration](CONFIGURATION.md#encrypted-only-restores) · [Manual backups](MANUAL-BACKUPS.md#encrypted-only-restore) · [Validation history](TEST-REPORT.md#161-restore-review-provenance)
+
 ## Upgrading to 1.5.0
 
 New Dropbox and offline manual backups default to compression. Existing consumers that omit `compressionEnabled` get the new default, including consumers compiled against 1.4.1. Existing explicit `compressionEnabled = false` settings continue to write uncompressed files. Set that value in your cloud or manual configuration if older readers depend on uncompressed writes.

@@ -41,7 +41,7 @@ Version 1.6.1 adds `requireEncryptedRestore` to `DropboxSyncConfig` and `ManualB
 | Off | Encrypted-only | The setting allows unencrypted writes. A strict consumer can only restore authenticated ARDS backups. |
 | On | Encrypted-only | New backups require a password and restores require authenticated ARDS. |
 
-Compression defaults to `true` in both modes. Strict restores accept both compressed and uncompressed ARDS, including older backups that still need their original password. For Dropbox, the policy also applies to the remote head during sync comparison. A plaintext head returns `INVALID_BACKUP`. Existing upload verification and the reviewed password-reset workflow can still recognize legacy backups for their original purposes.
+Compression defaults to `true` in both modes. Strict restores accept both compressed and uncompressed ARDS, including older backups that still need their original password. For Dropbox, the policy also applies to the remote head during sync comparison. A plaintext head returns `INVALID_BACKUP`. Existing upload verification and the reviewed password-reset workflow can still recognize legacy backups for their original purposes. A strict engine also requires the exact restore review prepared under strict policy at the apply boundary; permissive or reconstructed reviews fail with `INVALID_BACKUP`. An authenticated review may be applied by a separate strict engine in the same process, subject to the existing ownership and revision checks.
 
 An existing consumer such as LocalTell can omit the option. A strict consumer such as CardNest can enable write protection and strict restore together.
 

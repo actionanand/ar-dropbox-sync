@@ -1,5 +1,11 @@
 # Android facade API
 
+## Encrypted-only restore in 1.6.1
+
+`DropboxSyncConfig.requireEncryptedRestore` and `ManualBackupPasswordConfig.requireEncryptedRestore` default to `false`. Enable this option per dataset to reject raw and unencrypted ARGZ restores and require authenticated ARDS v1–v3 on both byte-array and file-backed paths. The option does not enable encryption for new writes; also set the corresponding write-protection option when both are required. Use `withEncryptedRestoreRequired(true)` to opt in on an existing configuration (including Java callers).
+
+A strict `BackupEngine.restore(prepared, mode)` accepts only the exact review authenticated under the strict policy. Passing a permissive or caller-constructed review fails with `INVALID_BACKUP` before data is applied. A strict review can be passed between strict engine instances in the same process; the existing remote revision, local fingerprint and authorization guards still apply. Create a new strict preview rather than reconstructing a review from its fields. [Configuration](CONFIGURATION.md#encrypted-only-restores) · [Manual backup policy](MANUAL-BACKUPS.md#encrypted-only-restore)
+
 ## Background operations in 1.5.0
 
 Use an operation handle for work that should survive Activity or WebView recreation. Existing suspend methods keep caller cancellation. See the [operation API, notification settings and Android execution limits](BACKGROUND-OPERATIONS.md).
@@ -16,7 +22,7 @@ For a review reached through comparison, use `previewCurrentRestore(file)` with 
 
 ## Restore authentication and manual password reuse in 1.4.0
 
-`previewRestore(file)` and `previewRestore(file, null)` try the current account and dataset's saved password for a verified encrypted file. Plaintext and ARGZ previews bypass the password vault. A historical password supplied to `previewRestore(file, password)` is used only for that operation. An incorrect password and damaged authenticated data share `INCORRECT_PASSWORD_OR_TAMPERED`. The existing restore ticket still requires a separate explicit confirmation.
+`previewRestore(file)` and `previewRestore(file, null)` try the current account and dataset's saved password for a verified encrypted file. With the default permissive restore policy, plaintext and ARGZ previews bypass the password vault. Strict mode instead rejects them before credential retrieval. A historical password supplied to `previewRestore(file, password)` is used only for that operation. An incorrect password and damaged authenticated data share `INCORRECT_PASSWORD_OR_TAMPERED`. The existing restore ticket still requires a separate explicit confirmation.
 
 The Android module exposes the offline `ManualBackupPasswordManager`. The Compose module exposes `ManualBackupControls` for the same manager. [Configuration and examples](MANUAL-BACKUPS.md)
 

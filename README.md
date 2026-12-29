@@ -2,11 +2,11 @@
 
 AR Dropbox Sync is an Android library for backing up and restoring application snapshots. Your app defines the data, validates restored files, and applies changes in a local transaction. The library handles Dropbox authorization, backup comparison, verified transfers, scheduling, retention, and optional password protection. You can use the Material 3 Compose controls or build your own UI around the native API.
 
-**Latest published release: 1.6.0** — available from Maven Central and JitPack. Apache-2.0 licensed. [Release notes](https://github.com/actionanand/ar-dropbox-sync/releases/tag/1.6.0) · [Installation and compatibility](documentation/INSTALLATION.md) · [Test report](documentation/TEST-REPORT.md)
+**Current source version: 1.6.1** — the installation examples target this release. Verify availability in the selected registry before consuming it; 1.6.0 is the previously verified public version. Apache-2.0 licensed. [Release notes](https://github.com/actionanand/ar-dropbox-sync/releases/tag/1.6.1) · [Installation and compatibility](documentation/INSTALLATION.md) · [Test report](documentation/TEST-REPORT.md)
 
 **Configuration reference:** [Defaults at a glance](#backup-defaults) · [All cloud options](documentation/CONFIGURATION.md) · [Background transfers and notifications](documentation/BACKGROUND-OPERATIONS.md) · [Manual backups](documentation/MANUAL-BACKUPS.md) · [Password rules](documentation/ENCRYPTION.md)
 
-Version **1.6.0** adds [file-based manual backups and restores](documentation/FILE-MANUAL-BACKUPS.md) and [optional biometric password reset](documentation/BIOMETRIC-RESET.md). The unpublished **1.6.1** candidate adds [opt-in encrypted-only restores](documentation/CONFIGURATION.md#encrypted-only-restores) for Dropbox Sync and Manual Backup.
+Version **1.6.0** adds [file-based manual backups and restores](documentation/FILE-MANUAL-BACKUPS.md) and [optional biometric password reset](documentation/BIOMETRIC-RESET.md). Version **1.6.1** adds [opt-in encrypted-only restores](documentation/CONFIGURATION.md#encrypted-only-restores) for Dropbox Sync and Manual Backup.
 
 ## Choose a module
 
@@ -25,7 +25,7 @@ Keep `google()` and `mavenCentral()` in `dependencyResolutionManagement.reposito
 
 ```kotlin
 dependencies {
-    implementation("io.github.actionanand.ar:dropbox-sync-compose:1.6.0")
+    implementation("io.github.actionanand.ar:dropbox-sync-compose:1.6.1")
 }
 ```
 
@@ -33,7 +33,7 @@ For a custom UI, Capacitor Android bridge or offline manual backups without Comp
 
 ```kotlin
 dependencies {
-    implementation("io.github.actionanand.ar:dropbox-sync:1.6.0")
+    implementation("io.github.actionanand.ar:dropbox-sync:1.6.1")
 }
 ```
 
@@ -51,20 +51,20 @@ Then choose one dependency in the app's `build.gradle.kts`:
 
 ```kotlin
 dependencies {
-    implementation("com.github.actionanand.ar-dropbox-sync:dropbox-sync-compose:1.6.0")
+    implementation("com.github.actionanand.ar-dropbox-sync:dropbox-sync-compose:1.6.1")
     // Without Compose, replace the line above with:
-    // implementation("com.github.actionanand.ar-dropbox-sync:dropbox-sync:1.6.0")
+    // implementation("com.github.actionanand.ar-dropbox-sync:dropbox-sync:1.6.1")
 }
 ```
 
 Use one registry's artifact group per application, not both. The entry module resolves the necessary core and crypto modules transitively; there is no need to install all four manually.
 
-| Published module | Maven Central | JitPack |
+| Release module | Maven Central | JitPack |
 | --- | --- | --- |
-| `dropbox-sync-compose` | [Artifact](https://central.sonatype.com/artifact/io.github.actionanand.ar/dropbox-sync-compose/1.6.0) | [POM](https://jitpack.io/com/github/actionanand/ar-dropbox-sync/dropbox-sync-compose/1.6.0/dropbox-sync-compose-1.6.0.pom) |
-| `dropbox-sync` | [Artifact](https://central.sonatype.com/artifact/io.github.actionanand.ar/dropbox-sync/1.6.0) | [POM](https://jitpack.io/com/github/actionanand/ar-dropbox-sync/dropbox-sync/1.6.0/dropbox-sync-1.6.0.pom) |
-| `sync-core` | [Artifact](https://central.sonatype.com/artifact/io.github.actionanand.ar/sync-core/1.6.0) | [POM](https://jitpack.io/com/github/actionanand/ar-dropbox-sync/sync-core/1.6.0/sync-core-1.6.0.pom) |
-| `sync-crypto` | [Artifact](https://central.sonatype.com/artifact/io.github.actionanand.ar/sync-crypto/1.6.0) | [POM](https://jitpack.io/com/github/actionanand/ar-dropbox-sync/sync-crypto/1.6.0/sync-crypto-1.6.0.pom) |
+| `dropbox-sync-compose` | [Artifact](https://central.sonatype.com/artifact/io.github.actionanand.ar/dropbox-sync-compose/1.6.1) | [POM](https://jitpack.io/com/github/actionanand/ar-dropbox-sync/dropbox-sync-compose/1.6.1/dropbox-sync-compose-1.6.1.pom) |
+| `dropbox-sync` | [Artifact](https://central.sonatype.com/artifact/io.github.actionanand.ar/dropbox-sync/1.6.1) | [POM](https://jitpack.io/com/github/actionanand/ar-dropbox-sync/dropbox-sync/1.6.1/dropbox-sync-1.6.1.pom) |
+| `sync-core` | [Artifact](https://central.sonatype.com/artifact/io.github.actionanand.ar/sync-core/1.6.1) | [POM](https://jitpack.io/com/github/actionanand/ar-dropbox-sync/sync-core/1.6.1/sync-core-1.6.1.pom) |
+| `sync-crypto` | [Artifact](https://central.sonatype.com/artifact/io.github.actionanand.ar/sync-crypto/1.6.1) | [POM](https://jitpack.io/com/github/actionanand/ar-dropbox-sync/sync-crypto/1.6.1/sync-crypto-1.6.1.pom) |
 
 [Complete Gradle setup](documentation/INSTALLATION.md) · [Maven Central namespace](https://central.sonatype.com/namespace/io.github.actionanand.ar) · [JitPack project](https://jitpack.io/#actionanand/ar-dropbox-sync)
 
@@ -96,7 +96,7 @@ fun <T : Any> initializeDropbox(
 )
 ```
 
-Keep the namespace and directory stable across upgrades. Supply your public Dropbox App Key through the host's build configuration. Set `passwordProtectionEnabled = true` when the dataset requires a Dropbox backup password. Set `compressionEnabled = false` if new files must use the older uncompressed format. [Configuration](documentation/CONFIGURATION.md)
+Keep the namespace and directory stable across upgrades. Supply your public Dropbox App Key through the host's build configuration. Set `passwordProtectionEnabled = true` when the dataset requires a Dropbox backup password. To also reject plaintext and unencrypted ARGZ restores, set `requireEncryptedRestore = true` (1.6.1 or newer). Set `compressionEnabled = false` if new files must use the older uncompressed format. [Configuration](documentation/CONFIGURATION.md)
 
 ### Compose
 
@@ -184,7 +184,7 @@ Use `ManualBackupControls` for Compose, or call `encode()` for an export and `de
 | Retention | No count limit, with an owned-only policy for eligible cleanup | Set `retentionCount`. Use `MANAGED_DIRECTORY` only for a dedicated backup folder. |
 | Cloud password protection | Off | Set `passwordProtectionEnabled = true`. Use `initializeWithPasswordPolicy()` for rules on new passwords. |
 | Manual password protection | On when using the manual password manager | Set `ManualBackupPasswordConfig.passwordProtectionEnabled` for new exports. Restore still recognizes older formats. |
-| Encrypted-only restore | Off | In the 1.6.1 candidate, set `requireEncryptedRestore = true` to require authenticated ARDS input. |
+| Encrypted-only restore | Off | Since 1.6.1, set `requireEncryptedRestore = true` to require authenticated ARDS input. |
 | Compression | **On starting in 1.5.0** for new Dropbox and manual writes | Set `compressionEnabled = false` in either configuration to write uncompressed backups. Restore detects both formats. |
 | Storage limits | No configured Dropbox file ceiling. Adapter and format limits still apply. | Set `maxBackupBytes` and `maxDecodedBackupBytes`. The manual manager requires explicit stored and decoded limits. |
 | Progress dialog | **60 seconds**, with immediate background continuation available | Set `foregroundWaitMillis` in milliseconds. Use `null` to disable automatic minimization or `0` to minimize immediately. |
