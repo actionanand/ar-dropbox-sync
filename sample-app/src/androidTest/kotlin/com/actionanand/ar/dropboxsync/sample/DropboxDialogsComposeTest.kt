@@ -22,6 +22,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.test.core.app.ActivityScenario
@@ -53,16 +54,29 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.junit.rules.TestRule
 
 /** Use Compose semantics, not platform accessibility projections or screen-coordinate field order.
  * The separate device test still exercises the actual IME and screen bounds. */
 @RunWith(AndroidJUnit4::class)
 @OptIn(ExperimentalTestApi::class)
 class DropboxDialogsComposeTest {
-    // Keep recompositions queued on the rule's test scheduler when a real I/O
-    // coroutine completes. The default unconfined dispatcher can resume a
-    // dialog SideEffect inline on a worker thread in instrumentation tests.
-    @get:Rule val compose = createEmptyComposeRule(effectContext = StandardTestDispatcher())
+    private lateinit var compose: ComposeTestRule
+
+    // The queued scheduler is needed only for the credential-recovery dialogs,
+    // where an I/O completion previously resumed a dialog SideEffect on a worker.
+    // Do not impose it on the runBlocking-based cloud/provider lifecycle tests:
+    // both CI emulators stalled at the start of that suite with the global rule.
+    @get:Rule val composeRule = TestRule { base, description ->
+        compose = when (description.methodName) {
+            "lightManualRecoveryCanRetryAndCancel",
+            "darkManualRecoveryCanRetryAndCancel",
+            "tamilManualRecoveryCanRetryAndCancel" ->
+                createEmptyComposeRule(effectContext = StandardTestDispatcher())
+            else -> createEmptyComposeRule()
+        }
+        compose.apply(base, description)
+    }
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val policy = PasswordPolicy(8, 18, requireUppercase = true, requireLowercase = true,
         requireNumber = true, requireSpecialCharacter = true, rejectWeakPasswords = true)

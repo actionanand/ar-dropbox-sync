@@ -1,5 +1,11 @@
 # Validation history
 
+## 1.6.1 instrumentation scheduler follow-up
+
+[Run 52448697940](https://github.com/actionanand/ar-dropbox-sync/actions/runs/52448697940) compiled and passed the build job and both native instrumentation suites. Both sample jobs stalled after reaching 13/45 (API 35, no skips) and 14/45 (API 26, one skip), with no further progress for approximately 34 and 39 minutes respectively. The maintainer cancelled the run. The logs do not identify the active test, so they do not establish an exact deadlock location. Applying `StandardTestDispatcher` globally was the only test scheduling change and is the primary suspect.
+
+Keep the previous default rule for the existing cloud/provider, password/reset and lifecycle tests; opt in to the queued dispatcher only for the three manual credential-recovery tests affected by the earlier off-main dialog recomposition. Retain all explicit synchronization and security assertions. Both API matrix jobs now have a 35-minute timeout, stream the Android test runner's start/finish messages, and upload available reports on failure. Production library sources and the 1.6.1 version remain unchanged. The new matrix must pass before starting a fresh release run.
+
 ## 1.6.1 hosted instrumentation follow-up
 
 The documentation-only candidate `d995e554ecfc85330ba836e49d1dbbcd14d69885` passed the build and API 35 jobs in [feature validation run 52443353538](https://github.com/actionanand/ar-dropbox-sync/actions/runs/52443353538). The API 26 sample Compose suite failed `manualControlsResumeOnceOfferTemporaryRestoreAndConfirmReset` because the test could not find the reset confirmation warning after cancelling the change-password dialog. The identical master source passed all jobs in [run 52443465464](https://github.com/actionanand/ar-dropbox-sync/actions/runs/52443465464). [Release run 52443796033](https://github.com/actionanand/ar-dropbox-sync/actions/runs/52443796033) passed preflight, the build and API 26 jobs but failed API 35's `darkManualRecoveryCanRetryAndCancel` with `CalledFromWrongThreadException` from Compose Dialog side effects in the test frame clock. No release or registry dispatch occurred in that run.

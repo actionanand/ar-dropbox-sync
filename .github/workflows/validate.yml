@@ -49,6 +49,7 @@ jobs:
 
   instrumentation:
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -76,4 +77,15 @@ jobs:
           api-level: ${{ matrix.api-level }}
           arch: x86_64
           disable-animations: true
-          script: bash gradlew :dropbox-sync:connectedDebugAndroidTest :sample-app:connectedDebugAndroidTest
+          script: bash scripts/run-android-instrumentation.sh
+      - name: Upload instrumentation reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: instrumentation-api-${{ matrix.api-level }}-reports
+          if-no-files-found: ignore
+          path: |
+            dropbox-sync/build/outputs/androidTest-results/
+            dropbox-sync/build/reports/androidTests/
+            sample-app/build/outputs/androidTest-results/
+            sample-app/build/reports/androidTests/
