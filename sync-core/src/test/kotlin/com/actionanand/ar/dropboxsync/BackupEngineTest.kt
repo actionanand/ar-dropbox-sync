@@ -57,6 +57,46 @@ class BackupEngineTest {
         }
     }
 
+    @Test fun strictRestoreRejectsAPlaintextReviewPreparedByAPermissiveEngine() = runBlocking {
+        adapter.value = "Local synthetic data"
+        val initialJournal = journal.value
+        val incoming = "Remote synthetic data".encodeToByteArray()
+        val strict = BackupEngine(config.withEncryptedRestoreRequired(), adapter, remote, journal, Plaintext(), {})
+        for (stored in listOf(incoming, BackupCompression.compress(incoming, 1024))) {
+            val file = remote.uploadNew(config.fixedBackupPath, stored)
+            val review = engine.preview(file, null)
+            assertEquals(file, review.ticket.file)
+            assertEquals(incoming.decodeToString(), review.ticket.preview.summary)
+            assertError(SyncError.INVALID_BACKUP) { strict.restore(review, RestoreMode.REPLACE) }
+            assertEquals(0, adapter.applyCalls)
+            assertEquals("Local synthetic data", adapter.value)
+            assertEquals(initialJournal, journal.value)
+            remote.deleteIfCurrent(file)
+        }
+    }
+
+    @Test fun strictReviewCanBeAppliedByAnotherStrictEngine() = runBlocking {
+        adapter.value = "Local synthetic data"
+        val stored = PasswordEnvelope.encrypt("Verified synthetic data".encodeToByteArray(), charArrayOf('z'), 1024)
+        val file = remote.uploadNew(config.fixedBackupPath, stored)
+        val strictConfig = config.withEncryptedRestoreRequired()
+        val reviewer = BackupEngine(strictConfig, adapter, remote, journal, Plaintext(), {})
+        val restorer = BackupEngine(strictConfig.copy(), adapter, remote, journal, Plaintext(), {})
+        val review = reviewer.previewWithSavedPassword(file) { charArrayOf('z') }
+
+        val withoutProvenance = BackupEngine.PreparedRestore(
+            review.ticket, review.localFingerprint, review.files, review.incoming,
+        )
+        assertError(SyncError.INVALID_BACKUP) { restorer.restore(withoutProvenance, RestoreMode.REPLACE) }
+        assertEquals(0, adapter.applyCalls)
+        val downloads = remote.downloads
+
+        assertTrue(restorer.restore(review, RestoreMode.REPLACE).changed)
+        assertEquals("Verified synthetic data", adapter.value)
+        assertEquals(1, adapter.applyCalls)
+        assertEquals(downloads, remote.downloads)
+    }
+
     @Test fun encryptedOnlyArrayReviewsAuthenticateHistoricalPasswordsAndAllArdsFormats() = runBlocking {
         val strict = BackupEngine(config.withEncryptedRestoreRequired(), adapter, remote, journal, Plaintext(), {
             if (!active) throw SyncException(SyncError.SESSION_CHANGED)

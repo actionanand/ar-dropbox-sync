@@ -23,12 +23,14 @@ class LargeBackupTest {
             compressed = true, decodedLimit = largeSize).sync(password).uploaded)
         assertTrue(uploaded.size < 8L * 1024 * 1024)
         adapter.value = 0
-        val restored = engine(adapter, remote, 8L * 1024 * 1024, journal = journal, decodedLimit = largeSize,
+        val reviewer = engine(adapter, remote, 8L * 1024 * 1024, journal = journal, decodedLimit = largeSize,
             encryptedOnly = true)
         val saved = password.copyOf()
-        val preview = restored.previewWithSavedPassword(uploaded) { saved }
+        val preview = reviewer.previewWithSavedPassword(uploaded) { saved }
         assertTrue(saved.all { it == '\u0000' })
-        assertTrue(restored.restore(preview, RestoreMode.REPLACE).changed)
+        val restorer = engine(adapter, remote, 8L * 1024 * 1024, journal = journal, decodedLimit = largeSize,
+            encryptedOnly = true)
+        assertTrue(restorer.restore(preview, RestoreMode.REPLACE).changed)
         assertEquals(largeSize, adapter.value)
         assertTrue(directory.root.listFiles().orEmpty().none { it.name.endsWith(".work") })
     }

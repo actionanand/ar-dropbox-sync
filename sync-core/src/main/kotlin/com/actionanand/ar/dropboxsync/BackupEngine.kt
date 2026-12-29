@@ -7,7 +7,9 @@ import java.io.DataInputStream
 import java.io.File
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import java.util.Collections
 import java.util.UUID
+import java.util.WeakHashMap
 
 /** Save each state transition atomically. Treat malformed state as a storage error. */
 interface SyncJournal {
@@ -77,6 +79,19 @@ class BackupEngine<T : Any>(
         internal val files: List<BackupFile>,
         internal val incoming: T,
     )
+
+    private object VerifiedEncryptedReviews {
+        // PreparedRestore uses object identity. Weak keys release discarded reviews without retaining their data.
+        private val reviews = Collections.synchronizedSet(
+            Collections.newSetFromMap(WeakHashMap<PreparedRestore<*>, Boolean>()),
+        )
+
+        fun record(review: PreparedRestore<*>) {
+            reviews.add(review)
+        }
+
+        operator fun contains(review: PreparedRestore<*>): Boolean = review in reviews
+    }
 
     suspend fun list(): List<BackupFile> {
         checkpoint(SyncStage.LISTING)
@@ -446,19 +461,34 @@ class BackupEngine<T : Any>(
         listOf(file.id, "path:" + file.path.lowercase(java.util.Locale.ROOT))
 
     suspend fun preview(file: BackupFile, password: CharArray?): PreparedRestore<T> =
-        prepareRestore(file) { decode(file, password) }
+        prepareRestoreFromRemote(file, password = password)
 
     /** Look up an owned password only for an encrypted, verified file and clear it after decoding. */
     suspend fun previewWithSavedPassword(file: BackupFile, readPassword: () -> CharArray?): PreparedRestore<T> =
-        prepareRestore(file) { decode(file, null, readPassword = readPassword) }
+        prepareRestoreFromRemote(file, readPassword = readPassword)
 
     /** Prepare a comparison review only while the compared file remains the reviewable head. */
     suspend fun previewCurrent(file: BackupFile, readPassword: () -> CharArray?): PreparedRestore<T> =
-        prepareRestore(file, requireCurrent = true) { decode(file, null, readPassword = readPassword) }
+        prepareRestoreFromRemote(file, requireCurrent = true, readPassword = readPassword)
 
     /** A temporary password can authenticate the compared head without changing saved credentials. */
     suspend fun previewCurrent(file: BackupFile, password: CharArray): PreparedRestore<T> =
-        prepareRestore(file, requireCurrent = true, verifyRemoteAfterRead = true) { decode(file, password) }
+        prepareRestoreFromRemote(file, password = password, requireCurrent = true, verifyRemoteAfterRead = true)
+
+    private suspend fun prepareRestoreFromRemote(
+        file: BackupFile,
+        password: CharArray? = null,
+        requireCurrent: Boolean = false,
+        verifyRemoteAfterRead: Boolean = false,
+        readPassword: (() -> CharArray?)? = null,
+    ): PreparedRestore<T> {
+        val requireEncrypted = config.requireEncryptedRestore
+        val review = prepareRestore(file, requireCurrent, verifyRemoteAfterRead) {
+            decode(file, password, requireEncrypted, readPassword)
+        }
+        if (requireEncrypted) VerifiedEncryptedReviews.record(review)
+        return review
+    }
 
     private suspend fun prepareRestore(
         file: BackupFile, requireCurrent: Boolean = false, verifyRemoteAfterRead: Boolean = false, read: suspend () -> T,
@@ -479,7 +509,9 @@ class BackupEngine<T : Any>(
             localFingerprint, files, incoming)
     }
 
+    /** Apply a prepared review. A strict engine requires a review authenticated under the strict policy. */
     suspend fun restore(prepared: PreparedRestore<T>, mode: RestoreMode): RestoreReport {
+        if (config.requireEncryptedRestore && prepared !in VerifiedEncryptedReviews) fail(SyncError.INVALID_BACKUP)
         if ((mode == RestoreMode.MERGE && !prepared.ticket.preview.canMerge) ||
             (mode == RestoreMode.REPLACE && !prepared.ticket.preview.canReplace)) fail(SyncError.INVALID_SELECTION)
         if (list() != prepared.files) fail(SyncError.REMOTE_CHANGED)
