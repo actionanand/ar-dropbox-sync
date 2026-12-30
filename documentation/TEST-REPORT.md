@@ -1,5 +1,44 @@
 # Validation history
 
+## 1.6.2 notification lifecycle audit
+
+The audit of `a4a17b4` found three gaps. The live WorkManager observer lacked the recovered observer's exception boundary. Startup marked reconciliation complete even when notification service calls failed. An unexpected recovered observer failure released the job slot but left a queued manual wait visible without an observer or deadline.
+
+Live and recovered waits now share exponential observation backoff with a 60-second maximum delay and the original schedule deadline. Unexpected observer exceptions retire the notification and release any live waiting reservation while leaving WorkManager in control of backup execution. Explicit cancellation and supersession continue to target the original operation. Notification cleanup retries exact tags after temporary failures when retiring progress and recovered notices.
+
+Startup marks completion after a successful scan. Concurrent requests share the scan and its backoff. A partially cancelled wait retains the replacement until posting succeeds or the wait becomes obsolete. A stable replacement tag makes subsequent scans idempotent. Scoped observers can start after a successful part of a scan, before the remaining cleanup succeeds. The original transfer channel, namespace, request, attempt, account generation and schedule windows still determine ownership.
+
+The new instrumented cases cover live transient errors, cancellation, window expiry during backoff, unexpected live and recovered exceptions, and concurrent startup requests with failures in the notification snapshot, cancellation and replacement post. The existing WorkManager, observer ownership, permission, startup and duplicate-upload regressions remain in the matrix.
+
+| Lifecycle | Production paths reviewed |
+| --- | --- |
+| Active and terminal | Manual, scheduled, and queued entry points, provider checks, success after verified upload, no-change results, retryable errors, exhausted retries, and recovery-required outcomes. The operation owner completes presentation independently of the progress collector. |
+| Waiting and retry | Network constraints, cancellation before or after a retry claim, pending upload verification, window rollover, WorkManager removal and completion, and schedule or authorization changes. The observation retry is independent of the backup retry budget. |
+| Service and restart | Foreground promotion, app backgrounding and return, service teardown and timeout callbacks, process startup, and reconciliation of Android notices. After reboot, WorkManager owns work resumption and the startup scan uses the notices Android returns. |
+| Ownership and visibility | Account generation, namespace, operation identity and cancellation token, exact notification key, explicit dismissal, delayed updates, and Android notification enablement. The API 26 and 35 tests include unrelated host notifications. |
+
+Focused API 35 notification and worker tests finished in 35.816 seconds with 33 passed, zero failed and one in-process revocation skip. Separate API 35 checks passed restart reconciliation, foreground completion and explicit stop, immediate retry of a possibly committed upload, and password setup-to-unlock. The first real permission run reported zero passed, one failed and zero skipped in 35.116 seconds. The fixture timed out while the Android system prompt was visible. The clean API 35 run passed the denial and subsequent grant checks with one passed, zero failed and zero skipped in 15.641 seconds.
+
+The isolated build used the uncommitted source on `a4a17b4610e2278f0f9b71cff875102e5a8e0c68`. The 62-file production manifest at `.gradle/notice162/audit162/production-SHA256SUMS` has SHA-256 `4aec1a2851b374e08960b832bf5a4b1aa63c38689e386ae13a3b0d3d55d9abfd`. The build passed all 116 JVM tests, Android lint, debug and minified release assembly, and both instrumentation APK builds. Tamil and Sanskrit each matched the 184 English Compose strings and 32 English native strings, including format placeholders. Git whitespace checks passed against `master`.
+
+Maven-local staging passed for all four modules in both coordinate groups. The 40-file checksum verification, eight source archive comparisons, and POM and Gradle metadata checks passed. The artifact manifest at `.gradle/notice162/audit162/SHA256SUMS` has SHA-256 `5f3dfb813a831e69382f91928996bd57e2c038334a69a618048584a8da736dd7`. Kotlin public ABI dumps in both coordinate groups match published 1.6.1 for all four modules.
+
+All 12 large-backup JVM cases passed at a 96 MiB heap limit. The sample built in debug and minified release modes against each of the two isolated artifact sets. The APK identities are recorded in `.gradle/notice162/audit162/instrumentation-SHA256SUMS`.
+
+| Android API | Serial suite | Passed | Failed | Skipped | Duration |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 26 | Native | 98 | 0 | 1 | 359.396 s |
+| 26 | Sample | 45 | 0 | 1 | 455.438 s |
+| 35 | Native | 98 | 0 | 1 | 620.100 s |
+| 35 | Sample, first run | 41 | 4 | 1 | 497.788 s |
+| 35 | Sample, fresh emulator rerun | 45 | 0 | 1 | 546.487 s |
+
+The first API 35 sample run failed on Back and outside-tap dismissal after the dropdown width assertions had passed. Two password dialog cases timed out finding an accessibility node. All four passed on API 26 and on a fresh API 35 emulator with the screen kept awake, using the same verified APKs and unchanged assertions. The initial input and accessibility failures did not recur. The exact cause of the first run's failures remains unconfirmed. The sample test APK and corresponding test code match the reviewed baseline.
+
+API 26 skipped the Android 13+ runtime permission fixture. Both full API 35 sample runs skipped that fixture because a separate case had already granted permission. The native revocation skips require an AppOps change that the running emulators did not report.
+
+The candidate is ready for maintainer merge review. Publication remains gated on physical LocalTell notification behavior and permission revocation, Journey notification isolation on that device, authorized live Dropbox testing, an OS-enforced foreground-service timeout, and a representative production-signed LocalTell upgrade. The test matrix uses synthetic data and providers.
+
 ## 1.6.2 recovered waiting observer recovery
 
 Review of `f2c28225fc8f37d57dd0934081ff874aa2c65f5a` found that temporary WorkManager and local-storage errors ended a recovered waiting observer without releasing its registered job. A manual queued wait has no schedule window to expire, so that could leave its notification visible indefinitely.

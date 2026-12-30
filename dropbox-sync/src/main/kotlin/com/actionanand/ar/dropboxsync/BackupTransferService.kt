@@ -10,13 +10,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.content.res.Resources
-import android.database.SQLException
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.VectorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.service.notification.StatusBarNotification
 import android.text.format.Formatter
 import android.util.Log
 import kotlinx.coroutines.CancellationException
@@ -31,7 +31,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
-import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -110,9 +109,8 @@ internal class TransferServiceEntry(
     fun stopProgress(context: Context) {
         if (stopped) return
         stopped = true
-        val manager = context.getSystemService(NotificationManager::class.java)
-        notificationCall { manager.cancel(tag, notificationId) }
-        waitingTag?.let { noticeTag -> notificationCall { manager.cancel(noticeTag, notificationId) } }
+        BackupTransferService.retireNotice(context, tag, notificationId)
+        waitingTag?.let { BackupTransferService.retireNotice(context, it, notificationId) }
     }
 
     @Synchronized
@@ -143,6 +141,8 @@ internal class TransferServiceEntry(
 internal class RecoveredWaitingNotice(val tag: String?, val id: Int, val operationId: String, val work: WaitingWork?) {
     var watcher: Job? = null
 }
+
+private class PendingRecovery(val scope: String?, val notice: RecoveredWaitingNotice, val source: Notification)
 
 /** Android-owned lifetime for a transfer requested while the host is visible. */
 class BackupTransferService : Service() {
@@ -266,6 +266,11 @@ class BackupTransferService : Service() {
         internal const val DISMISS_RECOVERED = "com.actionanand.ar.dropboxsync.DISMISS_RECOVERED_WAIT"
         private val entries = ConcurrentHashMap<String, TransferServiceEntry>()
         private val recoveredWaiting = mutableMapOf<String, MutableMap<Pair<String?, Int>, RecoveredWaitingNotice>>()
+        private val pendingRecovery = mutableMapOf<Pair<String?, Int>, PendingRecovery>()
+        private val supersededScopes = mutableSetOf<String>()
+        private val reconciliation = NotificationReconciliation()
+        val reconciliationPasses get() = reconciliation.passes
+        private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private var reconciled = false
 
         @Synchronized
@@ -276,22 +281,43 @@ class BackupTransferService : Service() {
         }
 
         @Synchronized
-        fun hasRecoveredWaits(scope: String?) = !recoveredWaiting[scope].isNullOrEmpty()
+        fun hasRecoveredWaits(scope: String?) =
+            !recoveredWaiting[scope].isNullOrEmpty() || scope != null && pendingRecovery.values.any { it.scope == scope }
 
         @Synchronized
-        fun retireRecoveredWait(context: Context, scope: String?, matches: (RecoveredWaitingNotice) -> Boolean = { true }) {
-            val notices = recoveredWaiting[scope] ?: return
-            val retired = notices.values.filter(matches)
-            retired.forEach { notice ->
+        fun retireRecoveredWait(context: Context, scope: String?) {
+            if (!reconciled && scope != null) supersededScopes.add(scope)
+            retireRecoveredWait(context, scope) { true }
+        }
+
+        @Synchronized
+        fun retireRecoveredWait(context: Context, scope: String?, matches: (RecoveredWaitingNotice) -> Boolean) {
+            if (scope == null) return
+            val retired = recoveredWaiting[scope].orEmpty().values.filter(matches)
+            val pending = pendingRecovery.values.filter { it.scope == scope && matches(it.notice) }.map { it.notice }
+            (pending + retired).forEach { notice ->
                 dismissRecoveredWait(scope, notice.tag, notice.id)
-                notificationCall { context.getSystemService(NotificationManager::class.java).cancel(notice.tag, notice.id) }
+                notice.tag?.let { retireNotice(context, it, notice.id) }
+                if (notice.tag == null) notificationCall { context.getSystemService(NotificationManager::class.java).cancel(null, notice.id) }
+            }
+        }
+
+        // A detached cleanup only owns a unique tag. It can never cancel an untagged host notification.
+        fun retireNotice(context: Context, tag: String, id: Int) {
+            val app = context.applicationContext
+            fun cancel() = app.getSystemService(NotificationManager::class.java).cancel(tag, id)
+            if (notificationCall { cancel() }) return
+            cleanupScope.launch {
+                observeNotificationLifetime(System.currentTimeMillis() + 60_000, retryable = { it is RuntimeException }) { cancel() }
             }
         }
 
         @Synchronized
         fun dismissRecoveredWait(scope: String?, tag: String?, id: Int) {
+            val key = tag to id
+            if (pendingRecovery[key]?.scope == scope) pendingRecovery.remove(key)
             val notices = recoveredWaiting[scope] ?: return
-            notices.remove(tag to id)?.watcher?.cancel()
+            notices.remove(key)?.watcher?.cancel()
             if (notices.isEmpty()) recoveredWaiting.remove(scope)
         }
 
@@ -300,8 +326,11 @@ class BackupTransferService : Service() {
             val watchers = synchronized(this) {
                 recoveredWaiting[scope].orEmpty().values.filter { it.work != null && it.watcher?.isCompleted != false }.map { notice ->
                     val job = owner.launch(start = CoroutineStart.LAZY) {
-                        val ended = awaitWaitingEnd(notice.work?.windowEndsAt) { observeRecoveredWait(context, notice, awaitEnd) }
-                        if (ended == false) return@launch
+                        observeNotificationLifetime(notice.work?.windowEndsAt) { retrying ->
+                            if (!retrying || context.getSystemService(NotificationManager::class.java).activeNotifications.any {
+                                    it.tag == notice.tag && it.id == notice.id
+                                }) awaitEnd(notice)
+                        }
                         currentCoroutineContext().ensureActive()
                         retireRecoveredWait(context, scope) { it === notice }
                     }
@@ -315,30 +344,6 @@ class BackupTransferService : Service() {
             watchers.forEach { it.start() }
         }
 
-        private suspend fun observeRecoveredWait(context: Context, notice: RecoveredWaitingNotice,
-            awaitEnd: suspend (RecoveredWaitingNotice) -> Unit): Boolean {
-            var backoff = 1_000L
-            while (true) {
-                currentCoroutineContext().ensureActive()
-                try {
-                    // Startup's replacement notice may still be queued on the first attempt.
-                    if (backoff > 1_000L && context.getSystemService(NotificationManager::class.java).activeNotifications.none {
-                            it.tag == notice.tag && it.id == notice.id
-                        }) return true
-                    awaitEnd(notice)
-                    return true
-                } catch (error: Exception) {
-                    if (error is CancellationException) throw error
-                    if (error !is IllegalStateException && error !is SQLException && error !is IOException &&
-                        !(error is SyncException && error.error == SyncError.STORAGE)) {
-                        Log.w("ARBackupNotice", "Could not observe a recovered backup notification: ${error.javaClass.simpleName}")
-                        return false
-                    }
-                }
-                delay(backoff)
-                backoff = (backoff * 2).coerceAtMost(60_000L)
-            }
-        }
         fun finish(context: Context, operation: RunningBackup, state: BackupOperationState?, backup: BackupOutcome?) {
             val entry = entries[operation.id]?.takeIf { it.operation.terminal === operation.terminal } ?: return
             try { entry.finish(context, state, backup) } finally { entries.remove(operation.id, entry) }
@@ -349,18 +354,31 @@ class BackupTransferService : Service() {
         }
         fun cancel(id: String, token: String) { entries[id]?.takeIf { it.token == token }?.cancel?.invoke(false) }
 
-        @Synchronized
-        fun reconcile(context: Context) {
-            if (reconciled) return
-            reconcileOrphans(context)
-            reconciled = true
+        suspend fun reconcile(context: Context) = reconciliation.reconcile {
+            synchronized(this) {
+                reconcileOrphans(context).also { complete ->
+                    if (!complete) return@also
+                    reconciled = true
+                    supersededScopes.clear()
+                }
+            }
         }
 
-        // Called once before any operation in the default process. Kept separately for restart fixtures.
+        // Serialize the snapshot and its changes with registration and dismissal, one pass at a time.
         @Synchronized
-        internal fun reconcileOrphans(context: Context) = notificationCall {
-            val manager = context.getSystemService(NotificationManager::class.java)
-            for (notice in manager.activeNotifications) {
+        internal fun reconcileOrphans(
+            context: Context,
+            active: () -> Array<StatusBarNotification> = { context.getSystemService(NotificationManager::class.java).activeNotifications },
+            cancel: (String?, Int) -> Unit = { tag, id -> context.getSystemService(NotificationManager::class.java).cancel(tag, id) },
+            post: (String?, Int, Notification) -> Unit = { tag, id, notification ->
+                context.getSystemService(NotificationManager::class.java).notify(tag, id, notification)
+            },
+        ): Boolean {
+            var snapshot = emptyArray<StatusBarNotification>()
+            if (!notificationCall { snapshot = active() }) return false
+            val activeKeys = snapshot.map { it.tag to it.id }.toSet()
+            var complete = true
+            for (notice in snapshot) {
                 val notification = notice.notification
                 if (notification.channelId != CHANNEL) continue
                 val extras = notification.extras
@@ -373,37 +391,59 @@ class BackupTransferService : Service() {
                     (notification.flags and Notification.FLAG_FOREGROUND_SERVICE != 0 || ongoing &&
                         (extras.getInt(Notification.EXTRA_PROGRESS_MAX) > 0 ||
                             extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE)))) {
-                    notificationCall { manager.cancel(notice.tag, notice.id) }
+                    if (!notificationCall { cancel(notice.tag, notice.id) }) complete = false
                 } else if (kind == WAITING || kind == null && notice.tag == null && ongoing &&
                     !notification.actions.isNullOrEmpty()) {
-                    // Keep the waiting status after restart. Its in-process cancel action has expired.
                     val work = extras.waitingWork()
                     val scope = extras.getString(TRANSFER_SCOPE)
-                    val remaining = work?.windowEndsAt?.minus(System.currentTimeMillis())
-                    if (remaining != null && remaining <= 0) {
-                        notificationCall { manager.cancel(notice.tag, notice.id) }
+                    val deadline = work?.windowEndsAt
+                    if (scope in supersededScopes || deadline != null && deadline <= System.currentTimeMillis()) {
+                        if (!notificationCall { cancel(notice.tag, notice.id) }) complete = false
                         continue
                     }
-                    val recoveredTag = if (ongoing || !notification.actions.isNullOrEmpty()) {
-                        val replacement = "ar.backup.recovered.${UUID.randomUUID()}"
-                        // A recovered Builder can retain the original action array even with no new actions.
-                        val passive = (if (remaining == null) notification.clone() else
-                            Notification.Builder.recoverBuilder(context, notification).setTimeoutAfter(remaining).build()).apply {
-                            actions = null
-                            flags = flags and (Notification.FLAG_ONGOING_EVENT or Notification.FLAG_NO_CLEAR).inv()
-                            if (scope != null) deleteIntent = recoveredDismissal(context, scope, replacement, notice.id)
+                    if (ongoing || !notification.actions.isNullOrEmpty()) {
+                        // Retire the original before posting on a stable replacement key.
+                        val replacement = "ar.backup.recovered.${sha256("${notice.tag}/${notice.id}/${notice.postTime}")}"
+                        val recovery = RecoveredWaitingNotice(replacement, notice.id, id.orEmpty(), work)
+                        if (notificationCall { cancel(notice.tag, notice.id) }) {
+                            pendingRecovery.putIfAbsent(replacement to notice.id, PendingRecovery(scope, recovery, notification))
+                        } else {
+                            complete = false
                         }
-                        // An update to the old key can be dropped by Android's progress update rate limiter.
-                        notificationCall { manager.cancel(notice.tag, notice.id) }
-                        notificationCall { manager.notify(replacement, notice.id, passive) }
-                        replacement
-                    } else notice.tag
-                    if (scope != null && id != null) {
-                        recoveredWaiting.getOrPut(scope) { mutableMapOf() }.putIfAbsent(recoveredTag to notice.id,
-                            RecoveredWaitingNotice(recoveredTag, notice.id, id, work))
+                    } else if (scope != null && id != null) {
+                        rememberRecoveredWait(scope, RecoveredWaitingNotice(notice.tag, notice.id, id, work))
                     }
                 }
             }
+            val iterator = pendingRecovery.iterator()
+            while (iterator.hasNext()) {
+                val (key, pending) = iterator.next()
+                val notice = pending.notice
+                val remaining = notice.work?.windowEndsAt?.minus(System.currentTimeMillis())
+                if (remaining != null && remaining <= 0) {
+                    iterator.remove()
+                    continue
+                }
+                val posted = key in activeKeys || notificationCall {
+                    // Recovered builders can retain actions from the original notification.
+                    val passive = (if (remaining == null) pending.source.clone() else
+                        Notification.Builder.recoverBuilder(context, pending.source).setTimeoutAfter(remaining).build()).apply {
+                        actions = null
+                        flags = flags and (Notification.FLAG_ONGOING_EVENT or Notification.FLAG_NO_CLEAR).inv()
+                        if (pending.scope != null) deleteIntent = recoveredDismissal(context, pending.scope, requireNotNull(notice.tag), notice.id)
+                    }
+                    post(notice.tag, notice.id, passive)
+                }
+                if (!posted) complete = false else {
+                    if (pending.scope != null && notice.operationId.isNotEmpty()) rememberRecoveredWait(pending.scope, notice)
+                    iterator.remove()
+                }
+            }
+            return complete
+        }
+
+        private fun rememberRecoveredWait(scope: String, notice: RecoveredWaitingNotice) {
+            recoveredWaiting.getOrPut(scope) { mutableMapOf() }.putIfAbsent(notice.tag to notice.id, notice)
         }
     }
 }
@@ -443,10 +483,14 @@ internal fun Bundle.waitingWork(): WaitingWork? {
     return WaitingWork(id, attempts, window, deadline, revision)
 }
 
-private inline fun notificationCall(action: () -> Unit) {
-    try { action() }
-    catch (error: CancellationException) { throw error }
-    catch (error: RuntimeException) { Log.w("ARBackupNotice", "Android notification update failed", error) }
+private inline fun notificationCall(action: () -> Unit): Boolean = try {
+    action()
+    true
+} catch (error: CancellationException) {
+    throw error
+} catch (error: RuntimeException) {
+    Log.w("ARBackupNotice", "Android notification update failed: ${error.javaClass.simpleName}")
+    false
 }
 
 internal fun ensureTransferChannel(context: Context, manager: NotificationManager) {

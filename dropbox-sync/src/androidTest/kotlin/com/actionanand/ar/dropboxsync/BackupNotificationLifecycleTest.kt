@@ -22,6 +22,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -222,6 +223,186 @@ class BackupNotificationLifecycleTest {
             observed.complete(Unit)
             advance.runCurrent()
             awaitRemoved(notice)
+        }
+    }
+
+    @Test fun liveWaitingObserverRetriesTransientFailuresUntilWorkEnds() = runBlocking {
+        var attempts = 0
+        val workFinished = CompletableDeferred<Unit>()
+        liveObserverFixture(observe = {
+            when (++attempts) {
+                1 -> throw IllegalStateException()
+                2 -> throw SyncException(SyncError.STORAGE)
+                3 -> throw SQLiteException()
+                else -> workFinished.await()
+            }
+        }) { clock, operations, item ->
+            clock.runCurrent()
+            assertEquals(1, attempts)
+            clock.advanceTimeBy(6_999)
+            assertEquals(3, attempts)
+            assertEquals(BackupOperationStatus.WAITING_FOR_NETWORK, operations.state.value?.status)
+            assertEquals(1, awaitNotice(item.id, WAITING).actions.size)
+            clock.advanceTimeBy(1)
+            clock.runCurrent()
+            assertEquals(4, attempts)
+            workFinished.complete(Unit)
+            clock.runCurrent()
+            assertEquals(BackupOperationStatus.INTERRUPTED, operations.state.value?.status)
+            assertTrue(item.terminal.isCompleted)
+            withTimeout(10_000) { while (notices(item.id).isNotEmpty()) delay(25) }
+        }
+    }
+
+    @Test fun liveWaitingCancellationDuringBackoffDoesNotRetireTheNewOperation() = runBlocking {
+        var attempts = 0
+        liveObserverFixture(observe = {
+            attempts++
+            throw IllegalStateException()
+        }) { clock, operations, item ->
+            clock.runCurrent()
+            assertTrue(operations.requestCancellation(item.id))
+            val next = requireNotNull(operations.claim(BackupOperationType.SCHEDULED_BACKUP, item.generation, detached = false))
+            try {
+                clock.advanceTimeBy(120_000)
+                assertEquals(1, attempts)
+                assertEquals(next.id, operations.state.value?.id)
+                assertTrue(operations.state.value?.active == true)
+            } finally { operations.finish(next, null) }
+        }
+    }
+
+    @Test fun liveWaitingDeadlineExpiresDuringBackoff() = runBlocking {
+        var attempts = 0
+        liveObserverFixture(deadline = System.currentTimeMillis() + 60_000, observe = {
+            attempts++
+            throw IllegalStateException()
+        }) { clock, operations, item ->
+            clock.advanceTimeBy(61_000)
+            clock.runCurrent()
+            assertEquals(6, attempts)
+            assertEquals(BackupOperationStatus.INTERRUPTED, operations.state.value?.status)
+            assertTrue(item.terminal.isCompleted)
+        }
+    }
+
+    @Test fun unexpectedObserverFailureRetiresLiveAndRecoveredPresentation() = runBlocking {
+        liveObserverFixture(observe = { throw IllegalArgumentException() }) { clock, operations, item ->
+            clock.advanceTimeBy(120_000)
+            assertEquals(BackupOperationStatus.INTERRUPTED, operations.state.value?.status)
+            assertFalse(requireNotNull(operations.state.value).canCancel)
+            assertTrue(item.terminal.isCompleted)
+        }
+        val manager = androidx.work.WorkManager.getInstance(context)
+        val request = OneTimeWorkRequestBuilder<WaitingNoticeFixtureWorker>()
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.HOURS).build()
+        try {
+            manager.enqueue(request).await()
+            withTimeout(15_000) {
+                manager.getWorkInfoByIdFlow(request.id).first { it?.state == WorkInfo.State.ENQUEUED && it.runAttemptCount == 1 }
+            }
+            recoveredObserverFixture(request = request.id) { clock, namespace, operations, notice ->
+                var attempts = 0
+                operations.reconcileRecoveredWaits({ _, _ -> true }) {
+                    attempts++
+                    throw IllegalArgumentException()
+                }
+                clock.advanceTimeBy(120_000)
+                assertEquals(1, attempts)
+                assertFalse(BackupTransferService.hasRecoveredWaits(namespace))
+                awaitRemoved(notice)
+                assertEquals(WorkInfo.State.ENQUEUED, manager.getWorkInfoByIdFlow(request.id).first()?.state)
+            }
+        } finally { manager.cancelWorkById(request.id).await() }
+    }
+
+    @Test fun startupRetriesPartialCleanupAndReusesTheReplacementKey() = runBlocking {
+        val namespace = UUID.randomUUID().toString()
+        val wait = orphanedWait(namespace, UUID.randomUUID(), UUID.randomUUID().toString(), 1, null, null)
+        val (progress, _) = transfer()
+        val hostChannel = "fixture-startup-journey"
+        val hostId = nextTransferNotificationId()
+        val clock = TestCoroutineScheduler()
+        val owner = CoroutineScope(SupervisorJob() + StandardTestDispatcher(clock))
+        try {
+            progress.postProgress(context)
+            awaitNotice(progress.operation.id, PROGRESS)
+            manager.createNotificationChannel(NotificationChannel(hostChannel, "Fixture Journey", NotificationManager.IMPORTANCE_LOW))
+            manager.notify(hostId, Notification.Builder(context, hostChannel).setContentTitle("Fixture Journey")
+                .setSmallIcon(R.drawable.ar_backup_notification).setOngoing(true).build())
+            withTimeout(10_000) { while (manager.activeNotifications.none { it.id == hostId }) delay(25) }
+            val original = manager.activeNotifications.single { it.id == wait.notificationId }
+            val reconciler = NotificationReconciliation()
+            val publishedTags = mutableListOf<String?>()
+            val knownIds = setOf(wait.notificationId, progress.notificationId, hostId)
+            var scans = 0
+            val calls = List(4) {
+                owner.async {
+                    reconciler.reconcile {
+                        scans++
+                        BackupTransferService.reconcileOrphans(context, active = {
+                            if (scans == 1) throw IllegalStateException()
+                            manager.activeNotifications.filter { it.id in knownIds }.toTypedArray()
+                        }, cancel = { tag, id ->
+                            if (scans == 2 && id == progress.notificationId) throw IllegalStateException()
+                            manager.cancel(tag, id)
+                        }, post = { tag, id, notification ->
+                            publishedTags += tag
+                            if (scans == 2) throw IllegalStateException()
+                            manager.notify(tag, id, notification)
+                        })
+                    }
+                }
+            }
+            clock.runCurrent()
+            assertEquals(1, scans)
+            clock.advanceTimeBy(1_000)
+            clock.runCurrent()
+            assertEquals(2, scans)
+            assertTrue(notices(progress.operation.id).isNotEmpty())
+            awaitRemoved(original)
+            assertTrue(notices(wait.operation.id).isEmpty())
+            clock.advanceTimeBy(2_000)
+            clock.runCurrent()
+            calls.forEach { it.await() }
+            assertEquals(3, scans)
+            assertEquals(2, publishedTags.size)
+            assertEquals(publishedTags.first(), publishedTags.last())
+            val replacement = awaitPassiveNotice(wait.notificationId)
+            checkTerminal(replacement.notification, R.string.ar_transfer_network)
+            assertTrue(BackupTransferService.reconcileOrphans(context))
+            assertEquals(1, notices(wait.operation.id).size)
+            assertEquals(replacement.tag, awaitPassiveNotice(wait.notificationId).tag)
+            assertTrue(manager.activeNotifications.any { it.id == hostId && it.notification.channelId == hostChannel })
+        } finally {
+            owner.cancel()
+            clock.runCurrent()
+            BackupTransferService.retireRecoveredWait(context, namespace)
+            clear(wait.notificationId)
+            clear(progress.notificationId)
+            manager.cancel(hostId)
+            manager.deleteNotificationChannel(hostChannel)
+        }
+    }
+
+    private suspend fun liveObserverFixture(deadline: Long? = null, observe: suspend () -> Unit,
+        verify: suspend (TestCoroutineScheduler, BackupOperations, RunningBackup) -> Unit) {
+        val clock = TestCoroutineScheduler()
+        val owner = CoroutineScope(SupervisorJob() + StandardTestDispatcher(clock))
+        val operations = BackupOperations(context, owner)
+        val requestId = UUID.randomUUID().toString()
+        val item = requireNotNull(operations.claim(BackupOperationType.SCHEDULED_BACKUP, null, detached = false,
+            retryId = requestId, scheduledRetry = ScheduledRetry(requestId, deadline, observe)))
+        try {
+            operations.observeScheduled(item) { operations.requestCancellation(item.id, it) }
+            operations.finish(item, SyncResult.Failure(SyncError.NETWORK), scheduledRetry = true)
+            awaitNotice(item.id, WAITING)
+            verify(clock, operations, item)
+        } finally {
+            operations.retireWaiting()
+            owner.cancel()
+            clock.runCurrent()
+            clear(item.notificationId)
         }
     }
 

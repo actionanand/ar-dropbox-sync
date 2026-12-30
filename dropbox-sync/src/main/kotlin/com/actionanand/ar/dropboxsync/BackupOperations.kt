@@ -5,11 +5,15 @@ import android.content.Intent
 import android.os.SystemClock
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
@@ -109,8 +113,6 @@ internal data class ScheduledRetry(
 
 internal class BackupOperations(private val context: Context, private val scope: CoroutineScope,
     private val noticeScope: String? = null) {
-    init { BackupTransferService.reconcile(context) }
-
     @Volatile var options = BackupOperationOptions()
     private val mutable = MutableStateFlow<BackupOperationState?>(null)
     val state = mutable.asStateFlow()
@@ -235,8 +237,9 @@ internal class BackupOperations(private val context: Context, private val scope:
     }
 
     fun retireInvalidRecoveredWaits(generation: String?) {
-        BackupTransferService.retireRecoveredWait(context, noticeScope) { notice ->
-            generation == null || notice.work?.matchesGeneration(notice.operationId, generation) == false
+        if (generation == null) BackupTransferService.retireRecoveredWait(context, noticeScope)
+        else BackupTransferService.retireRecoveredWait(context, noticeScope) { notice ->
+            notice.work?.matchesGeneration(notice.operationId, generation) == false
         }
     }
 
@@ -248,9 +251,15 @@ internal class BackupOperations(private val context: Context, private val scope:
 
     fun reconcileRecoveredWaits(isCurrent: (String, WaitingWork) -> Boolean, awaitWorkEnd: suspend (WaitingWork) -> Unit) {
         val namespace = noticeScope ?: return
-        BackupTransferService.watchRecoveredWaits(context, namespace, scope) { notice ->
-            val work = requireNotNull(notice.work)
-            if (isCurrent(notice.operationId, work)) awaitWorkEnd(work)
+        scope.launch {
+            launch { BackupTransferService.reconcile(context) }
+            BackupTransferService.reconciliationPasses.first { pass ->
+                BackupTransferService.watchRecoveredWaits(context, namespace, scope) { notice ->
+                    val work = requireNotNull(notice.work)
+                    if (isCurrent(notice.operationId, work)) awaitWorkEnd(work)
+                }
+                pass.complete
+            }
         }
     }
 
@@ -336,12 +345,17 @@ internal class BackupOperations(private val context: Context, private val scope:
         val retry = item.scheduledRetry ?: return
         val awaitWorkEnd = retry.awaitWorkEnd
         if (awaitWorkEnd == null && retry.windowEndsAt == null) return
-        waitingLifetime = scope.launch {
-            awaitWaitingEnd(retry.windowEndsAt) { if (awaitWorkEnd != null) awaitWorkEnd() else awaitCancellation() }
+        val watcher = scope.launch(start = CoroutineStart.LAZY) {
+            observeNotificationLifetime(retry.windowEndsAt) {
+                if (awaitWorkEnd != null) awaitWorkEnd() else awaitCancellation()
+            }
+            currentCoroutineContext().ensureActive()
             synchronized(this@BackupOperations) {
                 if (waiting === item) endWaiting(item, cancelled = false)
             }
         }
+        waitingLifetime = watcher
+        watcher.start()
     }
 
     @Synchronized
@@ -420,7 +434,3 @@ internal class BackupOperations(private val context: Context, private val scope:
         return BackupOperationHandle(item.id, result)
     }
 }
-
-internal suspend fun <T> awaitWaitingEnd(deadline: Long?, awaitWorkEnd: suspend () -> T): T? =
-    if (deadline == null) awaitWorkEnd()
-    else withTimeoutOrNull((deadline - System.currentTimeMillis()).coerceAtLeast(0L)) { awaitWorkEnd() }
