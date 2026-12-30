@@ -104,6 +104,7 @@ internal data class ScheduledRetry(
     val requestId: String,
     val windowEndsAt: Long?,
     val awaitWorkEnd: (suspend () -> Unit)?,
+    val work: WaitingWork? = null,
 )
 
 internal class BackupOperations(private val context: Context, private val scope: CoroutineScope,
@@ -211,7 +212,12 @@ internal class BackupOperations(private val context: Context, private val scope:
     }
 
     @Synchronized
-    fun retireWaiting(requestId: String, generation: String) {
+    fun retireWaiting(requestId: String, generation: String, workAttempt: Int? = null, window: Long? = null) {
+        BackupTransferService.retireRecoveredWait(context, noticeScope) { notice ->
+            val work = notice.work
+            work != null && work.requestId.toString() == requestId && work.completedAttempts == workAttempt &&
+                work.window == window && work.matchesGeneration(notice.operationId, generation)
+        }
         waiting?.takeIf { it.scheduledRetry?.requestId == requestId && it.generation == generation }
             ?.let { endWaiting(it, cancelled = false) }
     }
@@ -224,7 +230,28 @@ internal class BackupOperations(private val context: Context, private val scope:
 
     @Synchronized
     fun retireScheduleWindow() {
+        BackupTransferService.retireRecoveredWait(context, noticeScope) { it.work?.window != null }
         waiting?.takeIf { it.scheduledRetry?.windowEndsAt != null }?.let { endWaiting(it, cancelled = false) }
+    }
+
+    fun retireInvalidRecoveredWaits(generation: String?) {
+        BackupTransferService.retireRecoveredWait(context, noticeScope) { notice ->
+            generation == null || notice.work?.matchesGeneration(notice.operationId, generation) == false
+        }
+    }
+
+    fun retireUnauthorizedRecoveredWaits() {
+        if (BackupTransferService.hasRecoveredWaits(noticeScope) && !options.isAuthorized()) {
+            retireInvalidRecoveredWaits(null)
+        }
+    }
+
+    fun reconcileRecoveredWaits(isCurrent: (String, WaitingWork) -> Boolean, awaitWorkEnd: suspend (WaitingWork) -> Unit) {
+        val namespace = noticeScope ?: return
+        BackupTransferService.watchRecoveredWaits(context, namespace, scope) { notice ->
+            val work = requireNotNull(notice.work)
+            if (isCurrent(notice.operationId, work)) awaitWaitingEnd(work.windowEndsAt) { awaitWorkEnd(work) }
+        }
     }
 
     private fun clearWaiting() {
@@ -310,17 +337,16 @@ internal class BackupOperations(private val context: Context, private val scope:
         val awaitWorkEnd = retry.awaitWorkEnd
         if (awaitWorkEnd == null && retry.windowEndsAt == null) return
         waitingLifetime = scope.launch {
-            if (retry.windowEndsAt != null) {
-                withTimeoutOrNull((retry.windowEndsAt - System.currentTimeMillis()).coerceAtLeast(1L)) {
-                    if (awaitWorkEnd != null) awaitWorkEnd() else awaitCancellation()
-                }
-            } else {
-                requireNotNull(awaitWorkEnd)()
-            }
+            awaitWaitingEnd(retry.windowEndsAt) { if (awaitWorkEnd != null) awaitWorkEnd() else awaitCancellation() }
             synchronized(this@BackupOperations) {
                 if (waiting === item) endWaiting(item, cancelled = false)
             }
         }
+    }
+
+    private suspend fun awaitWaitingEnd(deadline: Long?, awaitWorkEnd: suspend () -> Unit) {
+        if (deadline == null) awaitWorkEnd()
+        else withTimeoutOrNull((deadline - System.currentTimeMillis()).coerceAtLeast(1L)) { awaitWorkEnd() }
     }
 
     @Synchronized

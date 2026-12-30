@@ -11,6 +11,8 @@ import android.os.Build
 import android.service.notification.StatusBarNotification
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.Constraints
+import androidx.work.BackoffPolicy
+import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ListenableWorker.Result
@@ -19,6 +21,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import androidx.work.WorkInfo
 import androidx.work.await
 import androidx.work.impl.utils.taskexecutor.WorkManagerTaskExecutor
 import androidx.work.workDataOf
@@ -33,6 +36,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -40,6 +44,83 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DropboxSyncWorkerTest {
+    @Test fun recoveredWaitTracksActualWorkCancellation() = runBlocking {
+        recoveredFixture { f ->
+            val request = f.retryingRequest()
+            val id = f.postOrphanWait(request, completedAttempts = 1)
+            assertNull(f.sync.operationState.value)
+            checkTerminal(f.notice(id, WAITING).notification, R.string.ar_transfer_network)
+            f.manager.cancelWorkById(request).await()
+            f.awaitNoNotice(id)
+            assertEquals(0, f.remote.uploadCalls)
+        }
+    }
+
+    @Test fun recoveredWaitRetiresAfterPeriodicAttemptCountResets() = runBlocking {
+        recoveredFixture { f ->
+            val schedule = f.setAutomaticSchedule(BackupFrequency.DAILY, ZonedDateTime.now().plusHours(1))
+            val request = f.request(schedule)
+            val window = requireNotNull(latestScheduleWindow(schedule))
+            val deadline = requireNotNull(SyncPolicy.nextWindow(schedule, ZonedDateTime.now())).toInstant().toEpochMilli()
+            // WorkManager retained the periodic UUID but reset the attempt count for the next period.
+            val info = f.manager.getWorkInfoByIdFlow(request.id).first { it?.state == WorkInfo.State.ENQUEUED }
+            assertEquals(0, info?.runAttemptCount)
+            val id = f.postOrphanWait(request.id, MAX_RETRIES, window, deadline)
+            assertNull(f.sync.operationState.value)
+            f.awaitNoNotice(id)
+            assertEquals(0, f.remote.uploadCalls)
+        }
+    }
+
+    @Test fun recoveredWaitIsRetiredWhenOriginalWorkOrAccountIsMissing() = runBlocking {
+        recoveredFixture { f ->
+            val id = f.postOrphanWait(UUID.randomUUID(), 1)
+            assertNull(f.sync.operationState.value)
+            f.awaitNoNotice(id)
+        }
+        recoveredFixture { f ->
+            val id = f.postOrphanWait(f.retryingRequest(), 1, generation = UUID.randomUUID().toString())
+            assertNull(f.sync.operationState.value)
+            f.awaitNoNotice(id)
+        }
+    }
+
+    @Test fun obsoletePeriodicInvocationRetiresOnlyItsRecoveredAttempt() = runBlocking {
+        recoveredFixture { f ->
+            val schedule = f.setAutomaticSchedule(BackupFrequency.DAILY, ZonedDateTime.now().plusHours(1))
+            val request = f.request(schedule)
+            val window = requireNotNull(latestScheduleWindow(schedule))
+            val deadline = requireNotNull(SyncPolicy.nextWindow(schedule, ZonedDateTime.now())).toInstant().toEpochMilli()
+            val id = f.postOrphanWait(request.id, 1, window, deadline)
+            val saved = requireNotNull(f.dataset.readSettings())
+            f.dataset.writeSettings(saved.copy(window = window))
+            assertNull(f.sync.operationState.value)
+            assertEquals(Result.success(), f.run(request, attempt = 1))
+            f.awaitNoNotice(id)
+            assertEquals(0, f.remote.listCalls)
+        }
+    }
+
+    @Test fun recoveredWaitIsRetiredByCurrentScheduleAndAuthorizationChanges() = runBlocking {
+        for (retire in listOf<suspend (DropboxSync<String>) -> Unit>(
+            { assertTrue(it.setSchedule(BackupSchedule(frequency = BackupFrequency.MANUAL)) is SyncResult.Success) },
+            { assertTrue(it.setEnabled(false) is SyncResult.Success) },
+            { assertTrue(it.disconnect() is SyncResult.Success) },
+            { it.configureOperations(BackupOperationOptions(isAuthorized = { false })) },
+            { it.interruptBackgroundOperation() },
+        )) {
+            recoveredFixture { f ->
+                val id = f.postOrphanWait(f.retryingRequest(), 1)
+                assertNull(f.sync.operationState.value)
+                checkTerminal(f.notice(id, WAITING).notification, R.string.ar_transfer_network)
+                retire(f.sync)
+                f.awaitNoNotice(id)
+                f.sync.configureOperations(BackupOperationOptions())
+                assertEquals(0, f.remote.uploadCalls)
+            }
+        }
+    }
+
     @Test fun scheduledUploadAndNoChangeHaveDistinctDismissibleResults() = runBlocking {
         fixture { f ->
             f.enableNotifications()
@@ -203,9 +284,12 @@ class DropboxSyncWorkerTest {
             assertTrue(notice.flags and Notification.FLAG_ONGOING_EVENT != 0)
             assertEquals(0, notice.extras.getInt(Notification.EXTRA_PROGRESS_MAX))
             assertEquals(1, notice.actions.size)
+            assertEquals(1, notice.extras.waitingWork()?.completedAttempts)
             assertFalse(f.hasProgress(expected))
             assertEquals(Result.retry(), f.run(a, attempt = 1))
             assertEquals(expected, f.sync.operationState.value?.id)
+            val next = f.notice(expected, WAITING, completedAttempts = 2).notification
+            assertEquals(a.id, next.extras.waitingWork()?.requestId)
             assertEquals(actionA.first, f.notificationAction(expected).first)
             actionA.second.send()
             f.awaitStatus(BackupOperationStatus.CANCELLED)
@@ -349,7 +433,12 @@ class DropboxSyncWorkerTest {
 
     private suspend fun fixture(test: suspend (Fixture) -> Unit) {
         val fixture = Fixture(InstrumentationRegistry.getInstrumentation().targetContext)
-        try { test(fixture) } finally { fixture.close() }
+        try { fixture.sync; test(fixture) } finally { fixture.close() }
+    }
+
+    private suspend fun recoveredFixture(test: suspend (Fixture) -> Unit) {
+        val fixture = Fixture(InstrumentationRegistry.getInstrumentation().targetContext)
+        try { fixture.enableNotifications(); test(fixture) } finally { fixture.close() }
     }
 
     private data class Request(val id: UUID, val input: Data, val tags: Set<String>)
@@ -364,12 +453,43 @@ class DropboxSyncWorkerTest {
         val remote = TestRemote()
         val manager = WorkManager.getInstance(context)
         private val requests = mutableListOf<UUID>()
-        val sync: DropboxSync<String>
-
         init {
             DeviceStore(context, identity).saveBinding(Binding(null, ACCOUNT, "Synthetic worker", generation))
-            sync = DropboxSync.initializeInstance(context, DropboxSyncConfig("Worker boundary", storageNamespace = namespace),
+        }
+
+        val sync by lazy {
+            DropboxSync.initializeInstance(context, DropboxSyncConfig("Worker boundary", storageNamespace = namespace),
                 Adapter, demonstrationRemote = remote, startConnectionRefresh = false)
+        }
+
+        suspend fun retryingRequest(): UUID {
+            val work = OneTimeWorkRequestBuilder<WaitingNoticeFixtureWorker>()
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.HOURS).build()
+            requests += work.id
+            manager.enqueue(work).await()
+            withTimeout(15_000) {
+                manager.getWorkInfoByIdFlow(work.id).first { it?.state == WorkInfo.State.ENQUEUED && it.runAttemptCount == 1 }
+            }
+            return work.id
+        }
+
+        suspend fun postOrphanWait(request: UUID, completedAttempts: Int, window: Long? = null, deadline: Long? = null,
+            generation: String = this.generation): String {
+            val settings = dataset.readSettings() ?: SavedSettings(true, BackupSchedule()).also(dataset::writeSettings)
+            val id = scheduledBackupOperationId(request.toString(), generation, window)
+            val work = WaitingWork(request, completedAttempts, window, deadline, waitingScheduleRevision(id, settings.selectedAt))
+            val item = RunningBackup(id, generation, BackupOperationOptions(), false, { true }, nextTransferNotificationId(),
+                null, CompletableDeferred(), ScheduledRetry(request.toString(), deadline, null, work))
+            val state = MutableStateFlow<BackupOperationState?>(BackupOperationState(id,
+                BackupOperationType.SCHEDULED_BACKUP, BackupOperationStatus.WAITING_FOR_NETWORK, SyncStage.LISTING,
+                null, canCancel = true, background = false, minimized = false))
+            TransferServiceEntry(item, state, scopeId) { false }.postWaiting(context, work)
+            assertNotNull(notice(id, WAITING).notification.actions?.singleOrNull())
+            BackupTransferService.reconcileOrphans(context)
+            withTimeout(10_000) {
+                while (notices(id).none { it.notification.actions.isNullOrEmpty() }) delay(25)
+            }
+            return id
         }
 
         fun enableNotifications() {
@@ -418,11 +538,16 @@ class DropboxSyncWorkerTest {
         suspend fun notificationAction(operationId: String): Pair<Int, PendingIntent> =
             workerCancellationNotification(context, operationId)
 
-        suspend fun notice(operationId: String, kind: String) = withTimeout(15_000) {
-            var found = notices(operationId).firstOrNull { it.notification.extras.getString(TRANSFER_KIND) == kind }
+        suspend fun notice(operationId: String, kind: String, completedAttempts: Int? = null) = withTimeout(15_000) {
+            fun matches(notice: StatusBarNotification): Boolean {
+                val extras = notice.notification.extras
+                return extras.getString(TRANSFER_KIND) == kind &&
+                    (completedAttempts == null || extras.waitingWork()?.completedAttempts == completedAttempts)
+            }
+            var found = notices(operationId).firstOrNull(::matches)
             while (found == null) {
                 delay(50)
-                found = notices(operationId).firstOrNull { it.notification.extras.getString(TRANSFER_KIND) == kind }
+                found = notices(operationId).firstOrNull(::matches)
             }
             found
         }
@@ -511,6 +636,10 @@ class DropboxSyncWorkerTest {
         override suspend fun replaceIfCurrent(file: BackupFile, source: File) = error("Unexpected replacement")
         override suspend fun deleteIfCurrent(file: BackupFile) = error("Unexpected deletion")
     }
+}
+
+class WaitingNoticeFixtureWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
+    override suspend fun doWork() = Result.retry()
 }
 
 internal suspend fun workerCancellationNotification(context: Context, operationId: String): Pair<Int, PendingIntent> =

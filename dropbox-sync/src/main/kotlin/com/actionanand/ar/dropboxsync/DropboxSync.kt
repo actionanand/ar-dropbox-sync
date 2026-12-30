@@ -114,6 +114,7 @@ class DropboxSync<T : Any> private constructor(
 
     init {
         scope.launch { adapter.changes.collect { mutable.update { it.copy(localDirty = true) } } }
+        operations.reconcileRecoveredWaits(::isCurrentWaitingWork, scheduler::awaitRecoveredWaitEnd)
     }
 
     suspend fun refreshConnection(): SyncResult<ConnectionState> = refreshConnection(recovering = false)
@@ -400,7 +401,10 @@ class DropboxSync<T : Any> private constructor(
     suspend fun keepLocal(conflict: ConflictTicket): SyncResult<BackupOutcome> = synchronize(chooseLocal = conflict)
 
     /** Set at application initialization. An active operation retains its options. */
-    fun configureOperations(options: BackupOperationOptions) { operations.options = options }
+    fun configureOperations(options: BackupOperationOptions) {
+        operations.options = options
+        operations.retireUnauthorizedRecoveredWaits()
+    }
     val operationOptions: BackupOperationOptions get() = operations.options
     val backgroundRestoreAllowed: Boolean get() = operations.options.allowBackgroundRestore
 
@@ -847,11 +851,17 @@ class DropboxSync<T : Any> private constructor(
         allowRetry: Boolean): SyncResult<Unit> = performWork(generation, automatic, requestId, allowRetry, workManagerId = null)
 
     internal suspend fun performWork(generation: String, automatic: Boolean, requestId: String?,
-        allowRetry: Boolean, workManagerId: UUID?): SyncResult<Unit> = operation(worker = true) { active ->
-        fun retireAttempt() { requestId?.let { operations.retireWaiting(it, generation) } }
+        allowRetry: Boolean, workManagerId: UUID?, workAttempt: Int? = null): SyncResult<Unit> = operation(worker = true) { active ->
         val binding = identity.binding()
-        if (binding?.generation != generation) return@operation retireAttempt()
+        if (binding?.generation != generation) {
+            operations.retireInvalidRecoveredWaits(binding?.generation)
+            requestId?.let { operations.retireWaiting(it, generation) }
+            return@operation
+        }
         val settings = settings()
+        val clock = ZonedDateTime.now()
+        val window = if (automatic) latestScheduleWindow(settings.schedule, clock) else null
+        fun retireAttempt() { requestId?.let { operations.retireWaiting(it, generation, workAttempt, window) } }
         // A queued worker may arrive after the user disables or changes the schedule.
         // Treat obsolete work as a no-op, not a failed Dropbox operation.
         if (!settings.enabled || settings.schedule.frequency == BackupFrequency.OFF) return@operation retireAttempt()
@@ -862,14 +872,12 @@ class DropboxSync<T : Any> private constructor(
             retireAttempt()
             throw failure
         }
-        val clock = ZonedDateTime.now()
-        val window = if (automatic) latestScheduleWindow(settings.schedule, clock) else null
         if (automatic && (window == null || window <= settings.window || window < settings.selectedAt)) {
             retireAttempt()
             scheduler.configure(settings.schedule, binding.generation)
             return@operation
         }
-        val retryId = requestId?.let { sha256("$it/$generation/${window ?: 0}") }
+        val retryId = requestId?.let { scheduledBackupOperationId(it, generation, window) }
         val cancellationKey = requestId?.let { "cancelled-$it" }
         fun retryCancelled() = retryId != null && workerCancellations.getString(cancellationKey, null) == retryId
         suspend fun skipCancelledRetry() {
@@ -902,8 +910,11 @@ class DropboxSync<T : Any> private constructor(
                     edit.apply()
                 }
             }, scheduledRetry = requestId?.let {
-                ScheduledRetry(it, window?.let { SyncPolicy.nextWindow(settings.schedule, clock)?.toInstant()?.toEpochMilli() },
-                    workManagerId?.let { work -> { scheduler.awaitWorkEnd(work) } })
+                val deadline = window?.let { SyncPolicy.nextWindow(settings.schedule, clock)?.toInstant()?.toEpochMilli() }
+                val work = if (workManagerId != null && workAttempt != null)
+                    WaitingWork(workManagerId, workAttempt + 1, window, deadline,
+                        waitingScheduleRevision(requireNotNull(retryId), settings.selectedAt)) else null
+                ScheduledRetry(it, deadline, workManagerId?.let { request -> { scheduler.awaitWorkEnd(request) } }, work)
             }, mayClaim = { !retryCancelled() })
         if (tracked == null) {
             if (retryCancelled()) return@operation skipCancelledRetry()
@@ -970,6 +981,19 @@ class DropboxSync<T : Any> private constructor(
             if (tracked.cancellationRequested && !tracked.interrupted) fail(SyncError.AUTHORIZATION_CANCELLED)
             throw SyncException(it.error, it.retryAfterMillis)
         }
+    }
+
+    private fun isCurrentWaitingWork(operationId: String, work: WaitingWork): Boolean {
+        if (!config.enabled || !operations.options.isAuthorized()) return false
+        val binding = identity.binding() ?: return false
+        if (!work.matchesGeneration(operationId, binding.generation) ||
+            workerCancellations.getString("cancelled-${work.requestId}", null) == operationId ||
+            store.passwordReset(binding.account) != null) return false
+        val saved = store.readSettings() ?: return false
+        if (!saved.enabled || saved.schedule.frequency == BackupFrequency.OFF ||
+            work.scheduleRevision != waitingScheduleRevision(operationId, saved.selectedAt)) return false
+        val window = work.window ?: return true
+        return window > saved.window && window >= saved.selectedAt && window == latestScheduleWindow(saved.schedule)
     }
 
     private fun cancelledUploadKey(pending: PendingBackup) = sha256("${pending.path}/${pending.hash}")
@@ -1227,6 +1251,9 @@ class DropboxSync<T : Any> private constructor(
     }
 
     private fun publishConnection(binding: Binding?, unavailable: ConnectionStatus = ConnectionStatus.DISCONNECTED) {
+        if (binding != null || unavailable in setOf(ConnectionStatus.DISCONNECTED, ConnectionStatus.REAUTHORIZATION_REQUIRED)) {
+            operations.retireInvalidRecoveredWaits(binding?.generation)
+        }
         if (connectionSession.value != binding?.generation) {
             offeredRestore.set(null)
             offeredUnlock.set(null)

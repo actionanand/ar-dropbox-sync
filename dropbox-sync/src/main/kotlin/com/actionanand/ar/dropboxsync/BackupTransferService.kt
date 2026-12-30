@@ -20,6 +20,7 @@ import android.text.format.Formatter
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -41,9 +42,8 @@ internal class TransferServiceEntry(
     val notificationId = operation.notificationId
     val token = UUID.randomUUID().toString()
     private val tag = "ar.backup.transfer.$token"
-    private val waitingTag = "$tag.waiting"
+    private var waitingTag: String? = null
     private var foreground = false
-    private var showingWait = false
     private var stopped = false
     private var closed = false
     private var observer: Job? = null
@@ -69,20 +69,37 @@ internal class TransferServiceEntry(
 
     @Synchronized
     fun postProgress(context: Context) {
-        val current = state.value?.takeIf { !stopped && it.id == operation.id && (it.active || it.canCancel) } ?: return
+        val current = state.value?.takeIf { !stopped && it.id == operation.id && it.active } ?: return
         notificationCall {
             val manager = context.getSystemService(NotificationManager::class.java)
-            val waiting = !current.active
-            if (waiting != showingWait) {
-                manager.cancel(if (waiting) tag else waitingTag, notificationId)
-                showingWait = waiting
-            }
-            val noticeTag = if (waiting) waitingTag else tag
-            if (manager.areNotificationsEnabled()) {
-                ensureTransferChannel(context, manager)
-                manager.notify(if (foreground) null else noticeTag, notificationId, transferNotification(context, this, current))
-            } else if (!foreground) manager.cancel(noticeTag, notificationId)
+            waitingTag?.let { manager.cancel(it, notificationId) }
+            waitingTag = null
+            post(context, manager, tag, current)
         }
+    }
+
+    @Synchronized
+    fun postWaiting(context: Context, work: WaitingWork?) {
+        val current = state.value?.takeIf { !stopped && it.id == operation.id &&
+            it.status == BackupOperationStatus.WAITING_FOR_NETWORK && it.canCancel } ?: return
+        notificationCall {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            manager.cancel(tag, notificationId)
+            waitingTag?.let { manager.cancel(it, notificationId) }
+            // The entry can survive multiple attempts with the same logical ID.
+            // Use fresh metadata and a fresh notification key for each wait.
+            val nextTag = "$tag.waiting.${UUID.randomUUID()}"
+            waitingTag = nextTag
+            post(context, manager, nextTag, current, work)
+        }
+    }
+
+    private fun post(context: Context, manager: NotificationManager, noticeTag: String, current: BackupOperationState,
+        work: WaitingWork? = null) {
+        if (manager.areNotificationsEnabled()) {
+            ensureTransferChannel(context, manager)
+            manager.notify(if (foreground) null else noticeTag, notificationId, transferNotification(context, this, current, work = work))
+        } else if (!foreground) manager.cancel(noticeTag, notificationId)
     }
 
     @Synchronized
@@ -91,7 +108,7 @@ internal class TransferServiceEntry(
         stopped = true
         val manager = context.getSystemService(NotificationManager::class.java)
         notificationCall { manager.cancel(tag, notificationId) }
-        notificationCall { manager.cancel(waitingTag, notificationId) }
+        waitingTag?.let { noticeTag -> notificationCall { manager.cancel(noticeTag, notificationId) } }
     }
 
     @Synchronized
@@ -117,6 +134,10 @@ internal class TransferServiceEntry(
             }
         }
     }
+}
+
+internal class RecoveredWaitingNotice(val tag: String?, val id: Int, val operationId: String, val work: WaitingWork?) {
+    var watcher: Job? = null
 }
 
 /** Android-owned lifetime for a transfer requested while the host is visible. */
@@ -239,28 +260,59 @@ class BackupTransferService : Service() {
         const val ID = "ar.operation"
         internal const val CHANNEL = BackupOperationOptions.NOTIFICATION_CHANNEL_ID
         private val entries = ConcurrentHashMap<String, TransferServiceEntry>()
-        private val recoveredWaiting = mutableMapOf<String, MutableList<Pair<String?, Int>>>()
+        private val recoveredWaiting = mutableMapOf<String, MutableMap<Pair<String?, Int>, RecoveredWaitingNotice>>()
         private var reconciled = false
 
         @Synchronized
         fun register(context: Context, entry: TransferServiceEntry): Boolean {
             if (entries.putIfAbsent(entry.operation.id, entry) != null) return false
-            retireRecoveredWait(context, entry.noticeScope ?: entry.operation.id)
+            retireRecoveredWait(context, entry.noticeScope)
             return true
         }
 
         @Synchronized
-        fun retireRecoveredWait(context: Context, scope: String?) {
-            recoveredWaiting.remove(scope)?.forEach { (tag, id) ->
-                notificationCall { context.getSystemService(NotificationManager::class.java).cancel(tag, id) }
+        fun hasRecoveredWaits(scope: String?) = !recoveredWaiting[scope].isNullOrEmpty()
+
+        @Synchronized
+        fun retireRecoveredWait(context: Context, scope: String?, matches: (RecoveredWaitingNotice) -> Boolean = { true }) {
+            val notices = recoveredWaiting[scope] ?: return
+            val retired = notices.values.filter(matches)
+            retired.forEach { notice ->
+                notices.remove(notice.tag to notice.id)
+                notice.watcher?.cancel()
+                notificationCall { context.getSystemService(NotificationManager::class.java).cancel(notice.tag, notice.id) }
             }
+            if (notices.isEmpty()) recoveredWaiting.remove(scope)
+        }
+
+        fun watchRecoveredWaits(context: Context, scope: String, owner: CoroutineScope,
+            awaitEnd: suspend (RecoveredWaitingNotice) -> Unit) {
+            val watchers = synchronized(this) {
+                recoveredWaiting[scope].orEmpty().values.filter { it.work != null && it.watcher == null }.map { notice ->
+                    owner.launch(start = CoroutineStart.LAZY) {
+                        try {
+                            awaitEnd(notice)
+                            retireRecoveredWait(context, scope) { it === notice }
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (_: IllegalStateException) {
+                            // The WorkManager database may be temporarily unavailable.
+                            // Keep the notice dismissible and let explicit retirement still clear it.
+                        } catch (_: SyncException) {
+                            // Local settings could not be read. No ownership decision was made.
+                        }
+                    }.also { notice.watcher = it }
+                }
+            }
+            watchers.forEach { it.start() }
         }
         fun finish(context: Context, operation: RunningBackup, state: BackupOperationState?, backup: BackupOutcome?) {
             val entry = entries[operation.id]?.takeIf { it.operation.terminal === operation.terminal } ?: return
             try { entry.finish(context, state, backup) } finally { entries.remove(operation.id, entry) }
         }
         fun publishWaiting(context: Context, operation: RunningBackup) {
-            entries[operation.id]?.takeIf { it.operation.terminal === operation.terminal }?.postProgress(context)
+            entries[operation.id]?.takeIf { it.operation.terminal === operation.terminal }
+                ?.postWaiting(context, operation.scheduledRetry?.work)
         }
         fun cancel(id: String, token: String) { entries[id]?.takeIf { it.token == token }?.cancel?.invoke(false) }
 
@@ -292,9 +344,16 @@ class BackupTransferService : Service() {
                 } else if (kind == WAITING || kind == null && notice.tag == null && ongoing &&
                     !notification.actions.isNullOrEmpty()) {
                     // Keep the waiting status after restart. Its in-process cancel action has expired.
+                    val work = extras.waitingWork()
+                    val remaining = work?.windowEndsAt?.minus(System.currentTimeMillis())
+                    if (remaining != null && remaining <= 0) {
+                        notificationCall { manager.cancel(notice.tag, notice.id) }
+                        continue
+                    }
                     val recoveredTag = if (ongoing || !notification.actions.isNullOrEmpty()) {
                         // A recovered Builder can retain the original action array even with no new actions.
-                        val passive = notification.clone().apply {
+                        val passive = (if (remaining == null) notification.clone() else
+                            Notification.Builder.recoverBuilder(context, notification).setTimeoutAfter(remaining).build()).apply {
                             actions = null
                             flags = flags and (Notification.FLAG_ONGOING_EVENT or Notification.FLAG_NO_CLEAR).inv()
                         }
@@ -304,8 +363,11 @@ class BackupTransferService : Service() {
                         notificationCall { manager.notify(replacement, notice.id, passive) }
                         replacement
                     } else notice.tag
-                    val scope = extras.getString(TRANSFER_SCOPE) ?: id
-                    if (scope != null) recoveredWaiting.getOrPut(scope) { mutableListOf() }.add(recoveredTag to notice.id)
+                    val scope = extras.getString(TRANSFER_SCOPE)
+                    if (scope != null && id != null) {
+                        recoveredWaiting.getOrPut(scope) { mutableMapOf() }.putIfAbsent(recoveredTag to notice.id,
+                            RecoveredWaitingNotice(recoveredTag, notice.id, id, work))
+                    }
                 }
             }
         }
@@ -315,11 +377,28 @@ class BackupTransferService : Service() {
 internal const val TRANSFER_TOKEN = "ar.operation.token"
 internal const val TRANSFER_KIND = "ar.operation.kind"
 private const val TRANSFER_SCOPE = "ar.operation.scope"
+private const val WORK_REQUEST = "ar.operation.work.request"
+private const val WORK_ATTEMPTS = "ar.operation.work.attempts"
+private const val WORK_WINDOW = "ar.operation.work.window"
+private const val WORK_DEADLINE = "ar.operation.work.deadline"
+private const val WORK_SCHEDULE = "ar.operation.work.schedule"
 internal const val PROGRESS = "progress"
 internal const val WAITING = "waiting"
 internal const val TERMINAL = "terminal"
 private val nextNotice = AtomicInteger(Random.nextInt(1_000_000, 1_000_000_000))
 internal fun nextTransferNotificationId() = nextNotice.getAndIncrement()
+
+internal fun Bundle.waitingWork(): WaitingWork? {
+    val request = getString(WORK_REQUEST) ?: return null
+    val id = try { UUID.fromString(request) } catch (_: IllegalArgumentException) { return null }
+    val attempts = getInt(WORK_ATTEMPTS)
+    val revision = getString(WORK_SCHEDULE) ?: return null
+    val window = getLong(WORK_WINDOW).takeIf { it > 0 }
+    val deadline = getLong(WORK_DEADLINE).takeIf { it > 0 }
+    if (attempts !in 1..MAX_RETRIES || (window == null) != (deadline == null) ||
+        (window != null && deadline != null && deadline <= window)) return null
+    return WaitingWork(id, attempts, window, deadline, revision)
+}
 
 private inline fun notificationCall(action: () -> Unit) {
     try { action() }
@@ -341,11 +420,12 @@ class BackupOperationCancelReceiver : BroadcastReceiver() {
 }
 
 internal fun transferNotification(context: Context, entry: TransferServiceEntry, state: BackupOperationState,
-    backup: BackupOutcome? = null): Notification = with(context) {
+    backup: BackupOutcome? = null, work: WaitingWork? = null): Notification = with(context) {
     val app = applicationInfo.loadLabel(packageManager)
     val title = getString(if (state.type == BackupOperationType.PREVIEW || state.type == BackupOperationType.RESTORE)
         R.string.ar_transfer_restore else R.string.ar_transfer_backup, app)
     val transfer = state.transfer?.takeIf { state.active && it.totalBytes > 0 }
+    val waiting = state.status == BackupOperationStatus.WAITING_FOR_NETWORK && state.canCancel
     val stage = getString(when {
         state.status == BackupOperationStatus.COMPLETED && backup?.uploaded != null -> R.string.ar_transfer_backup_completed
         state.status == BackupOperationStatus.COMPLETED && backup?.check?.decision == SyncDecision.CURRENT -> R.string.ar_transfer_up_to_date
@@ -362,12 +442,20 @@ internal fun transferNotification(context: Context, entry: TransferServiceEntry,
             putString(BackupTransferService.ID, state.id)
             putString(TRANSFER_TOKEN, entry.token)
             putString(TRANSFER_SCOPE, entry.noticeScope)
+            if (work != null) {
+                putString(WORK_REQUEST, work.requestId.toString())
+                putInt(WORK_ATTEMPTS, work.completedAttempts)
+                putLong(WORK_WINDOW, work.window ?: 0)
+                putLong(WORK_DEADLINE, work.windowEndsAt ?: 0)
+                putString(WORK_SCHEDULE, work.scheduleRevision)
+            }
             putString(TRANSFER_KIND, when {
                 state.active -> PROGRESS
-                state.status == BackupOperationStatus.WAITING_FOR_NETWORK && state.canCancel -> WAITING
+                waiting -> WAITING
                 else -> TERMINAL
             })
         })
+    work?.windowEndsAt?.let { builder.setTimeoutAfter((it - System.currentTimeMillis()).coerceAtLeast(1L)) }
     packageManager.getLaunchIntentForPackage(packageName)?.let { launch ->
         builder.setContentIntent(PendingIntent.getActivity(this, entry.notificationId, launch, PendingIntent.FLAG_IMMUTABLE))
     }

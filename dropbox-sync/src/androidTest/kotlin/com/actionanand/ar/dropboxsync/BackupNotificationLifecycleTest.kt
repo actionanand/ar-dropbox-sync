@@ -12,6 +12,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -103,7 +104,7 @@ class BackupNotificationLifecycleTest {
             active.postProgress(context)
             orphan.postProgress(context)
             waitState.value = waitState.value!!.copy(status = BackupOperationStatus.WAITING_FOR_NETWORK)
-            waiting.postProgress(context)
+            waiting.postWaiting(context, null)
             terminal.finish(context, terminalState.value!!.copy(status = BackupOperationStatus.FAILED, canCancel = false), null)
             manager.createNotificationChannel(NotificationChannel(hostChannel, "Fixture Journey", NotificationManager.IMPORTANCE_LOW))
             manager.notify(hostId, Notification.Builder(context, hostChannel).setContentTitle("Fixture Journey")
@@ -150,6 +151,87 @@ class BackupNotificationLifecycleTest {
             BackupTransferService.cancel(entry.operation.id, entry.token)
             assertTrue(cancelled)
         } finally { BackupTransferService.finish(context, entry.operation, null, null) }
+    }
+
+    @Test fun recoveredWaitExpiresEvenWhenItsWorkStillExists() = runBlocking {
+        val namespace = UUID.randomUUID().toString()
+        val request = UUID.randomUUID()
+        val generation = UUID.randomUUID().toString()
+        val deadline = System.currentTimeMillis() + 4_000
+        val entry = orphanedWait(namespace, request, generation, 1, deadline - 60_000, deadline)
+        try {
+            BackupTransferService.reconcileOrphans(context)
+            val operations = BackupOperations(context, this, namespace)
+            val workObserved = CompletableDeferred<Unit>()
+            operations.reconcileRecoveredWaits({ _, _ -> true }) {
+                workObserved.complete(Unit)
+                awaitCancellation()
+            }
+            withTimeout(10_000) { workObserved.await() }
+            withTimeout(10_000) { while (notices(entry.operation.id).isNotEmpty()) delay(25) }
+        } finally {
+            BackupTransferService.retireRecoveredWait(context, namespace)
+            clear(entry.notificationId)
+        }
+    }
+
+    @Test fun staleRetirementKeepsNewAttemptsOtherNamespacesAndUnscopedLegacyWaits() = runBlocking {
+        val scope = UUID.randomUUID().toString()
+        val otherScope = UUID.randomUUID().toString()
+        val request = UUID.randomUUID()
+        val generation = UUID.randomUUID().toString()
+        val oldWindow = System.currentTimeMillis() - 20_000
+        val nextWindow = oldWindow + 10_000
+        val end = nextWindow + 60_000
+        val old = orphanedWait(scope, request, generation, 1, oldWindow, end)
+        val current = orphanedWait(scope, request, generation, 2, nextWindow, end)
+        val other = orphanedWait(otherScope, request, generation, 1, oldWindow, end)
+        val (legacy, legacyState) = transfer()
+        fun hasNotice(entry: TransferServiceEntry) = manager.activeNotifications.any { it.id == entry.notificationId }
+        try {
+            legacyState.value = legacyState.value!!.copy(status = BackupOperationStatus.WAITING_FOR_NETWORK)
+            legacy.postWaiting(context, null)
+            awaitNotice(legacy.operation.id, WAITING)
+            BackupTransferService.reconcileOrphans(context)
+            val operations = BackupOperations(context, this, scope)
+            // Neither an outdated attempt nor the same request from another account can retire current.
+            operations.retireWaiting(request.toString(), generation, 1, nextWindow)
+            operations.retireWaiting(request.toString(), UUID.randomUUID().toString(), 2, nextWindow)
+            operations.retireWaiting(request.toString(), generation, 1, oldWindow)
+            withTimeout(10_000) { while (hasNotice(old)) delay(25) }
+            assertTrue(hasNotice(current))
+            assertTrue(hasNotice(other))
+            operations.retireScheduleWindow()
+            withTimeout(10_000) { while (hasNotice(current)) delay(25) }
+            assertTrue(hasNotice(other))
+            val passive = withTimeout(10_000) {
+                var notice = notices(legacy.operation.id).firstOrNull { it.actions.isNullOrEmpty() }
+                while (notice == null) {
+                    delay(25)
+                    notice = notices(legacy.operation.id).firstOrNull { it.actions.isNullOrEmpty() }
+                }
+                notice
+            }
+            checkTerminal(passive, R.string.ar_transfer_network)
+        } finally {
+            BackupTransferService.retireRecoveredWait(context, scope)
+            BackupTransferService.retireRecoveredWait(context, otherScope)
+            listOf(old, current, other, legacy).forEach { clear(it.notificationId) }
+        }
+    }
+
+    private suspend fun orphanedWait(namespace: String, request: UUID, generation: String, attempts: Int,
+        window: Long, deadline: Long): TransferServiceEntry {
+        val id = scheduledBackupOperationId(request.toString(), generation, window)
+        val work = WaitingWork(request, attempts, window, deadline, waitingScheduleRevision(id, window))
+        val item = RunningBackup(id, generation, BackupOperationOptions(), false, { true }, nextTransferNotificationId(),
+            null, CompletableDeferred(), ScheduledRetry(request.toString(), deadline, null, work))
+        val state = MutableStateFlow<BackupOperationState?>(BackupOperationState(id, BackupOperationType.SCHEDULED_BACKUP,
+            BackupOperationStatus.WAITING_FOR_NETWORK, SyncStage.LISTING, null, canCancel = true, background = false, minimized = false))
+        return TransferServiceEntry(item, state, namespace) { false }.also {
+            it.postWaiting(context, work)
+            withTimeout(10_000) { while (manager.activeNotifications.none { notice -> notice.id == item.notificationId }) delay(25) }
+        }
     }
 
     @Test fun uploadStillNeededIsNotAnnouncedAsSuccess() = runBlocking {

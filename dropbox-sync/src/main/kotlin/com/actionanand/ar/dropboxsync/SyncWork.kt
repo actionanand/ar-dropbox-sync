@@ -56,6 +56,10 @@ internal class SyncWork(private val context: Context, private val id: String) {
         manager.getWorkInfoByIdFlow(requestId).first { it == null || it.state.isFinished }
     }
 
+    suspend fun awaitRecoveredWaitEnd(wait: WaitingWork) {
+        manager.getWorkInfoByIdFlow(wait.requestId).first { !wait.belongsTo(it) }
+    }
+
     private fun input(generation: String, automatic: Boolean) =
         workDataOf("scope" to id, "generation" to generation, "automatic" to automatic)
 
@@ -80,13 +84,38 @@ class DropboxSyncWorker(context: Context, parameters: WorkerParameters) : Corout
         }
         val automatic = inputData.getBoolean("automatic", false)
         return when (val result = sync.performWork(generation, automatic, requestId = this.id.toString(),
-            allowRetry = runAttemptCount < 6, workManagerId = this.id)) {
+            allowRetry = runAttemptCount < MAX_RETRIES, workManagerId = this.id, workAttempt = runAttemptCount)) {
             is SyncResult.Success -> Result.success()
-            is SyncResult.Failure -> if ((result.error == SyncError.BUSY || result.error in DropboxSync.retryableErrors) && runAttemptCount < 6) {
+            is SyncResult.Failure -> if ((result.error == SyncError.BUSY || result.error in DropboxSync.retryableErrors) && runAttemptCount < MAX_RETRIES) {
                 Result.retry()
             } else if (automatic) Result.success() else Result.failure()
         }
     }
+}
+
+internal const val MAX_RETRIES = 6
+
+internal fun scheduledBackupOperationId(requestId: String, generation: String, window: Long?) =
+    sha256("$requestId/$generation/${window ?: 0}")
+
+internal fun waitingScheduleRevision(operationId: String, selectedAt: Long) = sha256("$operationId/$selectedAt")
+
+internal data class WaitingWork(
+    val requestId: UUID,
+    val completedAttempts: Int,
+    val window: Long?,
+    val windowEndsAt: Long?,
+    val scheduleRevision: String,
+) {
+    // WorkManager increments the persisted count when a run starts. Periodic
+    // work resets it after completing the period, even though the UUID stays the same.
+    fun belongsTo(info: WorkInfo?) = completedAttempts in 1..MAX_RETRIES && info != null && info.id == requestId &&
+        (info.periodicityInfo != null) == (window != null) &&
+        (info.state == WorkInfo.State.ENQUEUED || info.state == WorkInfo.State.RUNNING) &&
+        info.runAttemptCount == completedAttempts
+
+    fun matchesGeneration(operationId: String, generation: String) =
+        operationId == scheduledBackupOperationId(requestId.toString(), generation, window)
 }
 
 class ScheduleClockReceiver : BroadcastReceiver() {
