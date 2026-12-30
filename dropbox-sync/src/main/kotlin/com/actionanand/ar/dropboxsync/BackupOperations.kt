@@ -2,7 +2,6 @@ package com.actionanand.ar.dropboxsync
 
 import android.content.Context
 import android.content.Intent
-import android.app.NotificationManager
 import android.os.SystemClock
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -11,11 +10,9 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 
@@ -109,7 +106,10 @@ internal data class ScheduledRetry(
     val awaitWorkEnd: (suspend () -> Unit)?,
 )
 
-internal class BackupOperations(private val context: Context, private val scope: CoroutineScope) {
+internal class BackupOperations(private val context: Context, private val scope: CoroutineScope,
+    private val noticeScope: String? = null) {
+    init { BackupTransferService.reconcile(context) }
+
     @Volatile var options = BackupOperationOptions()
     private val mutable = MutableStateFlow<BackupOperationState?>(null)
     val state = mutable.asStateFlow()
@@ -134,7 +134,7 @@ internal class BackupOperations(private val context: Context, private val scope:
         }
         clearWaiting()
         val item = RunningBackup(retryId ?: UUID.randomUUID().toString(), generation, options, detached, authorized,
-            previous?.notificationId ?: nextNotificationId.getAndIncrement(), recordCancellation,
+            previous?.notificationId ?: nextTransferNotificationId(), recordCancellation,
             previous?.terminal ?: CompletableDeferred(), scheduledRetry)
         if (previous != null) item.uploadStarted = previous.uploadStarted
         running = item
@@ -184,7 +184,7 @@ internal class BackupOperations(private val context: Context, private val scope:
             return true
         }
         val item = running?.takeIf {
-            it.id == id && it.authorized() && (it.detached || mutable.value?.type == BackupOperationType.SCHEDULED_BACKUP)
+            it.id == id && (interrupted || it.authorized()) && (it.detached || mutable.value?.type == BackupOperationType.SCHEDULED_BACKUP)
         } ?: return false
         return cancel(item, interrupted)
     }
@@ -192,6 +192,7 @@ internal class BackupOperations(private val context: Context, private val scope:
     @Synchronized
     fun invalidate(): Boolean {
         clearRestoreNotices()
+        BackupTransferService.retireRecoveredWait(context, noticeScope)
         waiting?.let { cancelWaiting(it, interrupted = true); return true }
         return running?.let { cancel(it, interrupted = true) } ?: false
     }
@@ -217,6 +218,7 @@ internal class BackupOperations(private val context: Context, private val scope:
 
     @Synchronized
     fun retireWaiting() {
+        BackupTransferService.retireRecoveredWait(context, noticeScope)
         waiting?.let { endWaiting(it, cancelled = false) }
     }
 
@@ -244,7 +246,7 @@ internal class BackupOperations(private val context: Context, private val scope:
             retryAfterMillis = null,
         )
         // A scheduler retirement removes the notification without announcing a user cancellation.
-        item.terminal.complete(mutable.value.takeIf { showTerminal })
+        finishNotice(item, mutable.value.takeIf { showTerminal })
     }
 
     private fun cancel(item: RunningBackup, interrupted: Boolean): Boolean {
@@ -290,9 +292,17 @@ internal class BackupOperations(private val context: Context, private val scope:
             pendingRestoreNotices[item.id] = item.generation to it
             restoreNoticeIds.value = pendingRestoreNotices.keys.toList()
         }
-        if (waiting === item) watchWaiting(item)
-        else item.terminal.complete(requireNotNull(mutable.value))
         running = null
+        if (waiting === item) {
+            BackupTransferService.publishWaiting(context, item)
+            watchWaiting(item)
+        }
+        else finishNotice(item, requireNotNull(mutable.value), (result as? SyncResult.Success)?.value as? BackupOutcome)
+    }
+
+    private fun finishNotice(item: RunningBackup, final: BackupOperationState?, backup: BackupOutcome? = null) {
+        try { BackupTransferService.finish(context, item, final, backup) }
+        finally { item.terminal.complete(final) }
     }
 
     private fun watchWaiting(item: RunningBackup) {
@@ -322,28 +332,21 @@ internal class BackupOperations(private val context: Context, private val scope:
     }
 
     fun observeScheduled(item: RunningBackup, cancel: (Boolean) -> Boolean) {
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        val entry = TransferServiceEntry(item, state, cancel)
-        if (!BackupTransferService.register(entry)) return
-        scope.launch {
+        val entry = TransferServiceEntry(item, state, noticeScope, cancel)
+        if (!BackupTransferService.register(context, entry)) return
+        val observer = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
-                if (manager.areNotificationsEnabled()) ensureTransferChannel(context, manager)
-                state.first { current ->
-                    if (current?.id != item.id || (!current.active && !current.canCancel)) true
-                    else {
-                        if (manager.areNotificationsEnabled()) postTransfer(context, manager, entry, current)
-                        delay(500)
-                        false
-                    }
+                state.collect {
+                    entry.postProgress(context)
+                    delay(500)
                 }
-                finishTransferNotification(context, manager, entry, item.terminal.await())
             } finally {
-                BackupTransferService.unregister(item.id)
+                entry.stopProgress(context)
             }
         }
+        entry.observe(observer)
+        observer.start()
     }
-
-    private companion object { val nextNotificationId = AtomicInteger(41000) }
 
     fun <T> launch(
         item: RunningBackup, cancel: (Boolean) -> Boolean,
@@ -351,8 +354,8 @@ internal class BackupOperations(private val context: Context, private val scope:
         action: suspend () -> SyncResult<T>,
     ): BackupOperationHandle<T> {
         val result = CompletableDeferred<SyncResult<T>>()
-        val entry = TransferServiceEntry(item, state, cancel)
-        BackupTransferService.register(entry)
+        val entry = TransferServiceEntry(item, state, noticeScope, cancel)
+        BackupTransferService.register(context, entry)
         val owner = scope.launch(item, start = kotlinx.coroutines.CoroutineStart.LAZY) {
             var outcome: SyncResult<T>? = null
             try {
@@ -379,10 +382,10 @@ internal class BackupOperations(private val context: Context, private val scope:
             if (item.cancellationRequested && item.foreground.isCompleted) owner.cancel()
         }
         owner.invokeOnCompletion {
-            release()
-            finish(item, null)
-            if (!result.isCompleted) result.cancel()
-            BackupTransferService.unregister(item.id)
+            try { release() } finally {
+                finish(item, null)
+                if (!result.isCompleted) result.cancel()
+            }
         }
         // Request execution before returning from the user gesture.
         try {

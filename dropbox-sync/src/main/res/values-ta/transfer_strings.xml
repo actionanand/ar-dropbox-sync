@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="ar_transfer_backup_needed">சாதனத் தரவு மாறிவிட்டது. இன்னும் காப்புப்பிரதி தேவை.</string>
+    <string name="ar_transfer_backup_completed">காப்புப்பிரதி வெற்றிகரமாக முடிந்தது</string>
+    <string name="ar_transfer_up_to_date">புதுப்பித்த நிலையில் உள்ளது</string>
     <string name="ar_transfer_channel">காப்புப்பிரதி மற்றும் மீட்டமைப்பு</string>
     <string name="ar_transfer_backup">%1$s காப்புப்பிரதி</string>
     <string name="ar_transfer_restore">%1$s மீட்டமைப்பு</string>

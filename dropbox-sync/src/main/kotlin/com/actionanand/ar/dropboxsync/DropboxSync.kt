@@ -81,7 +81,7 @@ class DropboxSync<T : Any> private constructor(
     private var lastRefresh: Pair<Long, SyncResult<ConnectionState>>? = null
     private var connectionRecovery: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val operations = BackupOperations(context, scope)
+    private val operations = BackupOperations(context, scope, workId)
     val operationState = operations.state
     val unconsumedRestoreOperationIds = operations.unconsumedRestoreIds
     // Read and written only under the engine mutex.
@@ -914,6 +914,7 @@ class DropboxSync<T : Any> private constructor(
             operations.requestCancellation(tracked.id, interrupted)
         }
         var outcome: SyncResult<Unit>? = null
+        var backup: BackupOutcome? = null
         val workerActive = {
             active()
             val authorized = tracked.options.isAuthorized()
@@ -928,6 +929,7 @@ class DropboxSync<T : Any> private constructor(
                 }
                 runSync(binding, engine)
             }
+            backup = result
             if (window != null) {
                 if (result.check.decision == SyncDecision.UPLOAD) {
                     scheduler.configure(settings.schedule, binding.generation,
@@ -957,7 +959,9 @@ class DropboxSync<T : Any> private constructor(
                     retainedUpload = store.journal(binding.account).read().pending?.let(::cancelledUploadKey)
                 }
             } finally {
-                operations.finish(tracked, outcome, scheduledRetry = allowRetry && retryId != null &&
+                val noticeOutcome = if (outcome is SyncResult.Success) SyncResult.Success(requireNotNull(backup)) else outcome
+                operations.finish(tracked, noticeOutcome, review = backup?.check?.decision in
+                    setOf(SyncDecision.RESTORE_AVAILABLE, SyncDecision.CONFLICT), scheduledRetry = allowRetry && retryId != null &&
                     (outcome as? SyncResult.Failure)?.error in retryableErrors)
             }
         }

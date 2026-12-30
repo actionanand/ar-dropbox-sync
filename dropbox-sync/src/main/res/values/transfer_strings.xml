@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="ar_transfer_backup_needed">Local data changed. Backup still needed.</string>
+    <string name="ar_transfer_backup_completed">Backup completed successfully</string>
+    <string name="ar_transfer_up_to_date">Up to date</string>
     <string name="ar_transfer_channel">Backup and restore</string>
     <string name="ar_transfer_backup">%1$s backup</string>
     <string name="ar_transfer_restore">%1$s restore</string>

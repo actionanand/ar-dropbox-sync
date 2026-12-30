@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.2 candidate
+
+- Finish Android backup notifications when their owning operation completes, even if progress delivery is delayed or stopped. Distinguish verified uploads from checks that are already up to date.
+- Clear orphaned transfer progress after a restart. Preserve dismissible results and waiting status, and limit Cancel actions to the original live transfer.
+- Clear foreground progress when Android stops or times out a backup service. Preserve pending-upload recovery and a new transfer queued during service shutdown.
+
 ## 1.6.1
 
 - Add opt-in `requireEncryptedRestore` to `DropboxSyncConfig` and `ManualBackupPasswordConfig`. The default still accepts raw, ARGZ and encrypted ARDS v1–v3 backups.

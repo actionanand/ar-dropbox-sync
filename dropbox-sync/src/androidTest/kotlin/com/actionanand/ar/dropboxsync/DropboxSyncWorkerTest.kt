@@ -2,13 +2,13 @@ package com.actionanand.ar.dropboxsync
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
+import android.service.notification.StatusBarNotification
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.Constraints
 import androidx.work.Data
@@ -40,6 +40,34 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DropboxSyncWorkerTest {
+    @Test fun scheduledUploadAndNoChangeHaveDistinctDismissibleResults() = runBlocking {
+        fixture { f ->
+            f.enableNotifications()
+            val schedule = f.setAutomaticSchedule(BackupFrequency.DAILY, ZonedDateTime.now().plusHours(1))
+            val request = f.request(schedule)
+            val release = CompletableDeferred<Unit>()
+            f.remote.listGate = release
+            val worker = async { f.run(request) }
+            lateinit var id: String
+            try {
+                f.awaitStatus(BackupOperationStatus.RUNNING)
+                id = requireNotNull(f.sync.operationState.value).id
+                val progress = f.notice(id, PROGRESS).notification
+                assertTrue(progress.flags and Notification.FLAG_ONGOING_EVENT != 0)
+                assertTrue(progress.extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE))
+                assertEquals(1, progress.actions.size)
+            } finally { release.complete(Unit) }
+            assertEquals(Result.success(), worker.await())
+            checkTerminal(f.notice(id, TERMINAL).notification, R.string.ar_transfer_backup_completed)
+            assertFalse(f.hasProgress(id))
+            assertEquals(Result.success(), f.run(f.request()))
+            val current = requireNotNull(f.sync.operationState.value).id
+            assertNotEquals(id, current)
+            checkTerminal(f.notice(current, TERMINAL).notification, R.string.ar_transfer_up_to_date)
+            assertEquals(1, f.remote.uploadCalls)
+        }
+    }
+
     @Test fun cancellationAfterTheInitialMarkerCheckPreventsRetryClaim() = runBlocking {
         fixture { f -> assertCancellationAroundClaim(f, afterClaim = false) }
     }
@@ -171,11 +199,17 @@ class DropboxSyncWorkerTest {
             val expected = sha256("${a.id}/${f.generation}/0")
             assertEquals(expected, waiting.id)
             val actionA = f.notificationAction(expected)
+            val notice = f.notice(expected, WAITING).notification
+            assertTrue(notice.flags and Notification.FLAG_ONGOING_EVENT != 0)
+            assertEquals(0, notice.extras.getInt(Notification.EXTRA_PROGRESS_MAX))
+            assertEquals(1, notice.actions.size)
+            assertFalse(f.hasProgress(expected))
             assertEquals(Result.retry(), f.run(a, attempt = 1))
             assertEquals(expected, f.sync.operationState.value?.id)
             assertEquals(actionA.first, f.notificationAction(expected).first)
             actionA.second.send()
             f.awaitStatus(BackupOperationStatus.CANCELLED)
+            f.awaitNoNotice(expected)
             val calls = f.remote.listCalls
             assertEquals(Result.success(), f.run(a, attempt = 2))
             assertEquals(calls, f.remote.listCalls)
@@ -384,6 +418,26 @@ class DropboxSyncWorkerTest {
         suspend fun notificationAction(operationId: String): Pair<Int, PendingIntent> =
             workerCancellationNotification(context, operationId)
 
+        suspend fun notice(operationId: String, kind: String) = withTimeout(15_000) {
+            var found = notices(operationId).firstOrNull { it.notification.extras.getString(TRANSFER_KIND) == kind }
+            while (found == null) {
+                delay(50)
+                found = notices(operationId).firstOrNull { it.notification.extras.getString(TRANSFER_KIND) == kind }
+            }
+            found
+        }
+
+        fun hasProgress(operationId: String) = notices(operationId).any { it.notification.extras.getString(TRANSFER_KIND) == PROGRESS }
+
+        suspend fun awaitNoNotice(operationId: String) = withTimeout(15_000) {
+            while (notices(operationId).isNotEmpty()) delay(50)
+        }
+
+        private fun notices(operationId: String): List<StatusBarNotification> =
+            context.getSystemService(NotificationManager::class.java).activeNotifications.filter {
+                it.notification.extras.getString(BackupTransferService.ID) == operationId
+            }
+
         suspend fun awaitStatus(status: BackupOperationStatus, timeout: Long = 10_000) {
             withTimeout(timeout) { sync.operationState.first { it?.status == status } }
         }
@@ -462,20 +516,23 @@ class DropboxSyncWorkerTest {
 internal suspend fun workerCancellationNotification(context: Context, operationId: String): Pair<Int, PendingIntent> =
     withTimeout(15_000) {
         val notifications = context.getSystemService(NotificationManager::class.java)
-        val intent = Intent(context, BackupOperationCancelReceiver::class.java)
-            .setData(Uri.fromParts("ar-backup-operation", operationId, null))
         var action: Pair<Int, PendingIntent>? = null
         while (action == null) {
             action = notifications.activeNotifications.firstNotNullOfOrNull { notice ->
-                if (notice.notification.channelId != BackupTransferService.CHANNEL) null
-                else {
-                    val expected = PendingIntent.getBroadcast(context, notice.id, intent,
-                        PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
-                    notice.notification.actions?.firstOrNull { it.actionIntent == expected }
-                        ?.let { notice.id to it.actionIntent }
-                }
+                if (notice.notification.channelId != BackupTransferService.CHANNEL ||
+                    notice.notification.extras.getString(BackupTransferService.ID) != operationId) null
+                else notice.notification.actions?.singleOrNull()?.let { notice.id to it.actionIntent }
             }
             if (action == null) delay(50)
         }
         action
     }
+
+internal fun checkTerminal(notification: Notification, text: Int) {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    assertEquals(context.getString(text), notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+    assertEquals(0, notification.flags and (Notification.FLAG_ONGOING_EVENT or Notification.FLAG_FOREGROUND_SERVICE))
+    assertEquals(0, notification.extras.getInt(Notification.EXTRA_PROGRESS_MAX))
+    assertFalse(notification.extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE))
+    assertTrue(notification.actions.isNullOrEmpty())
+}

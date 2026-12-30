@@ -2,7 +2,7 @@
 
 AR Dropbox Sync is an Android library for backing up and restoring application snapshots. Your app defines the data, validates restored files, and applies changes in a local transaction. The library handles Dropbox authorization, backup comparison, verified transfers, scheduling, retention, and optional password protection. You can use the Material 3 Compose controls or build your own UI around the native API.
 
-**Current source version: 1.6.1** — the installation examples target this release. Verify availability in the selected registry before consuming it; 1.6.0 is the previously verified public version. Apache-2.0 licensed. [Release notes](https://github.com/actionanand/ar-dropbox-sync/releases/tag/1.6.1) · [Installation and compatibility](documentation/INSTALLATION.md) · [Test report](documentation/TEST-REPORT.md)
+**Current source version: 1.6.2 candidate**. The installation examples target 1.6.2 once it is published. Use the published 1.6.1 coordinates until then. Apache-2.0 licensed. [Release notes](https://github.com/actionanand/ar-dropbox-sync/releases/tag/1.6.1) · [Installation and compatibility](documentation/INSTALLATION.md) · [Test report](documentation/TEST-REPORT.md)
 
 **Configuration reference:** [Defaults at a glance](#backup-defaults) · [All cloud options](documentation/CONFIGURATION.md) · [Background transfers and notifications](documentation/BACKGROUND-OPERATIONS.md) · [Manual backups](documentation/MANUAL-BACKUPS.md) · [Password rules](documentation/ENCRYPTION.md)
 
@@ -25,7 +25,7 @@ Keep `google()` and `mavenCentral()` in `dependencyResolutionManagement.reposito
 
 ```kotlin
 dependencies {
-    implementation("io.github.actionanand.ar:dropbox-sync-compose:1.6.1")
+    implementation("io.github.actionanand.ar:dropbox-sync-compose:1.6.2")
 }
 ```
 
@@ -33,7 +33,7 @@ For a custom UI, Capacitor Android bridge or offline manual backups without Comp
 
 ```kotlin
 dependencies {
-    implementation("io.github.actionanand.ar:dropbox-sync:1.6.1")
+    implementation("io.github.actionanand.ar:dropbox-sync:1.6.2")
 }
 ```
 
@@ -51,9 +51,9 @@ Then choose one dependency in the app's `build.gradle.kts`:
 
 ```kotlin
 dependencies {
-    implementation("com.github.actionanand.ar-dropbox-sync:dropbox-sync-compose:1.6.1")
+    implementation("com.github.actionanand.ar-dropbox-sync:dropbox-sync-compose:1.6.2")
     // Without Compose, replace the line above with:
-    // implementation("com.github.actionanand.ar-dropbox-sync:dropbox-sync:1.6.1")
+    // implementation("com.github.actionanand.ar-dropbox-sync:dropbox-sync:1.6.2")
 }
 ```
 
@@ -61,10 +61,10 @@ Use one registry's artifact group per application, not both. The entry module re
 
 | Release module | Maven Central | JitPack |
 | --- | --- | --- |
-| `dropbox-sync-compose` | [Artifact](https://central.sonatype.com/artifact/io.github.actionanand.ar/dropbox-sync-compose/1.6.1) | [POM](https://jitpack.io/com/github/actionanand/ar-dropbox-sync/dropbox-sync-compose/1.6.1/dropbox-sync-compose-1.6.1.pom) |
-| `dropbox-sync` | [Artifact](https://central.sonatype.com/artifact/io.github.actionanand.ar/dropbox-sync/1.6.1) | [POM](https://jitpack.io/com/github/actionanand/ar-dropbox-sync/dropbox-sync/1.6.1/dropbox-sync-1.6.1.pom) |
-| `sync-core` | [Artifact](https://central.sonatype.com/artifact/io.github.actionanand.ar/sync-core/1.6.1) | [POM](https://jitpack.io/com/github/actionanand/ar-dropbox-sync/sync-core/1.6.1/sync-core-1.6.1.pom) |
-| `sync-crypto` | [Artifact](https://central.sonatype.com/artifact/io.github.actionanand.ar/sync-crypto/1.6.1) | [POM](https://jitpack.io/com/github/actionanand/ar-dropbox-sync/sync-crypto/1.6.1/sync-crypto-1.6.1.pom) |
+| `dropbox-sync-compose` | [Artifact](https://central.sonatype.com/artifact/io.github.actionanand.ar/dropbox-sync-compose/1.6.2) | [POM](https://jitpack.io/com/github/actionanand/ar-dropbox-sync/dropbox-sync-compose/1.6.2/dropbox-sync-compose-1.6.2.pom) |
+| `dropbox-sync` | [Artifact](https://central.sonatype.com/artifact/io.github.actionanand.ar/dropbox-sync/1.6.2) | [POM](https://jitpack.io/com/github/actionanand/ar-dropbox-sync/dropbox-sync/1.6.2/dropbox-sync-1.6.2.pom) |
+| `sync-core` | [Artifact](https://central.sonatype.com/artifact/io.github.actionanand.ar/sync-core/1.6.2) | [POM](https://jitpack.io/com/github/actionanand/ar-dropbox-sync/sync-core/1.6.2/sync-core-1.6.2.pom) |
+| `sync-crypto` | [Artifact](https://central.sonatype.com/artifact/io.github.actionanand.ar/sync-crypto/1.6.2) | [POM](https://jitpack.io/com/github/actionanand/ar-dropbox-sync/sync-crypto/1.6.2/sync-crypto-1.6.2.pom) |
 
 [Complete Gradle setup](documentation/INSTALLATION.md) · [Maven Central namespace](https://central.sonatype.com/namespace/io.github.actionanand.ar) · [JitPack project](https://jitpack.io/#actionanand/ar-dropbox-sync)
 

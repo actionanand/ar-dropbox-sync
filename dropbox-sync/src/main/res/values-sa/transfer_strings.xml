@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="ar_transfer_backup_needed">स्थानीयदत्तांशाः परिवर्तिताः। सुरक्षाप्रतिलिपिः अद्यापि आवश्यकी।</string>
+    <string name="ar_transfer_backup_completed">सुरक्षाप्रतिलिपिः सफला अभवत्</string>
+    <string name="ar_transfer_up_to_date">अद्यतनम्</string>
     <string name="ar_transfer_channel">प्रतिलिपिः पुनर्स्थापनं च</string>
     <string name="ar_transfer_backup">%1$s प्रतिलिपिः</string>
     <string name="ar_transfer_restore">%1$s पुनर्स्थापनम्</string>

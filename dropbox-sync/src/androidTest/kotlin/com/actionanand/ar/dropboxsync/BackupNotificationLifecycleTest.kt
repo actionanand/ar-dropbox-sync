@@ -1,0 +1,213 @@
+package com.actionanand.ar.dropboxsync
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Test
+import java.util.UUID
+import java.util.concurrent.LinkedBlockingQueue
+import kotlin.coroutines.CoroutineContext
+
+class BackupNotificationLifecycleTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context = instrumentation.targetContext
+    private val manager = context.getSystemService(NotificationManager::class.java)
+
+    @Before fun grantTestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED) {
+            instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        }
+        ensureTransferChannel(context, manager)
+    }
+
+    @Test fun completionDoesNotWaitForASlowProgressObserver() = runBlocking {
+        val callbacks = LinkedBlockingQueue<Runnable>()
+        val scope = CoroutineScope(SupervisorJob() + object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) { callbacks.add(block) }
+        })
+        val operations = BackupOperations(context, scope)
+        val item = requireNotNull(operations.claim(BackupOperationType.SCHEDULED_BACKUP, null, detached = false))
+        try {
+            operations.observeScheduled(item) { false }
+            operations.phase(item, SyncStage.LISTING)
+            assertFalse(callbacks.isEmpty())
+            operations.finish(item, SyncResult.Success(Unit))
+            awaitNotice(item.id, TERMINAL)
+            while (true) (callbacks.poll() ?: break).run()
+            checkTerminal(awaitNotice(item.id, TERMINAL), R.string.ar_transfer_completed)
+            assertFalse(notices(item.id).any { it.extras.getString(TRANSFER_KIND) == PROGRESS })
+        } finally {
+            scope.cancel()
+            clear(item.notificationId)
+        }
+    }
+
+    @Test fun lateProgressAndFailedTerminalPostingCannotLeaveAnOngoingNotification() = runBlocking {
+        val complete = BackupOperationStatus.COMPLETED
+        val failed = BackupOperationStatus.FAILED
+        val cases = listOf(
+            Triple(BackupOperationOptions(), complete, R.string.ar_transfer_completed),
+            Triple(BackupOperationOptions(), failed, R.string.ar_transfer_failed),
+            Triple(BackupOperationOptions(), BackupOperationStatus.CANCELLED, null),
+            Triple(BackupOperationOptions(notifyOnFailure = false), failed, null),
+            Triple(BackupOperationOptions(notifyOnCompletion = false), complete, null),
+            Triple(BackupOperationOptions(isAuthorized = {
+                // Model the host losing permission just as the terminal update is attempted.
+                throw SecurityException("Fixture permission loss")
+            }), complete, null),
+        )
+        for ((options, status, text) in cases) {
+            val (entry, state) = transfer(options)
+            try {
+                entry.postProgress(context)
+                awaitNotice(entry.operation.id, PROGRESS)
+                entry.finish(context, state.value!!.copy(status = status, canCancel = false), null)
+                // A collector resumes with an earlier state after finish returned.
+                entry.postProgress(context)
+                if (text != null) checkTerminal(awaitNotice(entry.operation.id, TERMINAL), text)
+                else withTimeout(10_000) { while (notices(entry.operation.id).isNotEmpty()) delay(25) }
+                assertFalse(notices(entry.operation.id).any { it.extras.getString(TRANSFER_KIND) == PROGRESS })
+            } finally { clear(entry.notificationId) }
+        }
+    }
+
+    @Test fun restartClearsOnlyOrphanProgressAndRetiresExpiredCancelActions() = runBlocking {
+        val (active, _) = transfer()
+        val (orphan, progress) = transfer()
+        val (waiting, waitState) = transfer()
+        val (terminal, terminalState) = transfer()
+        val hostChannel = "fixture-journey"
+        val hostId = nextTransferNotificationId()
+        val legacyId = nextTransferNotificationId()
+        try {
+            assertTrue(BackupTransferService.register(context, active))
+            active.postProgress(context)
+            orphan.postProgress(context)
+            waitState.value = waitState.value!!.copy(status = BackupOperationStatus.WAITING_FOR_NETWORK)
+            waiting.postProgress(context)
+            terminal.finish(context, terminalState.value!!.copy(status = BackupOperationStatus.FAILED, canCancel = false), null)
+            manager.createNotificationChannel(NotificationChannel(hostChannel, "Fixture Journey", NotificationManager.IMPORTANCE_LOW))
+            manager.notify(hostId, Notification.Builder(context, hostChannel).setContentTitle("Fixture Journey")
+                .setSmallIcon(R.drawable.ar_backup_notification).setOngoing(true).setProgress(100, 5, false).build())
+            manager.notify(legacyId, Notification.Builder(context, BackupTransferService.CHANNEL).setContentTitle("Legacy backup")
+                .setSmallIcon(R.drawable.ar_backup_notification).setOngoing(true).setProgress(100, 0, true).build())
+            awaitNotice(progress.value!!.id, PROGRESS)
+            awaitNotice(waitState.value!!.id, WAITING)
+            assertTrue("The legacy progress fixture was not posted", withTimeoutOrNull(10_000) {
+                while (manager.activeNotifications.none { it.id == legacyId }) delay(25)
+                true
+            } == true)
+
+            BackupTransferService.reconcileOrphans(context)
+            val retired = withTimeoutOrNull(10_000) {
+                while (notices(orphan.operation.id).isNotEmpty() || manager.activeNotifications.any { it.id == legacyId } ||
+                    notices(waiting.operation.id).any { !it.actions.isNullOrEmpty() }) delay(25)
+                true
+            }
+            assertEquals("Remaining orphan progress=${notices(orphan.operation.id).size}, " +
+                "legacy progress=${manager.activeNotifications.any { it.id == legacyId }}, " +
+                "waiting actions=${notices(waiting.operation.id).map { it.actions?.size }}", true, retired)
+            assertTrue(awaitNotice(active.operation.id, PROGRESS).flags and Notification.FLAG_ONGOING_EVENT != 0)
+            checkTerminal(awaitNotice(waiting.operation.id, WAITING), R.string.ar_transfer_network)
+            checkTerminal(awaitNotice(terminal.operation.id, TERMINAL), R.string.ar_transfer_failed)
+            assertTrue(manager.activeNotifications.any { it.id == hostId && it.notification.channelId == hostChannel })
+        } finally {
+            BackupTransferService.finish(context, active.operation, null, null)
+            listOf(active, orphan, waiting, terminal).forEach { clear(it.notificationId) }
+            manager.cancel(hostId)
+            manager.cancel(legacyId)
+            manager.deleteNotificationChannel(hostChannel)
+        }
+    }
+
+    @Test fun cancelTokenCannotRetargetTheSameRetryIdentityAfterRestart() = runBlocking {
+        val (old, _) = transfer()
+        var cancelled = false
+        val entry = TransferServiceEntry(old.operation, old.state) { cancelled = true; true }
+        assertTrue(BackupTransferService.register(context, entry))
+        try {
+            BackupTransferService.cancel(old.operation.id, old.token)
+            assertFalse(cancelled)
+            BackupTransferService.cancel(entry.operation.id, entry.token)
+            assertTrue(cancelled)
+        } finally { BackupTransferService.finish(context, entry.operation, null, null) }
+    }
+
+    @Test fun uploadStillNeededIsNotAnnouncedAsSuccess() = runBlocking {
+        val (entry, state) = transfer()
+        try {
+            entry.finish(context, state.value!!.copy(status = BackupOperationStatus.COMPLETED, canCancel = false),
+                BackupOutcome(ChangeCheck(SyncDecision.UPLOAD, null)))
+            checkTerminal(awaitNotice(entry.operation.id, TERMINAL), R.string.ar_transfer_backup_needed)
+        } finally { clear(entry.notificationId) }
+    }
+
+    @Test fun revokingNotificationVisibilityDuringTransferDoesNotLeaveProgressOrPostSuccess() = runBlocking {
+        val (entry, state) = transfer()
+        fun setPostingMode(mode: String) {
+            val command = "cmd appops set ${context.packageName} POST_NOTIFICATION $mode"
+            ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
+                .bufferedReader().use { it.readText() }
+        }
+        try {
+            entry.postProgress(context)
+            awaitNotice(entry.operation.id, PROGRESS)
+            setPostingMode("ignore")
+            assumeTrue("The emulator could not change notification visibility without killing the test process",
+                withTimeoutOrNull(3_000) {
+                    while (manager.areNotificationsEnabled()) delay(25)
+                    true
+                } == true)
+            entry.finish(context, state.value!!.copy(status = BackupOperationStatus.COMPLETED, canCancel = false), null)
+            entry.postProgress(context)
+            withTimeout(10_000) { while (notices(entry.operation.id).isNotEmpty()) delay(25) }
+        } finally {
+            setPostingMode("default")
+            clear(entry.notificationId)
+        }
+    }
+
+    private fun transfer(options: BackupOperationOptions = BackupOperationOptions()): Pair<TransferServiceEntry, MutableStateFlow<BackupOperationState?>> {
+        val id = UUID.randomUUID().toString()
+        val item = RunningBackup(id, null, options, false, { true }, nextTransferNotificationId(), null, CompletableDeferred())
+        val state = MutableStateFlow<BackupOperationState?>(BackupOperationState(id, BackupOperationType.SCHEDULED_BACKUP,
+            BackupOperationStatus.RUNNING, SyncStage.LISTING, null, canCancel = true, background = false, minimized = false))
+        return TransferServiceEntry(item, state) { false } to state
+    }
+
+    private fun notices(operationId: String) = manager.activeNotifications.filter {
+        it.notification.extras.getString(BackupTransferService.ID) == operationId
+    }.map { it.notification }
+
+    private suspend fun awaitNotice(operationId: String, kind: String): Notification = withTimeout(10_000) {
+        var notice = notices(operationId).firstOrNull { it.extras.getString(TRANSFER_KIND) == kind }
+        while (notice == null) {
+            delay(25)
+            notice = notices(operationId).firstOrNull { it.extras.getString(TRANSFER_KIND) == kind }
+        }
+        notice
+    }
+
+    private fun clear(id: Int) {
+        manager.activeNotifications.filter { it.id == id }.forEach { manager.cancel(it.tag, id) }
+    }
+}
