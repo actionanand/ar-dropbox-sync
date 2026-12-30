@@ -244,7 +244,8 @@ internal class BackupOperations(private val context: Context, private val scope:
     }
 
     fun retireUnauthorizedRecoveredWaits() {
-        if (BackupTransferService.hasRecoveredWaits(noticeScope) && !options.isAuthorized()) {
+        // Retire the namespace even before the startup scan has discovered its old notices.
+        if (noticeScope != null && !options.isAuthorized()) {
             retireInvalidRecoveredWaits(null)
         }
     }

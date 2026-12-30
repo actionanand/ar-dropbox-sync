@@ -385,6 +385,162 @@ class BackupNotificationLifecycleTest {
         }
     }
 
+    @Test fun authorizationDeniedBeforeStartupRetiresUndiscoveredLegacyWaitsAndKeepsNewWork() = runBlocking {
+        val namespace = UUID.randomUUID().toString()
+        val otherNamespace = UUID.randomUUID().toString()
+        val clock = TestCoroutineScheduler()
+        val owner = CoroutineScope(SupervisorJob() + StandardTestDispatcher(clock))
+        val operations = BackupOperations(context, owner, namespace)
+        var authorized = false
+        var authorizationChecks = 0
+        operations.options = BackupOperationOptions(isAuthorized = {
+            authorizationChecks++
+            authorized
+        })
+        val hostChannel = "fixture-authorization-journey"
+        manager.createNotificationChannel(NotificationChannel(hostChannel, "Fixture Journey", NotificationManager.IMPORTANCE_LOW))
+        val old = scopedLegacyWait(namespace)
+        val other = scopedLegacyWait(otherNamespace)
+        // Reuse the legacy ID on a separate channel/tag to verify exact notification ownership.
+        val hostTag = "fixture-journey"
+        var newItem: RunningBackup? = null
+        try {
+            manager.notify(hostTag, old.id, Notification.Builder(context, hostChannel).setContentTitle("Fixture Journey")
+                .setSmallIcon(R.drawable.ar_backup_notification).setOngoing(true).build())
+            withTimeout(10_000) {
+                while (manager.activeNotifications.none { it.id == old.id && it.tag == hostTag }) delay(25)
+            }
+            val host = manager.activeNotifications.single { it.id == old.id && it.tag == hostTag }
+            withStartupCompletion(false) {
+                assertFalse(BackupTransferService.hasRecoveredWaits(namespace))
+                operations.retireUnauthorizedRecoveredWaits()
+                val reposted = mutableListOf<Int>()
+                assertTrue(BackupTransferService.reconcileOrphans(context,
+                    active = { arrayOf(old, other, host) },
+                    post = { tag, id, notification ->
+                        reposted += id
+                        manager.notify(tag, id, notification)
+                    }))
+                assertEquals(listOf(other.id), reposted)
+                assertEquals(1, authorizationChecks)
+                awaitRemoved(old)
+                val surviving = awaitPassiveNotice(other.id)
+                assertTrue(BackupTransferService.hasRecoveredWaits(otherNamespace))
+
+                authorized = true
+                operations.retireUnauthorizedRecoveredWaits()
+                val item = requireNotNull(operations.claim(BackupOperationType.SCHEDULED_BACKUP, null,
+                    detached = false, authorized = { authorized })).also { newItem = it }
+                operations.observeScheduled(item) { false }
+                clock.runCurrent()
+                awaitNotice(item.id, PROGRESS)
+                assertTrue(BackupTransferService.reconcileOrphans(context, active = {
+                    manager.activeNotifications.filter { it.id in setOf(old.id, other.id, item.notificationId) }.toTypedArray()
+                }))
+                assertTrue(notices(item.id).any { it.extras.getString(TRANSFER_KIND) == PROGRESS })
+                operations.finish(item, SyncResult.Success(Unit))
+                checkTerminal(awaitNotice(item.id, TERMINAL), R.string.ar_transfer_completed)
+                assertTrue(isPresent(surviving))
+                assertTrue(manager.activeNotifications.any { it.id == old.id && it.tag == hostTag && it.notification.channelId == hostChannel })
+            }
+        } finally {
+            newItem?.let {
+                operations.finish(it, null)
+                clear(it.notificationId)
+            }
+            owner.cancel()
+            clock.runCurrent()
+            BackupTransferService.retireRecoveredWait(context, namespace) { true }
+            BackupTransferService.retireRecoveredWait(context, otherNamespace) { true }
+            clear(old.id)
+            clear(other.id)
+            manager.deleteNotificationChannel(hostChannel)
+        }
+    }
+
+    @Test fun authorizationDeniedBetweenStartupPassesDiscardsPendingReplacement() = runBlocking {
+        val namespace = UUID.randomUUID().toString()
+        val old = scopedLegacyWait(namespace)
+        val clock = TestCoroutineScheduler()
+        val owner = CoroutineScope(SupervisorJob() + StandardTestDispatcher(clock))
+        val operations = BackupOperations(context, owner, namespace)
+        val reconciler = NotificationReconciliation()
+        var scans = 0
+        var postAttempts = 0
+        try {
+            withStartupCompletion(false) {
+                val startup = owner.async {
+                    reconciler.reconcile {
+                        scans++
+                        BackupTransferService.reconcileOrphans(context,
+                            active = { manager.activeNotifications.filter { it.id == old.id }.toTypedArray() },
+                            post = { tag, id, notification ->
+                                postAttempts++
+                                if (scans == 1) throw IllegalStateException("Fixture notification service unavailable")
+                                manager.notify(tag, id, notification)
+                            })
+                    }
+                }
+                clock.runCurrent()
+                assertFalse(startup.isCompleted)
+                assertEquals(1, postAttempts)
+                assertTrue(BackupTransferService.hasRecoveredWaits(namespace))
+                awaitRemoved(old)
+                operations.options = BackupOperationOptions(isAuthorized = { false })
+                operations.retireUnauthorizedRecoveredWaits()
+                clock.advanceTimeBy(1_000)
+                clock.runCurrent()
+                startup.await()
+                assertEquals(2, scans)
+                assertEquals(1, postAttempts)
+                assertFalse(BackupTransferService.hasRecoveredWaits(namespace))
+                assertFalse(manager.activeNotifications.any { it.id == old.id })
+            }
+        } finally {
+            owner.cancel()
+            clock.runCurrent()
+            BackupTransferService.retireRecoveredWait(context, namespace) { true }
+            clear(old.id)
+        }
+    }
+
+    @Test fun authorizationDeniedAfterStartupRetiresPassiveLegacyWait() = runBlocking {
+        val namespace = UUID.randomUUID().toString()
+        val old = scopedLegacyWait(namespace)
+        try {
+            assertTrue(BackupTransferService.reconcileOrphans(context,
+                active = { manager.activeNotifications.filter { it.id == old.id }.toTypedArray() }))
+            val passive = awaitPassiveNotice(old.id)
+            withStartupCompletion(true) {
+                val operations = BackupOperations(context, this, namespace)
+                operations.options = BackupOperationOptions(isAuthorized = { false })
+                operations.retireUnauthorizedRecoveredWaits()
+                awaitRemoved(passive)
+                assertFalse(BackupTransferService.hasRecoveredWaits(namespace))
+            }
+        } finally {
+            BackupTransferService.retireRecoveredWait(context, namespace) { true }
+            clear(old.id)
+        }
+    }
+
+    private suspend fun scopedLegacyWait(namespace: String): StatusBarNotification {
+        val (entry, state) = transfer(namespace = namespace)
+        state.value = requireNotNull(state.value).copy(status = BackupOperationStatus.WAITING_FOR_NETWORK)
+        entry.postWaiting(context, null)
+        awaitNotice(entry.operation.id, WAITING)
+        return manager.activeNotifications.single { it.id == entry.notificationId }
+    }
+
+    private suspend fun withStartupCompletion(complete: Boolean, verify: suspend () -> Unit) {
+        // Tests share the process-wide service. Set the startup phase independently of execution order.
+        val field = BackupTransferService::class.java.getDeclaredField("reconciled").apply { isAccessible = true }
+        val previous = synchronized(BackupTransferService) {
+            field.getBoolean(null).also { field.setBoolean(null, complete) }
+        }
+        try { verify() } finally { synchronized(BackupTransferService) { field.setBoolean(null, previous) } }
+    }
+
     private suspend fun liveObserverFixture(deadline: Long? = null, observe: suspend () -> Unit,
         verify: suspend (TestCoroutineScheduler, BackupOperations, RunningBackup) -> Unit) {
         val clock = TestCoroutineScheduler()
@@ -592,6 +748,10 @@ class BackupNotificationLifecycleTest {
             legacy.postWaiting(context, null)
             awaitNotice(legacy.operation.id, WAITING)
             BackupTransferService.reconcileOrphans(context)
+            // Android applies cancel and repost asynchronously during startup reconciliation.
+            awaitPassiveNotice(old.notificationId)
+            awaitPassiveNotice(current.notificationId)
+            awaitPassiveNotice(other.notificationId)
             val operations = BackupOperations(context, this, scope)
             // Neither an outdated attempt nor the same request from another account can retire current.
             operations.retireWaiting(request.toString(), generation, 1, nextWindow)
@@ -667,12 +827,13 @@ class BackupNotificationLifecycleTest {
         }
     }
 
-    private fun transfer(options: BackupOperationOptions = BackupOperationOptions()): Pair<TransferServiceEntry, MutableStateFlow<BackupOperationState?>> {
+    private fun transfer(options: BackupOperationOptions = BackupOperationOptions(), namespace: String? = null):
+        Pair<TransferServiceEntry, MutableStateFlow<BackupOperationState?>> {
         val id = UUID.randomUUID().toString()
         val item = RunningBackup(id, null, options, false, { true }, nextTransferNotificationId(), null, CompletableDeferred())
         val state = MutableStateFlow<BackupOperationState?>(BackupOperationState(id, BackupOperationType.SCHEDULED_BACKUP,
             BackupOperationStatus.RUNNING, SyncStage.LISTING, null, canCancel = true, background = false, minimized = false))
-        return TransferServiceEntry(item, state) { false } to state
+        return TransferServiceEntry(item, state, namespace) { false } to state
     }
 
     private fun notices(operationId: String) = manager.activeNotifications.filter {

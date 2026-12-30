@@ -44,7 +44,7 @@ The typed handle exposes `await()`. Cancelling a waiter leaves detached work run
 | `notificationPermissionTitle` | `null` | Localized explanation title using the Android application label. A host may supply an alternative string. |
 | `notificationPermissionDescription` | `null` | Localized explanation of progress and cancellation. A host may supply an alternative string. |
 | `allowBackgroundRestore` | `false` | Enable confirmed background writes only after the host has verified the adapter and its authorization boundary. |
-| `isAuthorized` | `{ true }` | Nonblocking, thread-safe check used by detached operations. Provide a current host session check for PIN- or login-protected data. |
+| `isAuthorized` | `{ true }` | Nonblocking, thread-safe check used when configuring operations and during detached work. Provide a current host session check for PIN- or login-protected data. |
 
 ## Android execution
 
@@ -80,7 +80,7 @@ On process restart the library removes orphaned progress and makes a recovered w
 
 If local storage or WorkManager is temporarily unavailable, live and recovered waits retry observation after 1 second, doubling the delay up to 60 seconds. A confirmed end or window expiry removes the notice. Explicit retirement cancels observation, including pending backoff. A recovered notice's Android dismissal callback also cancels its observer. A notice from an older build can lack this callback, and its observer stops when the work ends, the wait is retired, or a retry sees that the notice has disappeared. An unexpected observer failure clears the waiting presentation and leaves the request under WorkManager's existing backup policy.
 
-When Android interrupts startup cleanup, the library retries the scan and restores each affected wait using a stable notification key. It tracks waits from successful parts of the scan while cleanup continues. If an eligible operation supersedes a wait during startup, the old notice is retired with its namespace. An unrelated host notification stays outside the transfer channel's cleanup.
+When Android interrupts startup cleanup, the library retries the scan and restores each affected wait using a stable notification key. It tracks waits from successful parts of the scan while cleanup continues. If an eligible operation supersedes a wait or the host denies authorization during startup, the old notices in that namespace are retired, including legacy notices the scan has yet to discover. Pending replacements for that namespace are discarded. Once authorization returns, a new eligible backup can publish its own notifications. Other namespaces and notifications outside the transfer channel retain their own lifecycle.
 
 Cancelling a waiting notification stops that exact retry. A possible remote commit remains eligible for verification. Any retransmission of a deliberately cancelled prepared upload requires an explicit user decision. Later schedule windows remain active. User-initiated foreground transfers stop on interruption and use explicit safe retry through the existing journal when automatic recovery is unavailable. The production Dropbox transport retains the exact stored payload for both byte-array and file-backed adapters before recording the upload receipt. Protected backups retain the prepared encrypted payload. Verified completion or explicit abandonment removes the retained source. A process restart discards in-memory handles and temporary passwords. Restore previews and confirmations must be rebuilt after a process restart.
 

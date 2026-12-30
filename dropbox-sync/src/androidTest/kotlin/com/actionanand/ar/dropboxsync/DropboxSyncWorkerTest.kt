@@ -30,6 +30,7 @@ import java.time.ZonedDateTime
 import java.util.UUID
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -171,16 +172,19 @@ class DropboxSyncWorkerTest {
         // second runs on the claimed attempt before it reaches the provider.
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
+        val dispatching = AtomicBoolean()
         val checks = AtomicInteger()
         val checkpoint = if (afterClaim) 2 else 1
         val options = f.sync.operationOptions
         f.sync.configureOperations(BackupOperationOptions(isAuthorized = {
-            if (checks.incrementAndGet() == checkpoint) {
+            if (dispatching.get() && checks.incrementAndGet() == checkpoint) {
                 entered.complete(Unit)
                 runBlocking { withTimeout(10_000) { release.await() } }
             }
             true
         }))
+        // Configuration can check host authorization while retiring notices from startup.
+        dispatching.set(true)
         val dispatch = async { f.run(request, attempt = 1) }
         try {
             withTimeout(10_000) { entered.await() }

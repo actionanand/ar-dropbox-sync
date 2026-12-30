@@ -1,5 +1,38 @@
 # Validation history
 
+## 1.6.2 startup authorization reconciliation
+
+The review of `f304f29d35b3954c2a35dae1641038f5089d0623` found that authorization denial only retired recovered waits already present in memory. If denial preceded startup discovery, a scoped legacy waiting notification could become dismissible without the WorkManager metadata needed to attach an observer. Configuration now checks host authorization independently of that in-memory lookup. On denial, the existing namespace retirement records that old notices are obsolete until startup completes and discards any pending replacement for the same namespace.
+
+The restart and failure paths were reviewed together against `master`. Foreground and scheduled work share operation ownership and distinct outcomes for verified uploads, unchanged backups, failures, and user cancellation. The startup scan separates progress, waiting, and terminal notifications, checks live ownership before applying namespace retirement, and retries incomplete cleanup. The observer retry and cancellation paths preserve original WorkManager request and window identity. Permission and authorization checks still control visibility and access at their existing boundaries.
+
+Three instrumented fixtures exercise denial before discovery, during failed replacement posting, and after a passive legacy notice is visible. They check that the next successful scan cannot resurrect a retired wait, that a new authorized backup can complete, and that another namespace and a synthetic Journey notification survive. The existing worker cancellation fixtures arm their barriers only when retry dispatch begins, so the startup authorization check cannot consume the worker checkpoint. Their cancellation and provider-call assertions are unchanged.
+
+The first baseline run passed three cases in 2.602 seconds using a live notification snapshot. With the pre-discovery snapshot held explicitly, the reviewed `f304f29` binary reproduced the defect in 2.409 seconds with two passed, one failed and zero skipped. The baseline scan tried to repost both legacy waits after authorization was denied for one namespace. The candidate passed the same regression and reposted only the other namespace's wait.
+
+The isolated 1.6.2 build used the uncommitted working tree on `f304f29`. The 63-file production manifest at `.gradle/notice162/authorization162/production-SHA256SUMS` has SHA-256 `a6faf34e990bae7ea0fbbba7a8554da38027bded59d658557bcee90dc4073da8`. All 116 JVM tests passed (82 core, 21 crypto and 13 Android library). All 12 large-backup tests passed in a separate 96 MiB run. Android lint, debug and minified release assembly, instrumentation APK builds, and `git diff --check master` passed. Tamil and Sanskrit matched the 184 English Compose strings and 32 English native strings, including format placeholders.
+
+Maven-local staging and inter-module metadata validation passed for all four modules under both Maven Central and JitPack coordinates. The sample built in debug and minified release modes against each isolated repository. All eight source archives match the working tree's Kotlin sources, all 40 artifact checksums passed, and the public Kotlin ABI for all four modules matches published 1.6.1. The artifact manifest at `.gradle/notice162/authorization162/SHA256SUMS` has SHA-256 `ac8ec7ca72fc3b15d069c112e3cf7dc2b7a380812a84f32fc1e526185bea8d02`.
+
+The separate API 35 Android permission test passed denial and subsequent grant in 11.972 seconds (one passed, zero failed, zero skipped). The first focused run reported 34 passed, two failed and one skipped in 46.081 seconds. The first full API 35 native run reported 99 passed, two failed and one skipped in 707.693 seconds. Both runs failed the same two existing worker fixtures because the configuration-time authorization check moved their test checkpoints. The dispatch barriers were corrected in the test sources without changing the production source. The corrected focused suite finished with 36 passed, zero failed and one skipped in 50.960 seconds.
+
+The first full API 26 native run passed the three new authorization cases and both worker cancellation tests. It finished with 100 passed, one failed and one skipped in 366.384 seconds. In the failing stale-retirement fixture, the assertion that the newer notice was present ran without waiting for Android to publish its passive replacement. The fixture now waits for each passive replacement before exercising the same stale-attempt and namespace assertions.
+
+The next API 26 native run passed the synchronized stale-retirement fixture and finished with 100 passed, one failed and one skipped in 345.371 seconds. A separate existing cold-worker cancellation case timed out after emulator boot. That case does not call `configureOperations`, and the Android logs did not identify which cancellation checkpoint stalled. The case passed in isolation on the reused emulator with one passed, zero failed and zero skipped in 10.602 seconds. It passed again in the subsequent full run with the same APK and assertions.
+
+| Android API | Serial suite | Passed | Failed | Skipped | Duration |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 26 | Native, final rerun | 101 | 0 | 1 | 385.423 s |
+| 26 | Sample | 45 | 0 | 1 | 468.429 s |
+| 35 | Native, final fixtures | 101 | 0 | 1 | 348.726 s |
+| 35 | Sample | 45 | 0 | 1 | 489.912 s |
+
+The API 26 sample skipped Android's runtime notification permission fixture, which requires API 33 or later. The API 35 sample skipped the same fixture after the separate permission run had granted access. The native in-process revocation fixture skipped when the emulators did not report the AppOps change to the running test process.
+
+The final instrumentation APK manifest at `.gradle/notice162/authorization162/instrumentation-SHA256SUMS` has SHA-256 `f4ae57404848cfc629bcd4e299610d77bacc49306b7bdb742b91d398553ad293`. The sample APKs are the same in both device runs. The native APK was rebuilt for the fixture changes, with its production sources matching the staged source manifest.
+
+The review found no remaining confirmed notification defect, and the candidate is ready for maintainer merge review. All device tests used synthetic providers and data. Physical LocalTell notification behavior and permission revocation, Journey notification isolation, authorized live Dropbox testing, the OS-enforced foreground-service timeout, and a representative production-signed LocalTell upgrade remain publication gates.
+
 ## 1.6.2 notification lifecycle audit
 
 The audit of `a4a17b4` found three gaps. The live WorkManager observer lacked the recovered observer's exception boundary. Startup marked reconciliation complete even when notification service calls failed. An unexpected recovered observer failure released the job slot but left a queued manual wait visible without an observer or deadline.
