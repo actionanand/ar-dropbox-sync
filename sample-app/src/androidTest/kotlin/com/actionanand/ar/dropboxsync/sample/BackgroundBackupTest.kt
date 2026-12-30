@@ -2,6 +2,9 @@ package com.actionanand.ar.dropboxsync.sample
 
 import android.content.Context
 import android.Manifest
+import android.app.Notification
+import android.app.NotificationManager
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.os.Build
@@ -120,6 +123,54 @@ class BackgroundBackupTest {
         } finally {
             password.fill('\u0000')
             sync.disconnect()
+        }
+    }
+
+    @Test fun foregroundNotificationsCompleteOrStopWithoutLeavingProgress() = runBlocking {
+        val permission = Manifest.permission.POST_NOTIFICATIONS
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED)
+            instrumentation.uiAutomation.grantRuntimePermission(context.packageName, permission)
+        val notifications = context.getSystemService(NotificationManager::class.java)
+        for (stop in listOf(false, true)) {
+            val fixture = Fixture(context)
+            val sync = fixture.sync
+            ActivityScenario.launch(NotesActivity::class.java).use { scenario ->
+                fixture.connect(scenario)
+                lateinit var handle: BackupOperationHandle<BackupOutcome>
+                scenario.onActivity { handle = (sync.startSync() as SyncResult.Success).value }
+                fun notices() = notifications.activeNotifications.filter {
+                    it.notification.extras.getString("ar.operation") == handle.id
+                }
+                try {
+                    withTimeout(20_000) { fixture.uploading.await() }
+                    withTimeout(15_000) {
+                        while (notices().none { it.notification.flags and Notification.FLAG_FOREGROUND_SERVICE != 0 &&
+                            it.notification.extras.getInt(Notification.EXTRA_PROGRESS_MAX) == 100 }) delay(50)
+                    }
+                    if (stop) assertTrue(context.stopService(Intent(context, BackupTransferService::class.java)))
+                    else fixture.release.complete(Unit)
+                    val terminal = withTimeout(20_000) {
+                        while (true) {
+                            val current = notices()
+                            val final = current.singleOrNull()?.notification
+                            if (final?.extras?.getString("ar.operation.kind") == "terminal") return@withTimeout final
+                            delay(50)
+                        }
+                        error("No terminal notification")
+                    }
+                    assertEquals(0, terminal.flags and (Notification.FLAG_ONGOING_EVENT or Notification.FLAG_FOREGROUND_SERVICE))
+                    assertEquals(0, terminal.extras.getInt(Notification.EXTRA_PROGRESS_MAX))
+                    assertTrue(terminal.actions.isNullOrEmpty())
+                    val message = if (stop) NativeR.string.ar_transfer_recovery else NativeR.string.ar_transfer_backup_completed
+                    assertEquals(context.getString(message), terminal.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+                    if (!stop) assertTrue(handle.await() is SyncResult.Success)
+                } finally {
+                    fixture.release.complete(Unit)
+                    sync.disconnect()
+                    notices().forEach { notifications.cancel(it.tag, it.id) }
+                }
+            }
         }
     }
 

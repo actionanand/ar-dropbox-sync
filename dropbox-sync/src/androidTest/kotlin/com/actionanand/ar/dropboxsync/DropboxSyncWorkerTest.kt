@@ -2,15 +2,17 @@ package com.actionanand.ar.dropboxsync
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
+import android.service.notification.StatusBarNotification
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.Constraints
+import androidx.work.BackoffPolicy
+import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ListenableWorker.Result
@@ -19,6 +21,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import androidx.work.WorkInfo
 import androidx.work.await
 import androidx.work.impl.utils.taskexecutor.WorkManagerTaskExecutor
 import androidx.work.workDataOf
@@ -27,12 +30,14 @@ import java.time.ZonedDateTime
 import java.util.UUID
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -40,6 +45,111 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DropboxSyncWorkerTest {
+    @Test fun recoveredWaitTracksActualWorkCancellation() = runBlocking {
+        recoveredFixture { f ->
+            val request = f.retryingRequest()
+            val id = f.postOrphanWait(request, completedAttempts = 1)
+            assertNull(f.sync.operationState.value)
+            checkTerminal(f.notice(id, WAITING).notification, R.string.ar_transfer_network)
+            f.manager.cancelWorkById(request).await()
+            f.awaitNoNotice(id)
+            assertEquals(0, f.remote.uploadCalls)
+        }
+    }
+
+    @Test fun recoveredWaitRetiresAfterPeriodicAttemptCountResets() = runBlocking {
+        recoveredFixture { f ->
+            val schedule = f.setAutomaticSchedule(BackupFrequency.DAILY, ZonedDateTime.now().plusHours(1))
+            val request = f.request(schedule)
+            val window = requireNotNull(latestScheduleWindow(schedule))
+            val deadline = requireNotNull(SyncPolicy.nextWindow(schedule, ZonedDateTime.now())).toInstant().toEpochMilli()
+            // WorkManager retained the periodic UUID but reset the attempt count for the next period.
+            val info = f.manager.getWorkInfoByIdFlow(request.id).first { it?.state == WorkInfo.State.ENQUEUED }
+            assertEquals(0, info?.runAttemptCount)
+            val id = f.postOrphanWait(request.id, MAX_RETRIES, window, deadline)
+            assertNull(f.sync.operationState.value)
+            f.awaitNoNotice(id)
+            assertEquals(0, f.remote.uploadCalls)
+        }
+    }
+
+    @Test fun recoveredWaitIsRetiredWhenOriginalWorkOrAccountIsMissing() = runBlocking {
+        recoveredFixture { f ->
+            val id = f.postOrphanWait(UUID.randomUUID(), 1)
+            assertNull(f.sync.operationState.value)
+            f.awaitNoNotice(id)
+        }
+        recoveredFixture { f ->
+            val id = f.postOrphanWait(f.retryingRequest(), 1, generation = UUID.randomUUID().toString())
+            assertNull(f.sync.operationState.value)
+            f.awaitNoNotice(id)
+        }
+    }
+
+    @Test fun obsoletePeriodicInvocationRetiresOnlyItsRecoveredAttempt() = runBlocking {
+        recoveredFixture { f ->
+            val schedule = f.setAutomaticSchedule(BackupFrequency.DAILY, ZonedDateTime.now().plusHours(1))
+            val request = f.request(schedule)
+            val window = requireNotNull(latestScheduleWindow(schedule))
+            val deadline = requireNotNull(SyncPolicy.nextWindow(schedule, ZonedDateTime.now())).toInstant().toEpochMilli()
+            val id = f.postOrphanWait(request.id, 1, window, deadline)
+            val saved = requireNotNull(f.dataset.readSettings())
+            f.dataset.writeSettings(saved.copy(window = window))
+            assertNull(f.sync.operationState.value)
+            assertEquals(Result.success(), f.run(request, attempt = 1))
+            f.awaitNoNotice(id)
+            assertEquals(0, f.remote.listCalls)
+        }
+    }
+
+    @Test fun recoveredWaitIsRetiredByCurrentScheduleAndAuthorizationChanges() = runBlocking {
+        for (retire in listOf<suspend (DropboxSync<String>) -> Unit>(
+            { assertTrue(it.setSchedule(BackupSchedule(frequency = BackupFrequency.MANUAL)) is SyncResult.Success) },
+            { assertTrue(it.setEnabled(false) is SyncResult.Success) },
+            { assertTrue(it.disconnect() is SyncResult.Success) },
+            { it.configureOperations(BackupOperationOptions(isAuthorized = { false })) },
+            { it.interruptBackgroundOperation() },
+        )) {
+            recoveredFixture { f ->
+                val id = f.postOrphanWait(f.retryingRequest(), 1)
+                assertNull(f.sync.operationState.value)
+                checkTerminal(f.notice(id, WAITING).notification, R.string.ar_transfer_network)
+                retire(f.sync)
+                f.awaitNoNotice(id)
+                f.sync.configureOperations(BackupOperationOptions())
+                assertEquals(0, f.remote.uploadCalls)
+            }
+        }
+    }
+
+    @Test fun scheduledUploadAndNoChangeHaveDistinctDismissibleResults() = runBlocking {
+        fixture { f ->
+            f.enableNotifications()
+            val schedule = f.setAutomaticSchedule(BackupFrequency.DAILY, ZonedDateTime.now().plusHours(1))
+            val request = f.request(schedule)
+            val release = CompletableDeferred<Unit>()
+            f.remote.listGate = release
+            val worker = async { f.run(request) }
+            lateinit var id: String
+            try {
+                f.awaitStatus(BackupOperationStatus.RUNNING)
+                id = requireNotNull(f.sync.operationState.value).id
+                val progress = f.notice(id, PROGRESS).notification
+                assertTrue(progress.flags and Notification.FLAG_ONGOING_EVENT != 0)
+                assertTrue(progress.extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE))
+                assertEquals(1, progress.actions.size)
+            } finally { release.complete(Unit) }
+            assertEquals(Result.success(), worker.await())
+            checkTerminal(f.notice(id, TERMINAL).notification, R.string.ar_transfer_backup_completed)
+            assertFalse(f.hasProgress(id))
+            assertEquals(Result.success(), f.run(f.request()))
+            val current = requireNotNull(f.sync.operationState.value).id
+            assertNotEquals(id, current)
+            checkTerminal(f.notice(current, TERMINAL).notification, R.string.ar_transfer_up_to_date)
+            assertEquals(1, f.remote.uploadCalls)
+        }
+    }
+
     @Test fun cancellationAfterTheInitialMarkerCheckPreventsRetryClaim() = runBlocking {
         fixture { f -> assertCancellationAroundClaim(f, afterClaim = false) }
     }
@@ -62,16 +172,19 @@ class DropboxSyncWorkerTest {
         // second runs on the claimed attempt before it reaches the provider.
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
+        val dispatching = AtomicBoolean()
         val checks = AtomicInteger()
         val checkpoint = if (afterClaim) 2 else 1
         val options = f.sync.operationOptions
         f.sync.configureOperations(BackupOperationOptions(isAuthorized = {
-            if (checks.incrementAndGet() == checkpoint) {
+            if (dispatching.get() && checks.incrementAndGet() == checkpoint) {
                 entered.complete(Unit)
                 runBlocking { withTimeout(10_000) { release.await() } }
             }
             true
         }))
+        // Configuration can check host authorization while retiring notices from startup.
+        dispatching.set(true)
         val dispatch = async { f.run(request, attempt = 1) }
         try {
             withTimeout(10_000) { entered.await() }
@@ -171,11 +284,20 @@ class DropboxSyncWorkerTest {
             val expected = sha256("${a.id}/${f.generation}/0")
             assertEquals(expected, waiting.id)
             val actionA = f.notificationAction(expected)
+            val notice = f.notice(expected, WAITING).notification
+            assertTrue(notice.flags and Notification.FLAG_ONGOING_EVENT != 0)
+            assertEquals(0, notice.extras.getInt(Notification.EXTRA_PROGRESS_MAX))
+            assertEquals(1, notice.actions.size)
+            assertEquals(1, notice.extras.waitingWork()?.completedAttempts)
+            assertFalse(f.hasProgress(expected))
             assertEquals(Result.retry(), f.run(a, attempt = 1))
             assertEquals(expected, f.sync.operationState.value?.id)
+            val next = f.notice(expected, WAITING, completedAttempts = 2).notification
+            assertEquals(a.id, next.extras.waitingWork()?.requestId)
             assertEquals(actionA.first, f.notificationAction(expected).first)
             actionA.second.send()
             f.awaitStatus(BackupOperationStatus.CANCELLED)
+            f.awaitNoNotice(expected)
             val calls = f.remote.listCalls
             assertEquals(Result.success(), f.run(a, attempt = 2))
             assertEquals(calls, f.remote.listCalls)
@@ -315,7 +437,12 @@ class DropboxSyncWorkerTest {
 
     private suspend fun fixture(test: suspend (Fixture) -> Unit) {
         val fixture = Fixture(InstrumentationRegistry.getInstrumentation().targetContext)
-        try { test(fixture) } finally { fixture.close() }
+        try { fixture.sync; test(fixture) } finally { fixture.close() }
+    }
+
+    private suspend fun recoveredFixture(test: suspend (Fixture) -> Unit) {
+        val fixture = Fixture(InstrumentationRegistry.getInstrumentation().targetContext)
+        try { fixture.enableNotifications(); test(fixture) } finally { fixture.close() }
     }
 
     private data class Request(val id: UUID, val input: Data, val tags: Set<String>)
@@ -330,12 +457,43 @@ class DropboxSyncWorkerTest {
         val remote = TestRemote()
         val manager = WorkManager.getInstance(context)
         private val requests = mutableListOf<UUID>()
-        val sync: DropboxSync<String>
-
         init {
             DeviceStore(context, identity).saveBinding(Binding(null, ACCOUNT, "Synthetic worker", generation))
-            sync = DropboxSync.initializeInstance(context, DropboxSyncConfig("Worker boundary", storageNamespace = namespace),
+        }
+
+        val sync by lazy {
+            DropboxSync.initializeInstance(context, DropboxSyncConfig("Worker boundary", storageNamespace = namespace),
                 Adapter, demonstrationRemote = remote, startConnectionRefresh = false)
+        }
+
+        suspend fun retryingRequest(): UUID {
+            val work = OneTimeWorkRequestBuilder<WaitingNoticeFixtureWorker>()
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.HOURS).build()
+            requests += work.id
+            manager.enqueue(work).await()
+            withTimeout(15_000) {
+                manager.getWorkInfoByIdFlow(work.id).first { it?.state == WorkInfo.State.ENQUEUED && it.runAttemptCount == 1 }
+            }
+            return work.id
+        }
+
+        suspend fun postOrphanWait(request: UUID, completedAttempts: Int, window: Long? = null, deadline: Long? = null,
+            generation: String = this.generation): String {
+            val settings = dataset.readSettings() ?: SavedSettings(true, BackupSchedule()).also(dataset::writeSettings)
+            val id = scheduledBackupOperationId(request.toString(), generation, window)
+            val work = WaitingWork(request, completedAttempts, window, deadline, waitingScheduleRevision(id, settings.selectedAt))
+            val item = RunningBackup(id, generation, BackupOperationOptions(), false, { true }, nextTransferNotificationId(),
+                null, CompletableDeferred(), ScheduledRetry(request.toString(), deadline, null, work))
+            val state = MutableStateFlow<BackupOperationState?>(BackupOperationState(id,
+                BackupOperationType.SCHEDULED_BACKUP, BackupOperationStatus.WAITING_FOR_NETWORK, SyncStage.LISTING,
+                null, canCancel = true, background = false, minimized = false))
+            TransferServiceEntry(item, state, scopeId) { false }.postWaiting(context, work)
+            assertNotNull(notice(id, WAITING).notification.actions?.singleOrNull())
+            BackupTransferService.reconcileOrphans(context)
+            withTimeout(10_000) {
+                while (notices(id).none { it.notification.actions.isNullOrEmpty() }) delay(25)
+            }
+            return id
         }
 
         fun enableNotifications() {
@@ -383,6 +541,31 @@ class DropboxSyncWorkerTest {
 
         suspend fun notificationAction(operationId: String): Pair<Int, PendingIntent> =
             workerCancellationNotification(context, operationId)
+
+        suspend fun notice(operationId: String, kind: String, completedAttempts: Int? = null) = withTimeout(15_000) {
+            fun matches(notice: StatusBarNotification): Boolean {
+                val extras = notice.notification.extras
+                return extras.getString(TRANSFER_KIND) == kind &&
+                    (completedAttempts == null || extras.waitingWork()?.completedAttempts == completedAttempts)
+            }
+            var found = notices(operationId).firstOrNull(::matches)
+            while (found == null) {
+                delay(50)
+                found = notices(operationId).firstOrNull(::matches)
+            }
+            found
+        }
+
+        fun hasProgress(operationId: String) = notices(operationId).any { it.notification.extras.getString(TRANSFER_KIND) == PROGRESS }
+
+        suspend fun awaitNoNotice(operationId: String) = withTimeout(15_000) {
+            while (notices(operationId).isNotEmpty()) delay(50)
+        }
+
+        private fun notices(operationId: String): List<StatusBarNotification> =
+            context.getSystemService(NotificationManager::class.java).activeNotifications.filter {
+                it.notification.extras.getString(BackupTransferService.ID) == operationId
+            }
 
         suspend fun awaitStatus(status: BackupOperationStatus, timeout: Long = 10_000) {
             withTimeout(timeout) { sync.operationState.first { it?.status == status } }
@@ -459,23 +642,38 @@ class DropboxSyncWorkerTest {
     }
 }
 
+class WaitingNoticeFixtureWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
+    override suspend fun doWork(): Result {
+        val completion = completions[id] ?: return Result.retry()
+        completion.await()
+        return Result.success()
+    }
+
+    companion object {
+        val completions = java.util.concurrent.ConcurrentHashMap<UUID, CompletableDeferred<Unit>>()
+    }
+}
+
 internal suspend fun workerCancellationNotification(context: Context, operationId: String): Pair<Int, PendingIntent> =
     withTimeout(15_000) {
         val notifications = context.getSystemService(NotificationManager::class.java)
-        val intent = Intent(context, BackupOperationCancelReceiver::class.java)
-            .setData(Uri.fromParts("ar-backup-operation", operationId, null))
         var action: Pair<Int, PendingIntent>? = null
         while (action == null) {
             action = notifications.activeNotifications.firstNotNullOfOrNull { notice ->
-                if (notice.notification.channelId != BackupTransferService.CHANNEL) null
-                else {
-                    val expected = PendingIntent.getBroadcast(context, notice.id, intent,
-                        PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
-                    notice.notification.actions?.firstOrNull { it.actionIntent == expected }
-                        ?.let { notice.id to it.actionIntent }
-                }
+                if (notice.notification.channelId != BackupTransferService.CHANNEL ||
+                    notice.notification.extras.getString(BackupTransferService.ID) != operationId) null
+                else notice.notification.actions?.singleOrNull()?.let { notice.id to it.actionIntent }
             }
             if (action == null) delay(50)
         }
         action
     }
+
+internal fun checkTerminal(notification: Notification, text: Int) {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    assertEquals(context.getString(text), notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+    assertEquals(0, notification.flags and (Notification.FLAG_ONGOING_EVENT or Notification.FLAG_FOREGROUND_SERVICE))
+    assertEquals(0, notification.extras.getInt(Notification.EXTRA_PROGRESS_MAX))
+    assertFalse(notification.extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE))
+    assertTrue(notification.actions.isNullOrEmpty())
+}

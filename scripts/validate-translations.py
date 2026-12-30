@@ -5,7 +5,8 @@ from collections import Counter
 import re
 import xml.etree.ElementTree as ET
 
-root = Path(__file__).resolve().parents[1] / "dropbox-sync-compose/src/main/res"
+root = Path(__file__).resolve().parents[1]
+positional_argument = re.compile(r"%\d+\$[a-zA-Z]")
 
 def read(path):
     nodes = ET.parse(path).getroot().findall("string")
@@ -14,16 +15,15 @@ def read(path):
     assert all(v.strip() for v in result.values()), f"Empty translation: {path}"
     return result
 
-base = read(root / "values/strings.xml")
-for directory in sorted(root.glob("values-*")):
-    path = directory / "strings.xml"
-    if not path.exists():
-        continue
-    translated = read(path)
-    assert base.keys() == translated.keys(), f"{path}: missing {base.keys() - translated.keys()}, extra {translated.keys() - base.keys()}"
-    for key, value in base.items():
-        signature = lambda s: Counter(re.findall(r"%\\d+\\$[a-zA-Z]", s))
-        assert signature(value) == signature(translated[key]), f"{path}: format arguments differ for {key}"
-    print(f"{directory.name}: {len(translated)} complete string resources")
-for required in ("values-ta", "values-sa"):
-    assert (root / required / "strings.xml").is_file(), f"Missing {required}"
+for module, filename in (("dropbox-sync-compose", "strings.xml"), ("dropbox-sync", "transfer_strings.xml")):
+    resources = root / module / "src/main/res"
+    base = read(resources / "values" / filename)
+    for locale in ("values-ta", "values-sa"):
+        path = resources / locale / filename
+        translated = read(path)
+        assert base.keys() == translated.keys(), f"{path}: missing {base.keys() - translated.keys()}, extra {translated.keys() - base.keys()}"
+        for key, value in base.items():
+            assert Counter(positional_argument.findall(value)) == Counter(positional_argument.findall(translated[key])), (
+                f"{path}: format arguments differ for {key}"
+            )
+        print(f"{module}/{locale}: {len(translated)} complete string resources")

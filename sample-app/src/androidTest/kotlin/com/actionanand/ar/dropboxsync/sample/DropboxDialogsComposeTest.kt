@@ -1052,11 +1052,12 @@ class DropboxDialogsComposeTest {
             lateinit var activity: NotesActivity
             scenario.onActivity { activity = it }
             assertTrue(sync.connect(activity) is SyncResult.Success)
+            val panelVisible = mutableStateOf(true)
             try {
                 val labels = context.localized("en")
                 scenario.onActivity { activity.setContent { MaterialTheme {
-                    DropboxSyncPanel(sync, activity, Modifier.verticalScroll(rememberScrollState()),
-                        label = { labels.getString(it) })
+                    if (panelVisible.value) DropboxSyncPanel(sync, activity,
+                        Modifier.verticalScroll(rememberScrollState()), label = { labels.getString(it) })
                 } } }
                 awaitNode(hasText(labels.getString(SyncR.string.ar_dropbox_restore)) and hasAnyAncestor(isDialog()))
                 compose.onNodeWithText(labels.getString(SyncR.string.ar_dropbox_cancel)).performClick()
@@ -1089,7 +1090,11 @@ class DropboxDialogsComposeTest {
                 compose.onNodeWithText(scheduleSettings).performScrollTo().assertIsEnabled()
                 assertEquals(listOf("Local copy"), notes.snapshot())
                 assertEquals(2, remote.list().size)
-            } finally { sync.disconnect() }
+            } finally {
+                scenario.onActivity { panelVisible.value = false }
+                compose.waitForIdle()
+                sync.disconnect()
+            }
         }
     }
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.6.2 candidate
+
+- Finish Android backup notifications when their owning operation completes, even if progress delivery is delayed or stopped. Distinguish verified uploads from checks that are already up to date.
+- Clear orphaned transfer progress after a restart. Preserve dismissible results and waiting status, and limit Cancel actions to the original live transfer.
+- Retire a recovered waiting notification when its original WorkManager retry ends, its schedule window closes, or its account or schedule is invalidated.
+- Resume watching recovered waiting notifications after temporary WorkManager or storage failures. Dismissal stops the watcher.
+- Apply the same retry policy to live waits, retry incomplete startup cleanup, and retire notices that can no longer be observed without changing their backup work.
+- Retire waiting notices from an unauthorized host namespace even before startup discovers them, including legacy notices without WorkManager retry metadata.
+- Clear foreground progress when Android stops or times out a backup service. Preserve pending-upload recovery and a new transfer queued during service shutdown.
+
 ## 1.6.1
 
 - Add opt-in `requireEncryptedRestore` to `DropboxSyncConfig` and `ManualBackupPasswordConfig`. The default still accepts raw, ARGZ and encrypted ARDS v1–v3 backups.
