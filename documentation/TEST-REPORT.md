@@ -1,5 +1,34 @@
 # Validation history
 
+## 1.6.2 recovered waiting observer recovery
+
+Review of `f2c28225fc8f37d57dd0934081ff874aa2c65f5a` found that temporary WorkManager and local-storage errors ended a recovered waiting observer without releasing its registered job. A manual queued wait has no schedule window to expire, so that could leave its notification visible indefinitely.
+
+The observer retries storage and WorkManager availability failures from one second up to a maximum delay of 60 seconds. The original window deadline bounds the whole observation, including backoff. Completed and cancelled jobs release their registration, and explicit retirement or Android dismissal cancels the exact notice's observer. A cancellation or unexpected error does not retire a still-valid notice. The observer never posts a replacement. WorkManager keeps ownership of backup retry and execution. [Android WorkManager reference](https://developer.android.com/reference/androidx/work/WorkManager#getWorkInfoByIdFlow(java.util.UUID))
+
+The new tests use a virtual clock for backoff and Android's NotificationManager for the actual notices. They cover exception recovery and the maximum delay, a deadline reached during backoff, retirement during backoff, cancellation and re-registration, repeated reconciliation, user dismissal with a late result, and actual WorkManager cancellation, deletion and completion during recovery. The earlier native cases remain in the matrix for retry exhaustion, account and generation changes, disabled backups, host authorization, schedule changes, and namespace isolation.
+
+An already-dismissible notice posted by the reviewed build can lack the new dismissal callback. Reconciliation keeps its existing notification key and lets its observer release when the original work ends, an explicit retirement arrives, or a retry sees that the notice has disappeared.
+
+The focused API 35 run finished in 37.505 seconds with 28 passed, zero failed, and one in-process notification revocation skip. Separate API 35 tests passed for actual notification permission denial and grant, orphan reconciliation, foreground completion and explicit stop, immediate retry after an ambiguous commit, and the password setup-to-unlock transition.
+
+The isolated build uses the uncommitted changes on `f2c28225fc8f37d57dd0934081ff874aa2c65f5a`. Its 61-file production source manifest at `.gradle/notice162/observer162/production-SHA256SUMS` has SHA-256 `ebc8eaf5c70a92dbf5b4804e244760521ad0c010236be0f9f590d47fd78861c6`. The build passed 116 JVM tests (82 core, 21 crypto, 13 native), Android lint, debug and minified release assembly, both instrumentation APK builds, and `git diff --check master`. Tamil and Sanskrit each matched the 184 English Compose strings and 32 English native strings, including placeholder formats.
+
+Maven-local staging and inter-module metadata validation passed for all four modules under both Central and JitPack coordinates. All eight source archives matched the working tree's Kotlin files. All 40 artifact hashes passed verification. The manifest at `.gradle/notice162/observer162/SHA256SUMS` has SHA-256 `fc43319bb420abd8ea3a20aac09244d74e081505457422bcd48515afa8875dc2`. Kotlin public ABI dumps for both coordinate sets match Maven Central 1.6.1 for all four modules.
+
+All 12 large-backup tests passed under a 96 MiB JVM heap. The sample built in debug and minified release modes against each isolated Maven repository. The Android test APK checksums are in `.gradle/notice162/observer162/instrumentation-SHA256SUMS`. The full Android suites ran serially against those APKs.
+
+| API | Suite | Passed | Failed | Skipped | Duration |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 26 | Native | 93 | 0 | 1 | 344.327 s |
+| 26 | Sample | 45 | 0 | 1 | 435.018 s |
+| 35 | Native | 93 | 0 | 1 | 527.281 s |
+| 35 | Sample | 45 | 0 | 1 | 433.331 s |
+
+Both native suites skipped the in-process notification revocation fixture because the emulators did not report the AppOps change to the running app. The sample suite skipped its permission-dialog fixture on API 26 where the grant is unavailable, and on API 35 because the separate focused test had already exercised denial and grant.
+
+Release gates remain for physical LocalTell notification tests including Journey isolation and permission revocation, authorized live Dropbox checks, the Android-enforced foreground-service timeout, and a representative production-signed LocalTell upgrade. Local instrumentation used test providers and synthetic data.
+
 ## 1.6.2 recovered waiting notifications
 
 The review of `13c1148` found that startup preserved a waiting notification's tag and ID but discarded the identity of its waiting retry. Request and window retirement only consulted the in-memory operation. In particular, WorkManager can reuse a periodic request UUID after resetting its attempt count.

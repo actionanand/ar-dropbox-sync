@@ -639,7 +639,15 @@ class DropboxSyncWorkerTest {
 }
 
 class WaitingNoticeFixtureWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
-    override suspend fun doWork() = Result.retry()
+    override suspend fun doWork(): Result {
+        val completion = completions[id] ?: return Result.retry()
+        completion.await()
+        return Result.success()
+    }
+
+    companion object {
+        val completions = java.util.concurrent.ConcurrentHashMap<UUID, CompletableDeferred<Unit>>()
+    }
 }
 
 internal suspend fun workerCancellationNotification(context: Context, operationId: String): Pair<Int, PendingIntent> =

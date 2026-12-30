@@ -250,7 +250,7 @@ internal class BackupOperations(private val context: Context, private val scope:
         val namespace = noticeScope ?: return
         BackupTransferService.watchRecoveredWaits(context, namespace, scope) { notice ->
             val work = requireNotNull(notice.work)
-            if (isCurrent(notice.operationId, work)) awaitWaitingEnd(work.windowEndsAt) { awaitWorkEnd(work) }
+            if (isCurrent(notice.operationId, work)) awaitWorkEnd(work)
         }
     }
 
@@ -344,11 +344,6 @@ internal class BackupOperations(private val context: Context, private val scope:
         }
     }
 
-    private suspend fun awaitWaitingEnd(deadline: Long?, awaitWorkEnd: suspend () -> Unit) {
-        if (deadline == null) awaitWorkEnd()
-        else withTimeoutOrNull((deadline - System.currentTimeMillis()).coerceAtLeast(1L)) { awaitWorkEnd() }
-    }
-
     @Synchronized
     fun consumeRestoreNotice(id: String, generation: String?): RestoreReport? {
         val notice = pendingRestoreNotices[id]?.takeIf { it.first == generation } ?: return null
@@ -425,3 +420,7 @@ internal class BackupOperations(private val context: Context, private val scope:
         return BackupOperationHandle(item.id, result)
     }
 }
+
+internal suspend fun <T> awaitWaitingEnd(deadline: Long?, awaitWorkEnd: suspend () -> T): T? =
+    if (deadline == null) awaitWorkEnd()
+    else withTimeoutOrNull((deadline - System.currentTimeMillis()).coerceAtLeast(0L)) { awaitWorkEnd() }
