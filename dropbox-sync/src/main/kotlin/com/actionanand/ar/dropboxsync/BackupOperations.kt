@@ -372,9 +372,19 @@ internal class BackupOperations(private val context: Context, private val scope:
         if (!BackupTransferService.register(context, entry)) return
         val observer = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
-                state.collect {
-                    entry.postProgress(context)
-                    delay(500)
+                // Renew only while this process can execute. If Android suspends or
+                // kills it, the system expires the last scheduled progress notice.
+                kotlinx.coroutines.coroutineScope {
+                    launch {
+                        while (true) {
+                            delay(SCHEDULED_PROGRESS_LEASE_MILLIS / 3)
+                            entry.postProgress(context)
+                        }
+                    }
+                    state.collect {
+                        entry.postProgress(context)
+                        delay(500)
+                    }
                 }
             } finally {
                 entry.stopProgress(context)

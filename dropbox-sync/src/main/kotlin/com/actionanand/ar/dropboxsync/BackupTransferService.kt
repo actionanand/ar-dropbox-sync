@@ -517,7 +517,7 @@ internal fun transferNotification(context: Context, entry: TransferServiceEntry,
     val app = applicationInfo.loadLabel(packageManager)
     val title = getString(if (state.type == BackupOperationType.PREVIEW || state.type == BackupOperationType.RESTORE)
         R.string.ar_transfer_restore else R.string.ar_transfer_backup, app)
-    val transfer = state.transfer?.takeIf { state.active && it.totalBytes > 0 }
+    val transfer = state.transfer?.takeIf { state.active && it.totalBytes > 0 && !state.finishingDownload() }
     val waiting = state.status == BackupOperationStatus.WAITING_FOR_NETWORK && state.canCancel
     val stage = getString(when {
         state.status == BackupOperationStatus.COMPLETED && backup?.uploaded != null -> R.string.ar_transfer_backup_completed
@@ -552,6 +552,11 @@ internal fun transferNotification(context: Context, entry: TransferServiceEntry,
     packageManager.getLaunchIntentForPackage(packageName)?.let { launch ->
         builder.setContentIntent(PendingIntent.getActivity(this, entry.notificationId, launch, PendingIntent.FLAG_IMMUTABLE))
     }
+    if (state.active && state.type == BackupOperationType.SCHEDULED_BACKUP) {
+        // A scheduled notification is not a foreground-service obligation. Expire
+        // orphan progress even if the process never gets another chance to reconcile.
+        builder.setTimeoutAfter(SCHEDULED_PROGRESS_LEASE_MILLIS)
+    }
     if (state.active) {
         val percent = transfer?.let { ((it.bytesTransferred.toDouble() / it.totalBytes) * 100).toInt().coerceIn(0, 100) }
         builder.setProgress(100, percent ?: 0, percent == null)
@@ -577,6 +582,11 @@ private fun transferIcon(context: Context, configured: Int): Int {
     return R.drawable.ar_backup_notification
 }
 
+internal const val SCHEDULED_PROGRESS_LEASE_MILLIS = 120_000L
+internal fun BackupOperationState.finishingDownload(): Boolean =
+    active && stage == SyncStage.DOWNLOADING &&
+        transfer?.let { it.totalBytes > 0 && it.bytesTransferred >= it.totalBytes } == true
+
 fun backupOperationStatusResource(state: BackupOperationState): Int = when (state.status) {
     BackupOperationStatus.REVIEW_REQUIRED -> R.string.ar_transfer_review
     BackupOperationStatus.WAITING_FOR_NETWORK -> if (state.error == SyncError.RATE_LIMITED)
@@ -592,7 +602,7 @@ fun backupOperationStatusResource(state: BackupOperationState): Int = when (stat
         BackupPayloadStage.ENCRYPTING -> R.string.ar_transfer_encrypting
         BackupPayloadStage.PROTECTING -> R.string.ar_transfer_protecting
         BackupPayloadStage.VALIDATING -> R.string.ar_transfer_validating
-        null -> transferStageResource(state.stage)
+        null -> if (state.finishingDownload()) R.string.ar_transfer_finishing_download else transferStageResource(state.stage)
     }
 }
 

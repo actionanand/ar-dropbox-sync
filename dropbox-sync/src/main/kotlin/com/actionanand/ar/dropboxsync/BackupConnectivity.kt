@@ -17,32 +17,81 @@ data class BackupConnectivity(val validated: Boolean, val metered: Boolean, val 
     }
 }
 
+// Callback events are ordered by Android. Keep network identity and policy state together
+// so a delayed loss/block event from an old default cannot invalidate a new one.
+internal class DefaultBackupNetwork<N : Any>(initial: N?, capabilities: BackupConnectivity) {
+    private var network = initial
+    private var capabilities = capabilities
+    private var blocked = false
+    val current: BackupConnectivity get() = if (blocked) capabilities.copy(validated = false) else capabilities
+
+    fun available(next: N): BackupConnectivity {
+        if (network != next) {
+            network = next
+            capabilities = OFFLINE
+            blocked = false
+        }
+        return current
+    }
+
+    fun changed(source: N, next: BackupConnectivity): BackupConnectivity {
+        if (source == network) capabilities = next
+        return current
+    }
+
+    fun blocked(source: N, value: Boolean): BackupConnectivity {
+        if (source == network) blocked = value
+        return current
+    }
+
+    fun lost(source: N): BackupConnectivity {
+        if (source == network) {
+            network = null
+            capabilities = OFFLINE
+            blocked = false
+        }
+        return current
+    }
+
+    companion object {
+        val OFFLINE = BackupConnectivity(validated = false, metered = false, wifi = false)
+    }
+}
+
 internal class BackupConnectivityMonitor private constructor(context: Context) {
     private val manager = context.getSystemService(ConnectivityManager::class.java)
-    private val mutable = MutableStateFlow(current())
+    // Fail closed until the ordered initial callback arrives. A synchronous
+    // bootstrap snapshot can become obsolete before registration if the network
+    // disappears and no initial onAvailable is delivered.
+    private val network = DefaultBackupNetwork<Network>(null, DefaultBackupNetwork.OFFLINE)
+    private val mutable = MutableStateFlow(network.current)
     val state = mutable.asStateFlow()
 
     init {
         manager?.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = refresh()
-            override fun onLost(network: Network) = refresh()
+            override fun onAvailable(next: Network) { mutable.value = network.available(next) }
+            override fun onCapabilitiesChanged(next: Network, capabilities: NetworkCapabilities) {
+                mutable.value = network.changed(next, this@BackupConnectivityMonitor.capabilities(capabilities))
+            }
+            override fun onBlockedStatusChanged(next: Network, blocked: Boolean) {
+                mutable.value = network.blocked(next, blocked)
+            }
+            override fun onLost(next: Network) { mutable.value = network.lost(next) }
         })
-        refresh()
     }
 
-    fun current(): BackupConnectivity {
-        val capabilities = manager?.activeNetwork?.let(manager::getNetworkCapabilities)
-        return BackupConnectivity(
-            validated = capabilities?.let {
-                it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                    it.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-            } == true,
-            metered = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false,
-            wifi = capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true,
-        )
-    }
+    // All consumers, including the transfer engine, use the same authoritative
+    // callback state; synchronous queries inside callbacks can return stale data.
+    fun current(): BackupConnectivity = state.value
 
-    private fun refresh() { mutable.value = current() }
+    private fun capabilities(value: NetworkCapabilities?): BackupConnectivity = BackupConnectivity(
+        validated = value?.let {
+            it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                it.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        } == true,
+        metered = value?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false,
+        wifi = value?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true,
+    )
 
     companion object {
         private var instance: BackupConnectivityMonitor? = null

@@ -56,6 +56,13 @@ internal class SyncWork(private val context: Context, private val id: String) {
         manager.getWorkInfoByIdFlow(requestId).first { it == null || it.state.isFinished }
     }
 
+    suspend fun awaitLiveWaitEnd(wait: WaitingWork) {
+        val tracker = LiveWaitTracker(wait.completedAttempts)
+        manager.getWorkInfoByIdFlow(wait.requestId).first { info ->
+            info == null || tracker.ended(info.runAttemptCount, wait.belongsTo(info), info.state.isFinished)
+        }
+    }
+
     suspend fun awaitRecoveredWaitEnd(wait: WaitingWork) {
         manager.getWorkInfoByIdFlow(wait.requestId).first { !wait.belongsTo(it) }
     }
@@ -99,6 +106,21 @@ internal fun scheduledBackupOperationId(requestId: String, generation: String, w
     sha256("$requestId/$generation/${window ?: 0}")
 
 internal fun waitingScheduleRevision(operationId: String, selectedAt: Long) = sha256("$operationId/$selectedAt")
+
+// A live observer can subscribe before WorkManager publishes the running attempt.
+// Once it has seen that attempt, a reset to zero (periodic work completed its
+// period) is terminal for this wait even though the WorkRequest UUID persists.
+internal class LiveWaitTracker(private val expectedAttempts: Int) {
+    private var observed = false
+    fun ended(attempts: Int, matches: Boolean, finished: Boolean): Boolean {
+        if (finished) return true
+        if (matches) {
+            observed = true
+            return false
+        }
+        return observed || attempts >= expectedAttempts
+    }
+}
 
 internal data class WaitingWork(
     val requestId: UUID,

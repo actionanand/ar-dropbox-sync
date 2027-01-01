@@ -11,6 +11,25 @@ class BackupConnectivityTest {
         }
     }
 
+    @Test fun defaultHandoffIgnoresObsoleteCallbacksAndUnblocksWithoutActivityRestart() {
+        val wifi = BackupConnectivity(true, false, true)
+        val mobile = BackupConnectivity(true, true, false)
+        val state = DefaultBackupNetwork("wifi", wifi)
+        assertEquals(wifi, state.current)
+        assertFalse(state.blocked("wifi", true).allows(BackupNetwork.CONNECTED))
+        assertFalse(state.changed("wifi", wifi).allows(BackupNetwork.WIFI))
+        assertEquals(wifi, state.blocked("wifi", false))
+        assertFalse(state.available("mobile").validated)
+        assertEquals(mobile, state.changed("mobile", mobile))
+        assertEquals(mobile, state.lost("wifi"))
+        assertEquals(mobile, state.blocked("wifi", true))
+        assertEquals(mobile, state.changed("wifi", wifi))
+        assertFalse(state.lost("mobile").validated)
+        assertFalse(state.changed("mobile", mobile).validated)
+        state.available("wifi")
+        assertEquals(wifi, state.changed("wifi", wifi))
+    }
+
     @Test fun meteringAndWifiAreIndependentAcrossNetworkChanges() {
         val meteredWifi = BackupConnectivity(validated = true, metered = true, wifi = true)
         val unmeteredWifi = meteredWifi.copy(metered = false)

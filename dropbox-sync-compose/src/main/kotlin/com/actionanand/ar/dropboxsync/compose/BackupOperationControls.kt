@@ -41,7 +41,10 @@ internal fun BackupOperationControls(sync: DropboxSync<*>, operation: BackupOper
     val title = label(if (restore) NativeR.string.ar_transfer_restore_title else NativeR.string.ar_transfer_backup_title)
     val stage = label(backupOperationStatusResource(operation))
     val cancel = label(if (restore) NativeR.string.ar_transfer_cancel_restore else NativeR.string.ar_transfer_cancel_backup)
-    val transfer = operation.transfer?.takeIf { it.totalBytes > 0 }
+    val transfer = operation.transfer?.takeIf {
+        operation.active && it.totalBytes > 0 &&
+            !(operation.stage == com.actionanand.ar.dropboxsync.SyncStage.DOWNLOADING && it.bytesTransferred >= it.totalBytes)
+    }
     val fraction = transfer?.let { (it.bytesTransferred.toDouble() / it.totalBytes).toFloat().coerceIn(0f, 1f) }
     var viewed by remember(operation.id) { mutableStateOf(false) }
     LaunchedEffect(operation.id, operation.active, operation.minimized, viewed) {

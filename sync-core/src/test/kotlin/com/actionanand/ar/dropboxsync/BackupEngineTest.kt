@@ -16,6 +16,19 @@ class BackupEngineTest {
         if (!active) throw SyncException(SyncError.SESSION_CHANGED)
     })
 
+    @Test fun completedDownloadEntersVerificationBeforeReportingSuccess() = runBlocking {
+        val stages = mutableListOf<SyncStage>()
+        val recorded = BackupEngine(config, adapter, remote, journal, Plaintext(), {}) { stages.add(it) }
+        adapter.value = "Synthetic backup"
+        assertNotNull(recorded.sync(null).uploaded)
+        stages.clear()
+        val result = recorded.sync(null)
+        assertEquals(SyncDecision.CURRENT, result.check.decision)
+        val download = stages.indexOf(SyncStage.DOWNLOADING)
+        assertTrue(download >= 0)
+        assertEquals(SyncStage.VERIFYING, stages[download + 1])
+    }
+
     @Test fun compressedArrayBackupsKeepLogicalIdentityAcrossWriteFlagChanges() = runBlocking {
         val value = "{\"name\":\"தமிழ் 🌿\"}".repeat(500)
         val storedLimit = 1024L

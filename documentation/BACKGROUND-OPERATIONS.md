@@ -93,6 +93,28 @@ Cancelling a waiting notification stops that exact retry. A possible remote comm
 
 `connectivity` exposes the current capabilities. `networkEligible` applies the saved schedule policy. The engine rechecks the policy at provider checkpoints, so a validated network can still surface a Dropbox connection failure or rate limit. The offline document flow does not depend on either state.
 
+### Network changes, idle devices, and progress
+
+Default-network changes use Android's ordered capability and blocked-status callbacks;
+the UI and provider checkpoints consume the same state. A blocked default
+network is ineligible until Android unblocks it, even if it advertises validated
+internet. Do not override the user's metering or Wi-Fi policy to resume a backup.
+
+A received byte count equal to the expected file size does not establish
+success. While the response finishes, show indeterminate **Finishing download**;
+then show verification before comparing the hash. Terminal success requires the
+existing verified engine result. A scheduled progress notice expires after two
+minutes without renewal from its live observer; it does not cancel or mark the
+underlying worker successful. A running observer renews the notice every 40 seconds.
+Live periodic retry observation also retires a wait when its observed attempt
+ends or resets, without waiting for the periodic request itself to finish.
+
+Android can suspend execution and network access in Doze or App Standby.
+Scheduled work is best effort, not an exact alarm, and the library does not
+request battery-optimization exemptions. Test while the host Activity is stopped,
+with the screen off, through default-network changes and simulated Doze. Do not
+claim success merely because all response bytes arrived or a progress notice expired.
+
 ## Restore and cancellation
 
 Preview checks the selected revision and tries the current account's saved password. The temporary-password preview method keeps historical selection and current-head review distinct. It copies the caller's password for the in-process operation, clears its copy at termination, and never persists it. The caller should clear its own array. A preview becoming ready does not apply the restore. Confirm the exact ticket, then call the foreground suspend restore or opt into `startRestore`. The engine rechecks the Dropbox list and asks the adapter to enforce the local fingerprint and active session inside its transaction.

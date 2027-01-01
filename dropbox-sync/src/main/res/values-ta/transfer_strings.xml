@@ -17,6 +17,7 @@
     <string name="ar_transfer_failed">செயல் தோல்வியடைந்தது</string>
     <string name="ar_transfer_listing">Dropbox சரிபார்க்கப்படுகிறது</string>
     <string name="ar_transfer_downloading">காப்புப்பிரதி பதிவிறக்கப்படுகிறது</string>
+    <string name="ar_transfer_finishing_download">பதிவிறக்கம் இறுதிக்கட்டத்தில் உள்ளது</string>
     <string name="ar_transfer_uploading">காப்புப்பிரதி பதிவேற்றப்படுகிறது</string>
     <string name="ar_transfer_verifying">காப்புப்பிரதி சரிபார்க்கப்படுகிறது</string>
     <string name="ar_transfer_restoring">காப்புப்பிரதி மீட்டமைக்கப்படுகிறது</string>

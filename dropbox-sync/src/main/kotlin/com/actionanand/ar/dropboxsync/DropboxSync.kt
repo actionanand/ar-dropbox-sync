@@ -914,7 +914,9 @@ class DropboxSync<T : Any> private constructor(
                 val work = if (workManagerId != null && workAttempt != null)
                     WaitingWork(workManagerId, workAttempt + 1, window, deadline,
                         waitingScheduleRevision(requireNotNull(retryId), settings.selectedAt)) else null
-                ScheduledRetry(it, deadline, workManagerId?.let { request -> { scheduler.awaitWorkEnd(request) } }, work)
+                ScheduledRetry(it, deadline, workManagerId?.let { request ->
+                    { if (work != null) scheduler.awaitLiveWaitEnd(work) else scheduler.awaitWorkEnd(request) }
+                }, work)
             }, mayClaim = { !retryCancelled() })
         if (tracked == null) {
             if (retryCancelled()) return@operation skipCancelledRetry()
@@ -1106,6 +1108,7 @@ class DropboxSync<T : Any> private constructor(
             recoveryStore = store, account = binding.account,
             checkBackoff = backoff::check, recordRetryAfter = backoff::recordRetryAfter),
             store.journal(binding.account), AndroidProtection(protectionLimit), active) { stage ->
+            transfers.value = null
             mutable.update { it.copy(stage = stage) }
             operations.phase(operation, stage)
             active()

@@ -79,6 +79,28 @@ class BackupNotificationLifecycleTest {
         }
     }
 
+    @Test fun allBytesReceivedIsNotCompletionAndScheduledProgressHasAnExpiry() = runBlocking {
+        val (entry, state) = transfer()
+        try {
+            state.value = state.value!!.copy(stage = SyncStage.DOWNLOADING,
+                transfer = BackupTransferProgress(SyncStage.DOWNLOADING, 754, 754))
+            entry.postProgress(context)
+            val progress = awaitNotice(entry.operation.id, PROGRESS)
+            assertEquals(context.getString(R.string.ar_transfer_finishing_download),
+                progress.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+            assertTrue(progress.extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE))
+            assertEquals(SCHEDULED_PROGRESS_LEASE_MILLIS, progress.timeoutAfter)
+            assertTrue(progress.flags and Notification.FLAG_ONGOING_EVENT != 0)
+            state.value = state.value!!.copy(stage = SyncStage.VERIFYING, transfer = null)
+            assertEquals(R.string.ar_transfer_verifying, backupOperationStatusResource(state.value!!))
+            entry.finish(context, state.value!!.copy(status = BackupOperationStatus.COMPLETED, canCancel = false), null)
+            val terminal = awaitNotice(entry.operation.id, TERMINAL)
+            assertEquals(0L, terminal.timeoutAfter)
+            checkTerminal(terminal, R.string.ar_transfer_completed)
+            assertFalse(notices(entry.operation.id).any { it.extras.getString(TRANSFER_KIND) == PROGRESS })
+        } finally { clear(entry.notificationId) }
+    }
+
     @Test fun lateProgressAndFailedTerminalPostingCannotLeaveAnOngoingNotification() = runBlocking {
         val complete = BackupOperationStatus.COMPLETED
         val failed = BackupOperationStatus.FAILED

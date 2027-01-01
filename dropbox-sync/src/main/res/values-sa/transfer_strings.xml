@@ -17,6 +17,7 @@
     <string name="ar_transfer_failed">कार्यं विफलम्</string>
     <string name="ar_transfer_listing">Dropbox परीक्ष्यते</string>
     <string name="ar_transfer_downloading">प्रतिलिपिः अवतार्यते</string>
+    <string name="ar_transfer_finishing_download">अवतारणस्य समाप्तिः क्रियते</string>
     <string name="ar_transfer_uploading">प्रतिलिपिः आरोप्यते</string>
     <string name="ar_transfer_verifying">प्रतिलिपिः सत्याप्यते</string>
     <string name="ar_transfer_restoring">प्रतिलिपिः पुनः स्थाप्यते</string>

@@ -755,6 +755,7 @@ class BackupEngine<T : Any>(
         checkpoint(SyncStage.DOWNLOADING)
         validateArraySize(file.size)
         val bytes = remote.download(file, minOf(config.effectiveMaxBackupBytes, DropboxSyncConfig.MAX_BYTES))
+        checkpoint(SyncStage.VERIFYING)
         if (bytes.size.toLong() != file.size || DropboxContentHash.of(bytes.inputStream(), payloadCheckpoint()) != file.contentHash) fail(SyncError.INVALID_BACKUP)
         return bytes
     }
@@ -947,6 +948,7 @@ class BackupEngine<T : Any>(
         validateSize(file.size)
         return withTemporary(transport) {
             transport.downloadTo(file, config.effectiveMaxBackupBytes, it)
+            checkpoint(SyncStage.VERIFYING)
             if (it.length() != file.size || hashFile(it) != file.contentHash) fail(SyncError.INVALID_BACKUP)
             action(it)
         }
