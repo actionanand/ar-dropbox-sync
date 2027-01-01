@@ -114,13 +114,18 @@ class BackupNotificationLifecycleTest {
             val original = manager.activeNotifications.single { it.id == item.notificationId }
             assertEquals(SCHEDULED_PROGRESS_LEASE_MILLIS, original.notification.timeoutAfter)
 
-            clock.advanceTimeBy(SCHEDULED_PROGRESS_LEASE_MILLIS / 3)
+            // Remove the displayed notice so renewal is observable even when Android coalesces
+            // identical updates or preserves the timestamp for the original key.
+            manager.cancel(original.tag, original.id)
+            awaitRemoved(original)
+            clock.advanceTimeBy(SCHEDULED_PROGRESS_LEASE_MILLIS / 3 - 1)
             clock.runCurrent()
-            withTimeout(10_000) {
-                while (manager.activeNotifications.none {
-                        it.id == original.id && it.tag == original.tag && it.postTime > original.postTime
-                    }) delay(25)
-            }
+            assertFalse(isPresent(original))
+            clock.advanceTimeBy(1)
+            clock.runCurrent()
+            val renewed = awaitNotice(item.id, PROGRESS)
+            assertEquals(SCHEDULED_PROGRESS_LEASE_MILLIS, renewed.timeoutAfter)
+            assertTrue(isPresent(original))
 
             assertTrue(operations.requestCancellation(item.id, interrupted = true))
             operations.finish(item, null)
