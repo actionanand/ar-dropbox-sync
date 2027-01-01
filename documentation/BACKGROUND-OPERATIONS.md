@@ -87,7 +87,7 @@ flowchart LR
     E --> F[Record outcome and preserve the next preferred time]
 ```
 
-An offline cold start used to skip schedule creation if connection verification first failed and later succeeded via retries. That bypass also left a gap during previous-scope migration if the old work had already been cancelled. Recovery now reconciles the persisted request with saved preferences. A request that is running or backed off stays under WorkManager ownership. An idle request with obsolete schedule metadata can be corrected in place. A missing request is rebuilt even when the host starts with no Activity. WorkManager can run the existing request after process death or device restart when Android permits.
+An offline cold start used to skip schedule creation if connection verification first failed and later succeeded via retries. That bypass also left a gap during previous-scope migration if the old work had already been cancelled. Recovery now reconciles the persisted request with saved preferences. The engine checks for a saved account before starting recovery verification so a disconnected screen can accept a Connect action immediately. A request that is running or backed off stays under WorkManager ownership. An idle request with obsolete schedule metadata can be corrected in place. A missing request is rebuilt even when the host starts with no Activity. WorkManager can run the existing request after process death or device restart when Android permits.
 
 The library selects only the newest eligible daily or weekly window. A completed window, a window older than the saved schedule selection, or a window explicitly cancelled through `cancelPendingWork()` is skipped. A deferred request can become due on recovery without creating a companion one-time request. An eligible, already-due idle request can be resubmitted once per request/window through WorkManager's update mechanism. That keeps the UUID and existing period. A worker waiting for an applicable network, authorization, or password prerequisite can keep its window eligible. The library uses an account's stored provider deadline for newly scheduled catch-up work and continues to check it at the provider boundary. [Android periodic update policy](https://developer.android.com/reference/androidx/work/ExistingPeriodicWorkPolicy)
 
@@ -163,9 +163,10 @@ flowchart LR
     F -->|Capabilities or block change| D
 ```
 
-A received byte count equal to the expected file size does not establish
-success. While the response finishes, show indeterminate **Finishing download**;
-then show verification before comparing the hash. Terminal success requires the
+A transferred byte count equal to the expected file size does not establish
+success. While the response finishes, the panel and notification show an
+indeterminate **Finishing download** or **Finishing upload** indicator, followed
+by verification. Terminal success requires the
 existing verified engine result. A scheduled progress notice expires after two
 minutes without renewal from its live observer; it does not cancel or mark the
 underlying worker successful. A running observer renews the notice every 40 seconds.

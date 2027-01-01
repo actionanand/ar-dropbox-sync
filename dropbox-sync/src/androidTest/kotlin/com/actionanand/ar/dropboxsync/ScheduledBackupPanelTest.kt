@@ -38,6 +38,7 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -59,6 +60,45 @@ class ScheduledBackupPanelTest {
 
     @Test fun scheduledCompletionReenablesTheVisiblePanelWithoutRecreatingIt() = runBlocking {
         verifyRecovery(stopPanel = false)
+    }
+
+    @Test fun scheduledUploadShowsFinishingUntilDropboxRespondsAndVerifies() = runBlocking {
+        val fixture = Fixture()
+        val bodyReceived = CompletableDeferred<Unit>()
+        val finishUpload = CompletableDeferred<Unit>()
+        try {
+            fixture.remote.onUpload = {
+                bodyReceived.complete(Unit)
+                runBlocking { withTimeout(30_000) { finishUpload.await() } }
+                null
+            }
+            fixture.remote.onDownload = null
+            fixture.prepareSchedule()
+            val worker = async { fixture.runScheduledBackup() }
+            assertTrue("Expected the scheduled worker to reach the upload response",
+                withTimeoutOrNull(60_000) { bodyReceived.await(); true } == true)
+            val operation = requireNotNull(fixture.sync.operationState.value)
+            assertEquals(SyncStage.UPLOADING, operation.stage)
+            assertTrue(operation.active)
+            val transfer = requireNotNull(operation.transfer)
+            assertTrue(transfer.totalBytes > 0)
+            assertEquals(transfer.totalBytes, transfer.bytesTransferred)
+            assertTrue(fixture.remote.files.isEmpty())
+            fixture.awaitOnlyNotice(operation.id, PROGRESS, R.string.ar_transfer_finishing_upload).also {
+                assertTrue(it.extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE))
+            }
+
+            finishUpload.complete(Unit)
+            assertTrue(worker.await() is SyncResult.Success)
+            fixture.awaitOnlyNotice(operation.id, TERMINAL, R.string.ar_transfer_backup_completed)
+            assertEquals(1, fixture.remote.uploadBodies.size)
+            assertEquals(1, fixture.remote.files.size)
+            assertTrue(fixture.remote.downloadCalls > 0)
+        } finally {
+            finishUpload.complete(Unit)
+            fixture.finishResponse.complete(Unit)
+            fixture.close()
+        }
     }
 
     @Test fun periodicWorkRecoversFromAResponseTimeoutWithoutAnActivityOrAnotherUpload() = runBlocking {
@@ -332,6 +372,10 @@ class ScheduledBackupPanelTest {
             manager.enqueueUniquePeriodicWork(workName, ExistingPeriodicWorkPolicy.UPDATE, request).await()
             return request.id
         }
+
+        // Exercise the scheduled worker's production path without relying on the
+        // platform to dispatch a periodic request in this response-specific test.
+        suspend fun runScheduledBackup() = sync.performWork(generation, automatic = true)
 
         suspend fun awaitWork(id: UUID, timeout: Long = 20_000, predicate: (WorkInfo) -> Boolean) = withTimeout(timeout) {
             manager.getWorkInfoByIdFlow(id).first { it != null && predicate(it) }

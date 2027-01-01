@@ -146,7 +146,6 @@ class DropboxSync<T : Any> private constructor(
             withContext(Dispatchers.IO) {
                 for (event in recoveryRequests) {
                     if (!operations.options.isAuthorized()) continue
-                    if (connectionSession.value == null) recoverColdConnection()
                     // Retry a transient WorkManager/storage initialization failure
                     // without polling the provider or mutating existing work.
                     for (attempt in 0..2) {
@@ -158,8 +157,14 @@ class DropboxSync<T : Any> private constructor(
                                 }
                                 active()
                                 migratePreviousScope(active)
-                                val binding = identity.binding() ?: return@withLock
-                                reconcileSchedule(settings(), binding, active = active)
+                                val binding = identity.binding()
+                                val saved = settings()
+                                // Read the binding and the published session together.
+                                // A disconnected app has no automatic cloud work to start.
+                                val mayImport = legacy != null && config.appKey.isNotEmpty() && !identity.wasBound()
+                                if (saved.enabled && connectionSession.value == null && (binding != null || mayImport))
+                                    recoverColdConnection()
+                                if (binding != null) reconcileSchedule(saved, binding, active = active)
                             }
                             break
                         } catch (cancelled: CancellationException) {

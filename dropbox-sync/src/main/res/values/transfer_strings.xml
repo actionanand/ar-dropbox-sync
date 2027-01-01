@@ -19,6 +19,7 @@
     <string name="ar_transfer_downloading">Downloading backup</string>
     <string name="ar_transfer_finishing_download">Finishing download</string>
     <string name="ar_transfer_uploading">Uploading backup</string>
+    <string name="ar_transfer_finishing_upload">Finishing upload</string>
     <string name="ar_transfer_verifying">Verifying backup</string>
     <string name="ar_transfer_restoring">Restoring backup</string>
     <string name="ar_transfer_retention">Applying retention settings</string>

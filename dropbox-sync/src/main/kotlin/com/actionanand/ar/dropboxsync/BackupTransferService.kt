@@ -517,7 +517,7 @@ internal fun transferNotification(context: Context, entry: TransferServiceEntry,
     val app = applicationInfo.loadLabel(packageManager)
     val title = getString(if (state.type == BackupOperationType.PREVIEW || state.type == BackupOperationType.RESTORE)
         R.string.ar_transfer_restore else R.string.ar_transfer_backup, app)
-    val transfer = state.transfer?.takeIf { state.active && it.totalBytes > 0 && !state.finishingDownload() }
+    val transfer = state.transfer?.takeIf { state.active && it.totalBytes > 0 && it.bytesTransferred < it.totalBytes }
     val waiting = state.status == BackupOperationStatus.WAITING_FOR_NETWORK && state.canCancel
     val stage = getString(when {
         state.status == BackupOperationStatus.COMPLETED && backup?.uploaded != null -> R.string.ar_transfer_backup_completed
@@ -583,9 +583,16 @@ private fun transferIcon(context: Context, configured: Int): Int {
 }
 
 internal const val SCHEDULED_PROGRESS_LEASE_MILLIS = 120_000L
-internal fun BackupOperationState.finishingDownload(): Boolean =
-    active && stage == SyncStage.DOWNLOADING &&
-        transfer?.let { it.totalBytes > 0 && it.bytesTransferred >= it.totalBytes } == true
+private fun BackupOperationState.transferStatusResource(): Int {
+    if (active && transfer?.let { it.totalBytes > 0 && it.bytesTransferred >= it.totalBytes } == true) {
+        when (stage) {
+            SyncStage.DOWNLOADING -> return R.string.ar_transfer_finishing_download
+            SyncStage.UPLOADING -> return R.string.ar_transfer_finishing_upload
+            else -> Unit
+        }
+    }
+    return transferStageResource(stage)
+}
 
 fun backupOperationStatusResource(state: BackupOperationState): Int = when (state.status) {
     BackupOperationStatus.REVIEW_REQUIRED -> R.string.ar_transfer_review
@@ -602,7 +609,7 @@ fun backupOperationStatusResource(state: BackupOperationState): Int = when (stat
         BackupPayloadStage.ENCRYPTING -> R.string.ar_transfer_encrypting
         BackupPayloadStage.PROTECTING -> R.string.ar_transfer_protecting
         BackupPayloadStage.VALIDATING -> R.string.ar_transfer_validating
-        null -> if (state.finishingDownload()) R.string.ar_transfer_finishing_download else transferStageResource(state.stage)
+        null -> state.transferStatusResource()
     }
 }
 
