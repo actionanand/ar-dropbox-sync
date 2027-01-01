@@ -95,10 +95,24 @@ Cancelling a waiting notification stops that exact retry. A possible remote comm
 
 ### Network changes, idle devices, and progress
 
-Default-network changes use Android's ordered capability and blocked-status callbacks;
-the UI and provider checkpoints consume the same state. A blocked default
-network is ineligible until Android unblocks it, even if it advertises validated
-internet. Do not override the user's metering or Wi-Fi policy to resume a backup.
+The reported LocalTell symptoms have two corresponding failure paths. Transfer
+progress could retain the final download byte count while the engine awaited the
+response or verified its contents. Scheduled notices could then remain visible
+while Android suspended the host process. The settings panel could show the
+last successful comparison while its controls still depended on stale network
+eligibility or a cancellable wait for a periodic attempt that had already ended.
+The screen status and the control gates are derived from different state.
+
+Default-network changes use Android's ordered capability and blocked-status callbacks.
+The UI and provider checkpoints consume the same state. A delayed capability,
+blocked-status, or loss event for an obsolete network leaves the new default's
+eligibility intact. A blocked default is ineligible until Android unblocks it,
+even if it advertises validated internet. When an eligible transfer finishes,
+the engine clears busy state and the scheduled attempt releases its controls.
+An existing panel observes those changes while visible or on resume. A resumed
+panel may start a fresh read-only comparison and keep the controls disabled until
+it completes. Sync now, List backups and Change backup password each still
+require the applicable backup, password, authorization, and network prerequisites.
 
 A received byte count equal to the expected file size does not establish
 success. While the response finishes, show indeterminate **Finishing download**;
@@ -109,11 +123,26 @@ underlying worker successful. A running observer renews the notice every 40 seco
 Live periodic retry observation also retires a wait when its observed attempt
 ends or resets, without waiting for the periodic request itself to finish.
 
-Android can suspend execution and network access in Doze or App Standby.
-Scheduled work is best effort, not an exact alarm, and the library does not
-request battery-optimization exemptions. Test while the host Activity is stopped,
-with the screen off, through default-network changes and simulated Doze. Do not
-claim success merely because all response bytes arrived or a progress notice expired.
+The native regression suite drives the actual `DropboxSyncPanel`, a periodic
+WorkManager request, and the Dropbox SDK with synthetic responses. It covers
+primary and obsolete network callbacks, Wi-Fi and metering rules, a restricted
+attempt followed by a retry, a paused response after the last byte, verification,
+and control recovery in the same Activity after foreground completion or resume.
+The resume check accounts for any read-only comparison the panel starts on
+entry. It also covers timeout after remote commitment, upload deduplication, and
+renewal and retirement of scheduled progress notifications.
+
+Android can defer execution and network access in Doze or App Standby. WorkManager
+scheduling is best effort. OEM power management, force-stop, and a genuine
+network restriction can delay work independently of the library. The library
+does not request battery-optimization exemptions.
+
+#### Physical-device verification
+
+1. Install an authorized host test build. Use synthetic data and an isolated Dropbox folder. Enable notifications and select an automatic backup schedule and Wi-Fi-only policy.
+2. Change local data and leave the settings screen visible for one run. During a backup, confirm the panel disables the cloud controls and distinguishes finishing a download from success. After verification, confirm the progress notice is gone and another Sync now can start.
+3. For a second run, leave the Activity in the background and turn off the screen. Disable Wi-Fi through a scheduled attempt, leave mobile data enabled, then restore Wi-Fi. Check that a policy-ineligible network never causes an upload. Observe completion and the terminal notice before reopening the app.
+4. Resume the same settings screen. Confirm that Sync now, List backups and Change backup password are enabled when their prerequisites are met. Repeat with metered and unmetered policies, and compare the cases with screen-off and simulated Doze. Record Android version, OEM, policy, timestamps, and outcome. Confirm that the managed folder contains exactly the expected backups and that local data was never restored without confirmation.
 
 ## Restore and cancellation
 

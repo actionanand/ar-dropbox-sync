@@ -101,6 +101,43 @@ class BackupNotificationLifecycleTest {
         } finally { clear(entry.notificationId) }
     }
 
+    @Test fun scheduledProgressRenewsWhileRunningAndStopsAfterInterruption() = runBlocking {
+        val clock = TestCoroutineScheduler()
+        val owner = CoroutineScope(SupervisorJob() + StandardTestDispatcher(clock))
+        val operations = BackupOperations(context, owner)
+        val item = requireNotNull(operations.claim(BackupOperationType.SCHEDULED_BACKUP, null, detached = false))
+        try {
+            operations.observeScheduled(item) { operations.requestCancellation(item.id, it) }
+            operations.phase(item, SyncStage.DOWNLOADING, BackupTransferProgress(SyncStage.DOWNLOADING, 20, 40))
+            clock.runCurrent()
+            awaitNotice(item.id, PROGRESS)
+            val original = manager.activeNotifications.single { it.id == item.notificationId }
+            assertEquals(SCHEDULED_PROGRESS_LEASE_MILLIS, original.notification.timeoutAfter)
+
+            clock.advanceTimeBy(SCHEDULED_PROGRESS_LEASE_MILLIS / 3)
+            clock.runCurrent()
+            withTimeout(10_000) {
+                while (manager.activeNotifications.none {
+                        it.id == original.id && it.tag == original.tag && it.postTime > original.postTime
+                    }) delay(25)
+            }
+
+            assertTrue(operations.requestCancellation(item.id, interrupted = true))
+            operations.finish(item, null)
+            clock.advanceTimeBy(SCHEDULED_PROGRESS_LEASE_MILLIS)
+            clock.runCurrent()
+            checkTerminal(awaitNotice(item.id, TERMINAL), R.string.ar_transfer_interrupted)
+            awaitRemoved(original)
+            assertFalse(notices(item.id).any { it.extras.getString(TRANSFER_KIND) == PROGRESS })
+            assertFalse(requireNotNull(operations.state.value).active)
+        } finally {
+            operations.finish(item, null)
+            owner.cancel()
+            clock.runCurrent()
+            clear(item.notificationId)
+        }
+    }
+
     @Test fun lateProgressAndFailedTerminalPostingCannotLeaveAnOngoingNotification() = runBlocking {
         val complete = BackupOperationStatus.COMPLETED
         val failed = BackupOperationStatus.FAILED

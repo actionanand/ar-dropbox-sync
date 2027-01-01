@@ -3,6 +3,7 @@ package com.actionanand.ar.dropboxsync
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class BackupConnectivityTest {
     @Test fun aNetworkWithoutValidatedInternetNeverQualifies() {
@@ -40,5 +41,28 @@ class BackupConnectivityTest {
         assertEquals(setOf(BackupNetwork.CONNECTED, BackupNetwork.UNMETERED, BackupNetwork.WIFI), eligible(unmeteredWifi))
         assertEquals(setOf(BackupNetwork.CONNECTED, BackupNetwork.METERED), eligible(cellular))
         assertEquals(listOf("CONNECTED", "UNMETERED", "WIFI", "METERED"), BackupNetwork.entries.map { it.name })
+    }
+
+    @Test fun roamingBetweenDefaultsCannotClearTheCurrentNetworksBlockOrMetering() {
+        val wifi = BackupConnectivity(validated = true, metered = false, wifi = true)
+        val mobile = BackupConnectivity(validated = true, metered = true, wifi = false)
+        val network = DefaultBackupNetwork("home", wifi)
+
+        network.available("mobile")
+        network.blocked("mobile", true)
+        network.changed("mobile", mobile)
+        network.blocked("home", false)
+        network.changed("home", wifi)
+        network.available("mobile")
+        assertFalse(network.current.allows(BackupNetwork.METERED))
+        assertTrue(network.blocked("mobile", false).allows(BackupNetwork.METERED))
+        assertFalse(network.current.allows(BackupNetwork.UNMETERED))
+
+        assertFalse(network.available("office").allows(BackupNetwork.WIFI))
+        network.blocked("mobile", true)
+        network.changed("mobile", mobile)
+        assertTrue(network.changed("office", wifi).allows(BackupNetwork.UNMETERED))
+        assertTrue(network.current.allows(BackupNetwork.WIFI))
+        assertFalse(network.current.allows(BackupNetwork.METERED))
     }
 }

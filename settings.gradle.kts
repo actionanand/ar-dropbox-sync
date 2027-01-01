@@ -10,3 +10,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "ar-dropbox-sync"
 include(":sync-core", ":sync-crypto", ":dropbox-sync", ":dropbox-sync-compose", ":sample-app")
+include(":dropbox-sync-test-host")
