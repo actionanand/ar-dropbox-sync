@@ -2,6 +2,8 @@ package com.actionanand.ar.dropboxsync
 
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
 import com.actionanand.ar.dropboxsync.testhost.ScheduledBackupTestActivity
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
@@ -38,19 +40,26 @@ class AutomaticBackupRecoveryTest {
         Fixture(BackupFrequency.WEEKLY, realLifecycle = true).use { f ->
             // The installed schedule predates several windows, but the data is exported once.
             f.clock.set(f.reference.minusDays(1))
-            f.open()
-            f.awaitStatus { it.diagnostic?.error == SyncError.NETWORK && !it.busy }
             f.store.writeSettings(f.store.readSettings()!!.copy(window =
                 latestScheduleWindow(f.schedule, f.clock.get())!!))
+            withTimeout(10_000) {
+                ProcessLifecycleOwner.get().lifecycle.currentStateFlow.first { !it.isAtLeast(Lifecycle.State.STARTED) }
+            }
+            f.open()
+            f.awaitStatus { it.diagnostic?.error == SyncError.NETWORK && !it.busy }
             f.network.value = Wifi
             f.awaitStatus { it.connection.status == ConnectionStatus.VERIFIED && !it.busy }
             val installed = f.awaitWork { it != null }!!
             assertTrue(f.remote.uploadBodies.isEmpty())
-            f.manager.cancelWorkById(installed.id).await()
+            // Keep the test's simulated removal distinct from a pending startup or
+            // connectivity event that is also entitled to reconcile missing work.
+            f.authorized.set(false)
+            f.cancelSchedule()
             f.awaitWork { it == null }
 
             f.clock.set(f.reference)
             // Open a blank host Activity. It never composes or visits the backup panel.
+            f.authorized.set(true)
             ActivityScenario.launch(ScheduledBackupTestActivity::class.java).use {
                 val recovered = f.awaitWork { it != null && it.id != installed.id }!!
                 f.awaitBackup(recovered.id)
@@ -203,6 +212,7 @@ class AutomaticBackupRecoveryTest {
         }
 
         private val work get() = manager.getWorkInfosForUniqueWorkFlow(workName)
+        suspend fun cancelSchedule() { manager.cancelUniqueWork(workName).await() }
         suspend fun activeWork() = work.first().singleOrNull { !it.state.isFinished }
         suspend fun awaitWork(condition: (WorkInfo?) -> Boolean) = withTimeout(30_000) {
             work.first { condition(it.singleOrNull { current -> !current.state.isFinished }) }
