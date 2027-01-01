@@ -14,6 +14,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -26,9 +28,17 @@ jobs:
           log-accepted-android-sdk-licenses: 'false'
           packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
       - run: python3 scripts/validate-translations.py
+      - run: git diff --check HEAD^ HEAD
       - run: bash gradlew test lint assembleDebug assembleRelease :dropbox-sync:assembleDebugAndroidTest :sample-app:assembleDebugAndroidTest
+      - name: Run large-backup tests under a 96 MiB heap
+        run: |
+          printf "%s\n" "allprojects { tasks.withType(Test).configureEach { maxHeapSize = '96m' } }" > "$RUNNER_TEMP/heap-96.init.gradle"
+          bash gradlew :sync-core:test --tests '*LargeBackupTest' -I "$RUNNER_TEMP/heap-96.init.gradle"
       - run: bash gradlew publishToMavenLocal -Dmaven.repo.local="$RUNNER_TEMP/ar-m2"
       - run: bash scripts/validate-artifacts.sh "$RUNNER_TEMP/ar-m2"
+      - name: Record staged Maven checksums
+        working-directory: ${{ runner.temp }}/ar-m2
+        run: find . -type f \( -name '*.aar' -o -name '*.jar' -o -name '*.module' -o -name '*.pom' \) -print0 | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/maven-sha256sums"
       # The first build uses project dependencies. Clear the sample APK packaging state
       # before switching to the isolated Maven artifacts in the same checkout.
       - name: Clean sample before Maven artifact consumption
@@ -46,6 +56,9 @@ jobs:
               '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' \
               --no-daemon --max-workers=2 --no-parallel --no-build-cache --stacktrace
           done
+      - name: Verify consumed Maven artifacts
+        working-directory: ${{ runner.temp }}/ar-m2
+        run: sha256sum -c "$RUNNER_TEMP/maven-sha256sums"
 
   instrumentation:
     runs-on: ubuntu-latest

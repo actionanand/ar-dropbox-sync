@@ -65,4 +65,22 @@ class BackupConnectivityTest {
         assertTrue(network.current.allows(BackupNetwork.WIFI))
         assertFalse(network.current.allows(BackupNetwork.METERED))
     }
+
+    @Test fun validatedCapabilitiesDoNotQualifyBeforeTheInitialBlockCallbackOnApi29AndNewer() {
+        val wifi = BackupConnectivity(true, false, true)
+        val mobile = BackupConnectivity(true, true, false)
+        val network = DefaultBackupNetwork<String>(null, DefaultBackupNetwork.OFFLINE, reportsBlockedStatus = true)
+        network.available("wifi")
+        assertFalse(network.changed("wifi", wifi).allows(BackupNetwork.WIFI))
+        assertFalse(network.blocked("wifi", true).allows(BackupNetwork.CONNECTED))
+        assertTrue(network.blocked("wifi", false).allows(BackupNetwork.WIFI))
+
+        network.available("mobile")
+        assertFalse(network.changed("mobile", mobile).allows(BackupNetwork.METERED))
+        assertFalse(network.blocked("wifi", false).allows(BackupNetwork.CONNECTED))
+        assertTrue(network.blocked("mobile", false).allows(BackupNetwork.METERED))
+        assertFalse(network.blocked("mobile", true).allows(BackupNetwork.CONNECTED))
+        assertFalse(network.changed("mobile", mobile.copy(validated = false)).allows(BackupNetwork.METERED))
+        assertFalse(network.blocked("mobile", false).allows(BackupNetwork.CONNECTED))
+    }
 }

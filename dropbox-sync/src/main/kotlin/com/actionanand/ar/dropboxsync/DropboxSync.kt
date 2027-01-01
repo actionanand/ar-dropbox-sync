@@ -5,15 +5,20 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.util.Log
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
 import com.actionanand.ar.dropboxsync.crypto.PasswordEnvelope
 import com.dropbox.core.DbxRequestConfig
 import com.dropbox.core.android.Auth
 import com.dropbox.core.v2.DbxClientV2
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
@@ -30,6 +35,8 @@ import java.util.concurrent.atomic.AtomicReference
 internal class DropboxSyncEnvironment(
     val now: () -> Long = System::currentTimeMillis,
     val connectivity: StateFlow<BackupConnectivity>? = null,
+    val foreground: StateFlow<Boolean>? = null,
+    val scheduleClock: () -> ZonedDateTime = { ZonedDateTime.now() },
     val client: ((Credential) -> DbxClientV2)? = null,
 )
 
@@ -80,6 +87,7 @@ class DropboxSync<T : Any> private constructor(
     private val refreshSequence = AtomicLong()
     private var lastRefresh: Pair<Long, SyncResult<ConnectionState>>? = null
     private var connectionRecovery: Job? = null
+    private val recoveryRequests = Channel<Unit>(Channel.CONFLATED)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val operations = BackupOperations(context, scope, workId)
     val operationState = operations.state
@@ -114,8 +122,62 @@ class DropboxSync<T : Any> private constructor(
 
     init {
         scope.launch { adapter.changes.collect { mutable.update { it.copy(localDirty = true) } } }
-        operations.reconcileRecoveredWaits(::isCurrentWaitingWork, scheduler::awaitRecoveredWaitEnd)
+        operations.reconcileRecoveredWaits(::isCurrentWaitingWork, scheduler::awaitWaitEnd)
     }
+
+    private fun observeAutomaticRecovery() {
+        // Post to main so the host can install its authorization options in Application.onCreate.
+        scope.launch(Dispatchers.Main) {
+            val foreground = environment.foreground ?: ProcessLifecycleOwner.get().lifecycle.currentStateFlow
+                .map { it.isAtLeast(Lifecycle.State.STARTED) }.distinctUntilChanged()
+            foreground.collect { if (it) requestScheduleRecovery() }
+        }
+        scope.launch {
+            // Also repair a cold start with no Activity, or a network that returns
+            // while WorkManager's process remains alive in the background.
+            combine(networkEligible, state, resetting) { eligible, current, reset ->
+                Triple(eligible && current.enabled, current.password, reset)
+            }.distinctUntilChanged().collect { (eligible, _, _) ->
+                if (eligible) requestScheduleRecovery()
+            }
+        }
+        scope.launch(Dispatchers.Main) {
+            requestScheduleRecovery()
+            withContext(Dispatchers.IO) {
+                for (event in recoveryRequests) {
+                    if (!operations.options.isAuthorized()) continue
+                    if (connectionSession.value == null) recoverColdConnection()
+                    // Retry a transient WorkManager/storage initialization failure
+                    // without polling the provider or mutating existing work.
+                    for (attempt in 0..2) {
+                        try {
+                            lock.withLock {
+                                val owner = epoch.get()
+                                val active = {
+                                    if (owner != epoch.get() || !operations.options.isAuthorized()) fail(SyncError.SESSION_CHANGED)
+                                }
+                                active()
+                                migratePreviousScope(active)
+                                val binding = identity.binding() ?: return@withLock
+                                reconcileSchedule(settings(), binding, active = active)
+                            }
+                            break
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: SyncException) {
+                            if (error.error == SyncError.SESSION_CHANGED) break
+                            if (attempt < 2) delay(1_000L shl attempt)
+                        } catch (error: Exception) {
+                            if (attempt < 2) delay(1_000L shl attempt)
+                            else Log.w("ARDropboxSync", "Schedule reconciliation failed: ${error.javaClass.simpleName}")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun requestScheduleRecovery() { recoveryRequests.trySend(Unit) }
 
     suspend fun refreshConnection(): SyncResult<ConnectionState> = refreshConnection(recovering = false)
 
@@ -178,12 +240,13 @@ class DropboxSync<T : Any> private constructor(
                     fail(SyncError.SESSION_CHANGED)
                 throw error
             }
-            // The durable WorkManager schedule already exists on a reconnect. A
-            // connectivity transition only verifies the session, without enqueuing a catch-up.
-            if (!recovering || imported) {
-                active()
-                scheduler.configure(settings.schedule, current.generation,
-                    nextAttemptAt = if (recovering) null else catchUpAt(settings, current))
+            try {
+                reconcileSchedule(settings, current, active = active)
+            } catch (error: Exception) {
+                if (error is CancellationException || error is SyncException && error.error == SyncError.SESSION_CHANGED)
+                    throw error
+                // A scheduling failure does not invalidate the verified account.
+                requestScheduleRecovery()
             }
         }
         synchronized(connectionPublication) {
@@ -364,6 +427,17 @@ class DropboxSync<T : Any> private constructor(
     }
 
     fun cancelPendingWork() {
+        // Cancel the currently due window even if WorkManager removes its UUID
+        // before a subsequent application launch can reconcile the schedule.
+        val saved = store.readSettings()
+        val binding = identity.binding()
+        if (saved != null && binding != null) {
+            latestScheduleWindow(saved.schedule, environment.scheduleClock())?.let {
+                workerCancellations.edit().putLong(scheduleCancellationKey(saved, binding), it).apply()
+            }
+        }
+        operationState.value?.takeIf { it.type == BackupOperationType.SCHEDULED_BACKUP && it.canCancel }
+            ?.let { cancelOperation(it.id) }
         interruptBackgroundOperation()
         scheduler.cancelAll()
     }
@@ -404,6 +478,7 @@ class DropboxSync<T : Any> private constructor(
     fun configureOperations(options: BackupOperationOptions) {
         operations.options = options
         operations.retireUnauthorizedRecoveredWaits()
+        requestScheduleRecovery()
     }
     val operationOptions: BackupOperationOptions get() = operations.options
     val backgroundRestoreAllowed: Boolean get() = operations.options.allowBackgroundRestore
@@ -856,10 +931,23 @@ class DropboxSync<T : Any> private constructor(
         if (binding?.generation != generation) {
             operations.retireInvalidRecoveredWaits(binding?.generation)
             requestId?.let { operations.retireWaiting(it, generation) }
+            if (automatic && binding != null && operations.options.isAuthorized()) {
+                val current = settings()
+                val schedule = if (current.enabled) current.schedule else current.schedule.copy(frequency = BackupFrequency.OFF)
+                val clock = environment.scheduleClock()
+                val window = latestScheduleWindow(schedule, clock)
+                if (window != null && window >= current.selectedAt && window > handledWindow(current, binding)) {
+                    if (isNetworkEligible(schedule.network) && !backupPasswordMissing(binding) &&
+                        store.passwordReset(binding.account) == null) {
+                        scheduler.configure(schedule, binding.generation,
+                            maxOf(clock.toInstant().toEpochMilli(), current.providerRetryAt(binding.account)))
+                    } else parkSchedule(current, binding, clock)
+                } else scheduler.configure(schedule, binding.generation)
+            }
             return@operation
         }
         val settings = settings()
-        val clock = ZonedDateTime.now()
+        val clock = environment.scheduleClock()
         val window = if (automatic) latestScheduleWindow(settings.schedule, clock) else null
         fun retireAttempt() { requestId?.let { operations.retireWaiting(it, generation, workAttempt, window) } }
         // A queued worker may arrive after the user disables or changes the schedule.
@@ -870,9 +958,10 @@ class DropboxSync<T : Any> private constructor(
             requireNoPasswordReset(binding)
         } catch (failure: SyncException) {
             retireAttempt()
+            if (automatic) parkSchedule(settings, binding, clock)
             throw failure
         }
-        if (automatic && (window == null || window <= settings.window || window < settings.selectedAt)) {
+        if (automatic && (window == null || window <= handledWindow(settings, binding) || window < settings.selectedAt)) {
             retireAttempt()
             scheduler.configure(settings.schedule, binding.generation)
             return@operation
@@ -890,11 +979,12 @@ class DropboxSync<T : Any> private constructor(
         if (retryCancelled()) return@operation skipCancelledRetry()
         if (backupPasswordMissing(binding)) {
             retireAttempt()
-            if (automatic) scheduler.configure(settings.schedule, binding.generation)
+            if (automatic) parkSchedule(settings, binding, clock)
             fail(SyncError.SETUP_REQUIRED)
         }
         if (!operations.options.isAuthorized()) {
             retireAttempt()
+            if (automatic) parkSchedule(settings, binding, clock)
             fail(SyncError.SESSION_CHANGED)
         }
         val ownerEpoch = epoch.get()
@@ -915,7 +1005,7 @@ class DropboxSync<T : Any> private constructor(
                     WaitingWork(workManagerId, workAttempt + 1, window, deadline,
                         waitingScheduleRevision(requireNotNull(retryId), settings.selectedAt)) else null
                 ScheduledRetry(it, deadline, workManagerId?.let { request ->
-                    { if (work != null) scheduler.awaitLiveWaitEnd(work) else scheduler.awaitWorkEnd(request) }
+                    { if (work != null) scheduler.awaitWaitEnd(work) else scheduler.awaitWorkEnd(request) }
                 }, work)
             }, mayClaim = { !retryCancelled() })
         if (tracked == null) {
@@ -959,7 +1049,11 @@ class DropboxSync<T : Any> private constructor(
             outcome = SyncResult.Failure(error.error, error.retryAfterMillis)
             val retryable = error.error in retryableErrors
             val exhausted = retryable && workManagerId != null && !allowRetry
-            if (window != null && (!retryable || exhausted) && error.error != SyncError.SESSION_CHANGED) {
+            if (window != null && (exhausted && error.error == SyncError.NETWORK &&
+                    !isNetworkEligible(settings.schedule.network) || error.error == SyncError.SESSION_CHANGED &&
+                    !operations.options.isAuthorized())) {
+                parkSchedule(settings, binding, clock)
+            } else if (window != null && (!retryable || exhausted) && error.error != SyncError.SESSION_CHANGED) {
                 val current = settings()
                 writeSettings(current.copy(window = window))
                 scheduler.configure(current.schedule, binding.generation)
@@ -995,7 +1089,8 @@ class DropboxSync<T : Any> private constructor(
         if (!saved.enabled || saved.schedule.frequency == BackupFrequency.OFF ||
             work.scheduleRevision != waitingScheduleRevision(operationId, saved.selectedAt)) return false
         val window = work.window ?: return true
-        return window > saved.window && window >= saved.selectedAt && window == latestScheduleWindow(saved.schedule)
+        return window > handledWindow(saved, binding) && window >= saved.selectedAt &&
+            window == latestScheduleWindow(saved.schedule, environment.scheduleClock())
     }
 
     private fun cancelledUploadKey(pending: PendingBackup) = sha256("${pending.path}/${pending.hash}")
@@ -1008,15 +1103,19 @@ class DropboxSync<T : Any> private constructor(
     }
 
     internal suspend fun clockChanged() {
-        operation(worker = true) {
-            operations.retireScheduleWindow()
+        val coroutine = currentCoroutineContext()
+        lock.withLock {
+            migratePreviousScope { coroutine.ensureActive() }
             val current = settings()
             val binding = identity.binding()
             if (current.enabled && binding != null) {
-                val now = System.currentTimeMillis()
-                val adjusted = if (current.window > now) current.copy(window = 0, selectedAt = now) else current
+                val clock = environment.scheduleClock()
+                val now = clock.toInstant().toEpochMilli()
+                operations.retireObsoleteScheduleWindow(latestScheduleWindow(current.schedule, clock), now)
+                val adjusted = if (current.window > now || current.selectedAt > now)
+                    current.copy(window = current.window.takeIf { it <= now } ?: 0, selectedAt = now) else current
                 if (adjusted != current) writeSettings(adjusted)
-                scheduler.configure(adjusted.schedule, binding.generation, nextAttemptAt = catchUpAt(adjusted, binding))
+                reconcileSchedule(adjusted, binding, clockChanged = true) { coroutine.ensureActive() }
             }
         }
     }
@@ -1297,10 +1396,36 @@ class DropboxSync<T : Any> private constructor(
         mutable.update { it.copy(restore = null) }
     }
 
-    private fun catchUpAt(settings: SavedSettings, binding: Binding): Long? {
-        val latest = latestScheduleWindow(settings.schedule) ?: return null
-        if (latest < settings.selectedAt || latest <= settings.window) return null
-        return maxOf(System.currentTimeMillis(), settings.providerRetryAt(binding.account))
+    private fun scheduleCancellationKey(settings: SavedSettings, binding: Binding) =
+        "schedule-${sha256("${binding.generation}/${settings.selectedAt}/${settings.schedule}")}"
+
+    private fun handledWindow(settings: SavedSettings, binding: Binding): Long =
+        maxOf(settings.window, workerCancellations.getLong(scheduleCancellationKey(settings, binding), 0))
+
+    private suspend fun reconcileSchedule(settings: SavedSettings, binding: Binding,
+        clockChanged: Boolean = false, active: () -> Unit) {
+        val clock = environment.scheduleClock()
+        val now = clock.toInstant().toEpochMilli()
+        val schedule = if (settings.enabled) settings.schedule else settings.schedule.copy(frequency = BackupFrequency.OFF)
+        val window = latestScheduleWindow(schedule, clock)?.takeIf {
+            it >= settings.selectedAt && it > handledWindow(settings, binding)
+        }
+        val ready = operations.options.isAuthorized() &&
+            !backupPasswordMissing(binding) && store.passwordReset(binding.account) == null
+        val nextAttemptAt = window?.takeIf { ready }?.let { maxOf(now, settings.providerRetryAt(binding.account)) }
+        scheduler.reconcile(schedule, binding.generation, now, window, nextAttemptAt, isNetworkEligible(schedule.network),
+            active = {
+                active()
+                if (!operations.options.isAuthorized() || identity.binding()?.generation != binding.generation)
+                    fail(SyncError.SESSION_CHANGED)
+            }, clockChanged = clockChanged)
+    }
+
+    private suspend fun parkSchedule(settings: SavedSettings, binding: Binding, clock: ZonedDateTime) {
+        val next = SyncPolicy.nextWindow(settings.schedule, clock) ?: return
+        val checkAt = minOf(next.toInstant().toEpochMilli(), clock.plusHours(1).toInstant().toEpochMilli())
+        scheduler.configure(settings.schedule, binding.generation, maxOf(checkAt, settings.providerRetryAt(binding.account)),
+            waitingForPrerequisite = true)
     }
 
     private suspend fun clearAuthorization() {
@@ -1534,7 +1659,7 @@ class DropboxSync<T : Any> private constructor(
                     datasetId, priorScope, previousNames, preferencePolicy, passwordPolicy, terms, environment)
             return sync.also {
                 instances[worker] = it
-                if (startConnectionRefresh) it.recoverColdConnection()
+                if (startConnectionRefresh) it.observeAutomaticRecovery()
             }
         }
 

@@ -72,7 +72,35 @@ sync.configureOperations(BackupOperationOptions(
 | API 35 | Android can time out data-sync services. The service stops and leaves recovery to the existing journal. |
 | API 36 | Existing scheduled WorkManager jobs remain subject to scheduling quotas. The direct user-initiated foreground service does not require a new scheduled job. |
 
-Daily, weekly, and queued work use WorkManager, with network constraints and bounded backoff. A retry keeps the operation ID of its WorkRequest UUID and schedule window, and releases the worker while it waits. A different WorkRequest or a later window gets its own operation ID. The waiting status and its notification end when WorkManager stops or removes the request, the window expires, the retry budget runs out, or eligible work supersedes the wait.
+Daily, weekly, and queued work use WorkManager, with network constraints and bounded backoff. A retry keeps the operation ID of its WorkRequest UUID and schedule window, and releases the worker while it waits. A different WorkRequest or a later window gets its own operation ID. The waiting status and its notification end when WorkManager stops or removes the request, the window expires, the retry budget runs out, or eligible work supersedes the wait. [Android work requests, constraints and backoff](https://developer.android.com/develop/background-work/background-tasks/persistent/getting-started/define-work)
+
+### Automatic scheduling and catch-up
+
+Initialize each Dropbox Sync namespace from `Application.onCreate` in the default process, including when WorkManager starts that process. The same initialization supports native and Compose hosts. Process foreground entry, default-network eligibility changes, and a host authorization update request recovery through the application-scoped instance. The Dropbox settings screen is optional. A host that changes authorization while the app is already active can call its existing `configureOperations` method again with the current policy. A host that revokes authorization must still call `interruptBackgroundOperation()`. [Android ProcessLifecycleOwner](https://developer.android.com/reference/androidx/lifecycle/ProcessLifecycleOwner)
+
+```mermaid
+flowchart LR
+    A[Application initialization] --> B[Load saved account and schedule]
+    B --> C[Unique periodic WorkManager request]
+    C --> D[Check latest eligible window and prerequisites]
+    D --> E[Run the existing automatic comparison and backup policy]
+    E --> F[Record outcome and preserve the next preferred time]
+```
+
+An offline cold start used to skip schedule creation if connection verification first failed and later succeeded via retries. That bypass also left a gap during previous-scope migration if the old work had already been cancelled. Recovery now reconciles the persisted request with saved preferences. A request that is running or backed off stays under WorkManager ownership. An idle request with obsolete schedule metadata can be corrected in place. A missing request is rebuilt even when the host starts with no Activity. WorkManager can run the existing request after process death or device restart when Android permits.
+
+The library selects only the newest eligible daily or weekly window. A completed window, a window older than the saved schedule selection, or a window explicitly cancelled through `cancelPendingWork()` is skipped. A deferred request can become due on recovery without creating a companion one-time request. An eligible, already-due idle request can be resubmitted once per request/window through WorkManager's update mechanism. That keeps the UUID and existing period. A worker waiting for an applicable network, authorization, or password prerequisite can keep its window eligible. The library uses an account's stored provider deadline for newly scheduled catch-up work and continues to check it at the provider boundary. [Android periodic update policy](https://developer.android.com/reference/androidx/work/ExistingPeriodicWorkPolicy)
+
+```mermaid
+flowchart TD
+    A[Process starts or resumes, network recovers, or host authorizes] --> B[Read saved schedule and latest window]
+    B --> C{Automatic mode and eligible window?}
+    C -->|No| D[Keep next regular schedule or cancel automatic work]
+    C -->|Yes| E{Is the request running or backed off?}
+    E -->|Yes| F[Preserve the existing attempt]
+    E -->|No| G[Reconcile one periodic request and respect retry-after]
+    G --> H[Worker rechecks authorization, network, password and window]
+```
 
 The library reserves the transfer notification channel for its own notices. Active notices show progress and a Cancel action when the transfer can be safely cancelled. Terminal notices are dismissible and follow the completion and failure options. A verified upload shows **Backup completed successfully**. An unchanged comparison shows **Up to date**.
 
@@ -95,7 +123,10 @@ Cancelling a waiting notification stops that exact retry. A possible remote comm
 
 ### Network changes, idle devices, and progress
 
-The reported LocalTell symptoms have two corresponding failure paths. Transfer
+LocalTell reported `Downloading backup · 754 B / 754 B` for about 15 minutes,
+followed by success after launch. Its panel showed `Up to date` alongside a
+network wait and disabled controls. Source review and synthetic reproduction
+confirmed two library failure paths. Transfer
 progress could retain the final download byte count while the engine awaited the
 response or verified its contents. Scheduled notices could then remain visible
 while Android suspended the host process. The settings panel could show the
@@ -104,6 +135,9 @@ eligibility or a cancellable wait for a periodic attempt that had already ended.
 The screen status and the control gates are derived from different state.
 
 Default-network changes use Android's ordered capability and blocked-status callbacks.
+On API 29 and newer, validated capabilities alone leave a newly selected default
+ineligible until Android reports its initial blocked status. API 26–28 use
+validated capabilities because they do not have the blocked-status callback.
 The UI and provider checkpoints consume the same state. A delayed capability,
 blocked-status, or loss event for an obsolete network leaves the new default's
 eligibility intact. A blocked default is ineligible until Android unblocks it,
@@ -113,6 +147,21 @@ An existing panel observes those changes while visible or on resume. A resumed
 panel may start a fresh read-only comparison and keep the controls disabled until
 it completes. Sync now, List backups and Change backup password each still
 require the applicable backup, password, authorization, and network prerequisites.
+Data Saver can block access even when the network retains validated internet.
+A captive portal remains ineligible until Android validates its internet access.
+For a VPN, the policy uses the transport and metering capabilities Android
+reports for the app's default network. [Android network callbacks](https://developer.android.com/reference/android/net/ConnectivityManager.NetworkCallback)
+
+```mermaid
+flowchart LR
+    A[Default network replaced] --> B[Await current capabilities]
+    B --> C[Await blocked status on API 29 and later]
+    C --> D{Validated, unblocked and policy allowed?}
+    D -->|Yes| E[Allow provider checkpoints and reconcile due work]
+    D -->|No| F[Keep cloud controls and transfers gated]
+    E -->|Capabilities or block change| D
+    F -->|Capabilities or block change| D
+```
 
 A received byte count equal to the expected file size does not establish
 success. While the response finishes, show indeterminate **Finishing download**;
@@ -120,8 +169,37 @@ then show verification before comparing the hash. Terminal success requires the
 existing verified engine result. A scheduled progress notice expires after two
 minutes without renewal from its live observer; it does not cancel or mark the
 underlying worker successful. A running observer renews the notice every 40 seconds.
-Live periodic retry observation also retires a wait when its observed attempt
-ends or resets, without waiting for the periodic request itself to finish.
+Live and recovered retry observation compare the persisted attempt count with
+the original request. WorkManager records a run before invoking the worker. If
+the observer first sees zero after a periodic completion, or misses a newer
+attempt, the wait is retired. The periodic request itself can remain enqueued.
+When WorkManager has dispatched the immediate retry and the library has yet to
+claim it, the existing wait retains its cancellation action and notification ID.
+
+```mermaid
+flowchart LR
+    A[Preparing or checking] --> B[Uploading or downloading bytes]
+    B --> C[Final byte reported, finishing response]
+    C --> D[Verify payload or remote commit]
+    D --> E[Terminal success]
+    A --> F[Eligible retry wait]
+    B --> F
+    C --> F
+    F --> A
+    D --> G[Review required or terminal failure]
+```
+
+The app uses Dropbox Java SDK 7.1.0's streaming `StandardHttpRequestor`. The
+SDK defaults are a 20-second connection timeout and a two-minute read-idle
+timeout. The read-idle timeout can end a stalled response after the final payload
+byte and permits a slow transfer that continues to make progress. The default
+requestor exposes no separate write-idle timeout, and coroutine cancellation
+during a synchronous socket operation can only be observed when that call
+returns or a transfer checkpoint runs. The SDK's alternate OkHttp requestor
+buffers uploads in this version. The existing streaming path and recovery
+journal preserve supported large-file behavior. The exact reason the reported
+handset resumed immediately on app launch was not reproduced on that handset.
+[Dropbox Java SDK 7.1.0](https://github.com/dropbox/dropbox-sdk-java/tree/v7.1.0)
 
 The native regression suite drives the actual `DropboxSyncPanel`, a periodic
 WorkManager request, and the Dropbox SDK with synthetic responses. It covers
@@ -130,7 +208,13 @@ attempt followed by a retry, a paused response after the last byte, verification
 and control recovery in the same Activity after foreground completion or resume.
 The resume check accounts for any read-only comparison the panel starts on
 entry. It also covers timeout after remote commitment, upload deduplication, and
-renewal and retirement of scheduled progress notifications.
+renewal and retirement of scheduled progress notifications. Recovery tests
+also cover offline start with a missing request, warm resume of a missed weekly
+window, previous-scope migration, authorization return, preserved provider
+delay and explicit cancellation, recovery after retries on a disallowed
+network, and manual and off modes. Loopback HTTP tests exercise the actual SDK requestor
+before response headers, midway through a read, and after all advertised
+payload bytes with the HTTP response still open.
 
 Android can defer execution and network access in Doze or App Standby. WorkManager
 scheduling is best effort. OEM power management, force-stop, and a genuine
@@ -143,6 +227,8 @@ does not request battery-optimization exemptions.
 2. Change local data and leave the settings screen visible for one run. During a backup, confirm the panel disables the cloud controls and distinguishes finishing a download from success. After verification, confirm the progress notice is gone and another Sync now can start.
 3. For a second run, leave the Activity in the background and turn off the screen. Disable Wi-Fi through a scheduled attempt, leave mobile data enabled, then restore Wi-Fi. Check that a policy-ineligible network never causes an upload. Observe completion and the terminal notice before reopening the app.
 4. Resume the same settings screen. Confirm that Sync now, List backups and Change backup password are enabled when their prerequisites are met. Repeat with metered and unmetered policies, and compare the cases with screen-off and simulated Doze. Record Android version, OEM, policy, timestamps, and outcome. Confirm that the managed folder contains exactly the expected backups and that local data was never restored without confirmation.
+5. Repeat with the host on its home screen, removed from recents, and after a device reboot. Keep the isolated account and settings intact. After a deliberate force-stop, launch the host on its normal home screen and observe recovery there. Verify that the preferred schedule has not moved and that several missed windows produce at most one catch-up backup.
+6. On a test device, use `adb shell dumpsys deviceidle force-idle` and later `adb shell dumpsys deviceidle unforce` to exercise Doze. Use `adb shell am set-inactive <package> true` and `adb shell am set-inactive <package> false` for App Standby. Separately test overnight with normal power settings and the OEM's deep-sleep feature if available. Record whether Android ran the job while asleep or only after it allowed work again. [Android Doze and App Standby testing](https://developer.android.com/training/monitoring-device-state/doze-standby)
 
 ## Restore and cancellation
 
@@ -152,9 +238,28 @@ Call `interruptBackgroundOperation()` when authorization is revoked or the host 
 
 Cancellation is scoped to the operation ID and current verified connection. A transfer that may have committed remains recoverable. Once a guarded local commit or remote verification has started, the UI disables ordinary cancellation. The saved schedule is preserved. Legacy file-picker and manual-backup callbacks retain their caller lifetime and permission grants.
 
+```mermaid
+flowchart LR
+    A[Foreground, network or startup recovery] --> B[Reconcile one periodic request]
+    B --> C[Scheduled worker]
+    D[Manual sync] --> E[Operation coordinator and dataset mutex]
+    C --> E
+    E --> F[Check window, account, cancellation and journal]
+    F --> G[At most one owner executes the provider operation]
+```
+
 ## Capacity and progress
 
 Dropbox uses a single upload for stored files up to 128 MiB and session uploads above that threshold. Recovery checks for an existing remote commit before retransmission. Single uploads that need retransmission restart at byte zero using the retained payload. Session uploads use 8 MiB chunks and resume at the confirmed offset while the session remains valid. Session progress reflects that cumulative offset, while download reports bytes written. Preparation, compression, encryption, validation and verification use indeterminate indicators when work units are unknown. Compression can move a large logical payload below the session threshold.
+
+```mermaid
+flowchart TD
+    A[Keep exact prepared payload and pending receipt] --> B[Transfer interrupted or result uncertain]
+    B --> C[Check managed Dropbox revision and verify payload]
+    C -->|Verified| D[Record success and retire the pending receipt]
+    C -->|Absent and retry allowed| E[Resume session or resend the retained payload]
+    C -->|User decision required| F[Keep recovery state and request review]
+```
 
 | Limit | Applies to |
 | --- | --- |

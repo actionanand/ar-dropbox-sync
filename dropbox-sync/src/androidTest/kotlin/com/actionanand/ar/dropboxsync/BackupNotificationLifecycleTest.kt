@@ -733,7 +733,7 @@ class BackupNotificationLifecycleTest {
                     operations.reconcileRecoveredWaits({ _, _ ->
                         if (++checks == 1) throw IllegalStateException()
                         true
-                    }, scheduler::awaitRecoveredWaitEnd)
+                    }, scheduler::awaitWaitEnd)
                     advance.runCurrent()
                     if (expected == WorkInfo.State.SUCCEEDED) completion.complete(Unit) else workManager.cancelWorkById(request.id).await()
                     if (expected == null) workManager.pruneWork().await()
@@ -824,7 +824,7 @@ class BackupNotificationLifecycleTest {
             withTimeout(10_000) { while (hasNotice(old)) delay(25) }
             assertTrue(hasNotice(current))
             assertTrue(hasNotice(other))
-            operations.retireScheduleWindow()
+            operations.retireObsoleteScheduleWindow(nextWindow + 1, nextWindow + 1)
             withTimeout(10_000) { while (hasNotice(current)) delay(25) }
             assertTrue(hasNotice(other))
             val passive = withTimeout(10_000) {

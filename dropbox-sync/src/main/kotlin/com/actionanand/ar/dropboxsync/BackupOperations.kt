@@ -207,7 +207,7 @@ internal class BackupOperations(private val context: Context, private val scope:
     }
 
     private fun cancelWaiting(item: RunningBackup, interrupted: Boolean) {
-        item.recordCancellation?.invoke(true)
+        if (!interrupted) item.recordCancellation?.invoke(true)
         item.interrupted = interrupted
         item.cancellationRequested = true
         endWaiting(item, cancelled = !interrupted, showTerminal = true)
@@ -231,9 +231,14 @@ internal class BackupOperations(private val context: Context, private val scope:
     }
 
     @Synchronized
-    fun retireScheduleWindow() {
-        BackupTransferService.retireRecoveredWait(context, noticeScope) { it.work?.window != null }
-        waiting?.takeIf { it.scheduledRetry?.windowEndsAt != null }?.let { endWaiting(it, cancelled = false) }
+    fun retireObsoleteScheduleWindow(window: Long?, now: Long) {
+        BackupTransferService.retireRecoveredWait(context, noticeScope) { notice ->
+            notice.work?.window?.let { it != window } == true
+        }
+        waiting?.takeIf { item ->
+            val retry = item.scheduledRetry
+            retry?.work?.window?.let { it != window } ?: (retry?.windowEndsAt?.let { it <= now } == true)
+        }?.let { endWaiting(it, cancelled = false) }
     }
 
     fun retireInvalidRecoveredWaits(generation: String?) {

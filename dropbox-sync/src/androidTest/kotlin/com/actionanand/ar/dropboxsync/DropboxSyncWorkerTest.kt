@@ -23,6 +23,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.WorkInfo
 import androidx.work.await
+import androidx.work.impl.WorkManagerImpl
 import androidx.work.impl.utils.taskexecutor.WorkManagerTaskExecutor
 import androidx.work.workDataOf
 import java.io.File
@@ -346,13 +347,17 @@ class DropboxSyncWorkerTest {
             assertEquals(Result.retry(), f.run(revoked))
             assertNotEquals(priorId, f.sync.operationState.value?.id)
             assertFalse(f.sync.cancelOperation(priorId))
+            val authorized = AtomicBoolean(false)
+            f.sync.configureOperations(BackupOperationOptions(isAuthorized = authorized::get))
             assertTrue(f.sync.interruptBackgroundOperation())
             f.awaitStatus(BackupOperationStatus.INTERRUPTED)
             val calls = f.remote.listCalls
-            assertEquals(Result.success(), f.run(revoked, attempt = 1))
+            assertEquals(Result.failure(), f.run(revoked, attempt = 1))
             assertEquals(calls, f.remote.listCalls)
 
+            authorized.set(true)
             f.remote.listBlocked = false
+            assertEquals(Result.success(), f.run(revoked, attempt = 2))
             assertEquals(Result.success(), f.run(f.request()))
             assertEquals(1, f.remote.uploadCalls)
         }
@@ -531,12 +536,32 @@ class DropboxSyncWorkerTest {
 
         @SuppressLint("RestrictedApi") // Drive controlled attempts with the real WorkRequest UUID and inputs.
         suspend fun run(request: Request, attempt: Int = 0): Result {
+            // A production WorkerWrapper persists this count before invoking doWork.
+            // Mirror the dispatch bookkeeping while retaining the ineligible platform job.
+            val database = (manager as WorkManagerImpl).workDatabase
+            val requests = database.workSpecDao()
+            val id = request.id.toString()
+            database.runInTransaction {
+                val current = requests.getWorkSpec(id)
+                if (current != null && !current.state.isFinished) {
+                    if (current.runAttemptCount > attempt + 1) requests.resetWorkSpecRunAttemptCount(id)
+                    val previous = requests.getWorkSpec(id)!!.runAttemptCount
+                    repeat(attempt + 1 - previous) { requests.incrementWorkSpecRunAttemptCount(id) }
+                    requests.setState(WorkInfo.State.RUNNING, id)
+                }
+            }
             val executor = Executor { it.run() }
             val parameters = WorkerParameters(request.id, request.input, request.tags, WorkerParameters.RuntimeExtras(),
                 attempt, 0, executor, Dispatchers.IO, WorkManagerTaskExecutor(executor), manager.configuration.workerFactory,
                 { _, _, _ -> error("Unexpected WorkManager progress callback") },
                 { _, _, _ -> error("Unexpected WorkManager foreground callback") })
-            return DropboxSyncWorker(context, parameters).doWork()
+            try {
+                return DropboxSyncWorker(context, parameters).doWork()
+            } finally {
+                database.runInTransaction {
+                    if (requests.getState(id) == WorkInfo.State.RUNNING) requests.setState(WorkInfo.State.ENQUEUED, id)
+                }
+            }
         }
 
         suspend fun notificationAction(operationId: String): Pair<Int, PendingIntent> =

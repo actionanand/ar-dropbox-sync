@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.os.Build
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
@@ -19,17 +20,21 @@ data class BackupConnectivity(val validated: Boolean, val metered: Boolean, val 
 
 // Callback events are ordered by Android. Keep network identity and policy state together
 // so a delayed loss/block event from an old default cannot invalidate a new one.
-internal class DefaultBackupNetwork<N : Any>(initial: N?, capabilities: BackupConnectivity) {
+internal class DefaultBackupNetwork<N : Any>(
+    initial: N?, capabilities: BackupConnectivity, private val reportsBlockedStatus: Boolean = false,
+) {
     private var network = initial
     private var capabilities = capabilities
-    private var blocked = false
-    val current: BackupConnectivity get() = if (blocked) capabilities.copy(validated = false) else capabilities
+    private var blocked = initialBlockedStatus()
+    val current: BackupConnectivity get() = if (blocked == false) capabilities else capabilities.copy(validated = false)
+
+    private fun initialBlockedStatus(): Boolean? = if (reportsBlockedStatus) null else false
 
     fun available(next: N): BackupConnectivity {
         if (network != next) {
             network = next
             capabilities = OFFLINE
-            blocked = false
+            blocked = initialBlockedStatus()
         }
         return current
     }
@@ -48,7 +53,7 @@ internal class DefaultBackupNetwork<N : Any>(initial: N?, capabilities: BackupCo
         if (source == network) {
             network = null
             capabilities = OFFLINE
-            blocked = false
+            blocked = initialBlockedStatus()
         }
         return current
     }
@@ -63,7 +68,8 @@ internal class BackupConnectivityMonitor private constructor(context: Context) {
     // Fail closed until the ordered initial callback arrives. A synchronous
     // bootstrap snapshot can become obsolete before registration if the network
     // disappears and no initial onAvailable is delivered.
-    private val network = DefaultBackupNetwork<Network>(null, DefaultBackupNetwork.OFFLINE)
+    private val network = DefaultBackupNetwork<Network>(null, DefaultBackupNetwork.OFFLINE,
+        reportsBlockedStatus = Build.VERSION.SDK_INT >= 29)
     private val mutable = MutableStateFlow(network.current)
     val state = mutable.asStateFlow()
 
