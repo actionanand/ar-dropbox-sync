@@ -2,7 +2,7 @@
 
 This guide describes the public Android library's release process. It contains secret names and value formats only, never actual credentials.
 
-Each candidate requires maintainer approval of the exact tested source and staged artifacts before tagging or dispatch. For 1.6.2, check the isolated LocalTell validation, authorized live Dropbox checks and physical-device notification checks in the release report. Production-signed host upgrades must also be validated by the consuming application. [Validation report](TEST-REPORT.md)
+Each candidate requires maintainer approval of the exact tested source and staged artifacts before tagging or dispatch. For 1.6.3, check isolated consumer validation, authorized live Dropbox checks and physical-device notification and automatic backup recovery checks. Production-signed host upgrades must also be validated by the consuming application. [Validation report](TEST-REPORT.md)
 
 ## 1. One-time setup
 
@@ -42,7 +42,7 @@ Open [Release AR Dropbox Sync](https://github.com/actionanand/ar-dropbox-sync/ac
 
 | Input | Example / default |
 | --- | --- |
-| version | 1.6.2 (must match arVersion) |
+| version | 1.6.3 (must match arVersion) |
 | release_title | Optional; AR Dropbox Sync + version by default |
 | release_notes | Optional; CHANGELOG.md by default |
 | publish_maven | true |
@@ -50,13 +50,13 @@ Open [Release AR Dropbox Sync](https://github.com/actionanand/ar-dropbox-sync/ac
 | live_checks_confirmed | false; enable only after completing live Dropbox release checks |
 | validate_only | false; enable for a dry run with no release or registry dispatch |
 
-Prepare and merge the desired version first. Example for a future, untagged 1.6.2:
+Prepare and merge the desired version first. Example for a future, untagged 1.6.3:
 
 ```bash
 gh workflow run release.yml --ref master \
     --repo actionanand/ar-dropbox-sync \
-    -f version=1.6.2 \
-    -f release_title="AR Dropbox Sync 1.6.2" \
+    -f version=1.6.3 \
+    -f release_title="AR Dropbox Sync 1.6.3" \
     -f publish_maven=true \
     -f verify_jitpack=true \
     -f live_checks_confirmed=true
@@ -69,7 +69,7 @@ Safe dry run of the existing version (no tags, releases or publishing):
 ```bash
 gh workflow run release.yml --ref master \
     --repo actionanand/ar-dropbox-sync \
-    -f version=1.6.2 -f validate_only=true
+    -f version=1.6.3 -f validate_only=true
 ```
 
 Dry runs test source validation, not actual write permissions or registry publication. Never rerun the full release workflow for an existing tag. Retry only the failed registry workflow, checking the Central Portal before any staging retry. If tag creation succeeded but GitHub Release creation failed, verify the tag and create the missing GitHub Release manually, then dispatch only missing jobs.
@@ -97,10 +97,10 @@ The sole source of the library version is `arVersion` in the root `gradle.proper
 arVersion=1.0.0
 ```
 
-For the 1.6.2 release, the version is:
+For the 1.6.3 release, the version is:
 
 ```properties
-arVersion=1.6.2
+arVersion=1.6.3
 ```
 
 Keep all other Gradle properties unchanged. Choose the version based on the changes:
@@ -119,19 +119,19 @@ Example WSL/Bash procedure for a future patch release (choose the version and br
 git switch master
 git pull --ff-only origin master
 git status --short
-git switch -c release/1.6.2
+git switch -c release/1.6.3
 # Edit gradle.properties with your preferred editor:
 nano gradle.properties
-# Set arVersion=1.6.2; save and exit.
+# Set arVersion=1.6.3; save and exit.
 grep '^arVersion=' gradle.properties
 # Update CHANGELOG.md with the actual release changes.
 # Update versioned installation examples as appropriate.
 git diff
 git add gradle.properties CHANGELOG.md
 # Stage any additional reviewed documentation changes as needed.
-git commit -m "chore: prepare release 1.6.2"
-git push -u origin release/1.6.2
-gh pr create --base master --head release/1.6.2 --title "Prepare release 1.6.2" --body "Update library version and release notes."
+git commit -m "chore: prepare release 1.6.3"
+git push -u origin release/1.6.3
+gh pr create --base master --head release/1.6.3 --title "Prepare release 1.6.3" --body "Update library version and release notes."
 ```
 
 Review the PR, confirm CI passes, merge it into master, then pull master locally. Check the new version on master before running the release workflow:
@@ -142,7 +142,7 @@ git pull --ff-only origin master
 grep '^arVersion=' gradle.properties
 ```
 
-In the GitHub Actions **Release AR Dropbox Sync** form, enter exactly `1.6.2` for this example. The release title is optional and does not control the artifact version. Enter custom release notes or leave them empty to use CHANGELOG.md. Both registry options are enabled by default. Check live Dropbox release checks only after real-account tests are complete; leave dry run unchecked for actual release. For validation only, check dry run; it does not publish and can use an existing version. The workflow does not modify gradle.properties or bump arVersion automatically.
+In the GitHub Actions **Release AR Dropbox Sync** form, enter exactly `1.6.3` for this example. The release title is optional and does not control the artifact version. Enter custom release notes or leave them empty to use CHANGELOG.md. Both registry options are enabled by default. Check live Dropbox release checks only after real-account tests are complete; leave dry run unchecked for actual release. For validation only, check dry run; it does not publish and can use an existing version. The workflow does not modify gradle.properties or bump arVersion automatically.
 
 Never overwrite a published version or move its tag.
 
@@ -188,10 +188,10 @@ gh run watch RUN_ID --repo actionanand/ar-dropbox-sync --exit-status
 
 The job verifies the tag, builds/tests/lints, signs all four modules and submits the artifacts with `publishToMavenCentral -PcentralRelease --no-configuration-cache`. The Vanniktech plugin is configured with `automaticRelease = false`. A green workflow means staging succeeded, not that consumers can download the library.
 
-Open [Central Portal deployments](https://central.sonatype.com/publishing/deployments), verify the deployment contains the expected coordinates and version, wait for validation, and click Publish only after release gates pass. After the deployment is Published, check anonymous availability for all four 1.6.2 modules. Indexing may lag.
+Open [Central Portal deployments](https://central.sonatype.com/publishing/deployments), verify the deployment contains the expected coordinates and version, wait for validation, and click Publish only after release gates pass. After the deployment is Published, check anonymous availability for all four 1.6.3 modules. Indexing may lag.
 
 ```bash
-VERSION=1.6.2
+VERSION=1.6.3
 for MODULE in dropbox-sync-compose dropbox-sync sync-core sync-crypto; do
   curl -fsSL -o /dev/null "https://repo.maven.apache.org/maven2/io/github/actionanand/ar/$MODULE/$VERSION/$MODULE-$VERSION.pom" || break
 done
@@ -228,24 +228,24 @@ The GitHub job is a consumer test; it does not upload binaries to JitPack. JitPa
 
 See [JitPack build docs](https://docs.jitpack.io/building/) and [API docs](https://docs.jitpack.io/api/).
 
-## Complete manual fallback (future 1.6.2 example)
+## Complete manual fallback (future 1.6.3 example)
 
-Use only if the orchestrator is unavailable. Prepare and merge version 1.6.2, ensure the exact commit passed all validation and live checks, and confirm the tag is absent.
+Use only if the orchestrator is unavailable. Prepare and merge version 1.6.3, ensure the exact commit passed all validation and live checks, and confirm the tag is absent.
 
 ```bash
 git switch master
 git pull --ff-only origin master
 git status --short
-git tag -a 1.6.2 -m "AR Dropbox Sync 1.6.2"
-git push origin refs/tags/1.6.2
+git tag -a 1.6.3 -m "AR Dropbox Sync 1.6.3"
+git push origin refs/tags/1.6.3
 
-gh release create 1.6.2 \
+gh release create 1.6.3 \
     --verify-tag \
-    --title "AR Dropbox Sync 1.6.2" \
+    --title "AR Dropbox Sync 1.6.3" \
     --notes-file CHANGELOG.md
 
-gh workflow run maven-central.yml --ref 1.6.2
-gh workflow run jitpack.yml --ref master -f version=1.6.2
+gh workflow run maven-central.yml --ref 1.6.3
+gh workflow run jitpack.yml --ref master -f version=1.6.3
 ```
 
 The first release used identical commands with 1.0.0. Do not repeat them for the existing tag. GitHub Actions internally executes:
