@@ -1,6 +1,13 @@
 # Changelog
 
-## 1.6.2 candidate
+## 1.6.3
+
+- Reconcile missing or stale automatic backup work at startup, foreground resume, network eligibility and authorization changes without requiring the backup screen. Preserve valid work, retry backoff, cancellation and the next preferred backup time; coalesce missed schedule windows.
+- Treat a newly selected default network as ineligible until Android reports its blocked status on API 29 and newer. Recover stale waiting state from the persisted WorkManager attempt so controls become available again after completion.
+- Show finishing download or upload after the last byte while the provider response is pending; report success only after verification. Bound stalled transfer recovery without duplicate uploads.
+- Expand regression coverage for background and foreground recovery, notifications, network handoffs, real panel controls, and the Dropbox SDK transport. No intentional public API or backup-format change.
+
+## 1.6.2
 
 - Finish Android backup notifications when their owning operation completes, even if progress delivery is delayed or stopped. Distinguish verified uploads from checks that are already up to date.
 - Clear orphaned transfer progress after a restart. Preserve dismissible results and waiting status, and limit Cancel actions to the original live transfer.
